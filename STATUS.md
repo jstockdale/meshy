@@ -24,11 +24,16 @@ $ ctest --test-dir build
 
 | Build | ctest | Assertions | Warnings |
 |---|---|---|---|
-| OpenSSL 3 | 37 passed | 7,150 | 0 |
-| mbedTLS 3.6.0 | 36 passed, 1 skipped (example needs Ed25519) | 7,035 | 0 |
-| NULL | 27 passed | 3,275 | 0 |
-| OpenSSL + ASan + UBSan | 37 passed | 7,150 | 0 |
+| OpenSSL 3 | 37 passed | 7,159 | 0 |
+| mbedTLS 3.6.0 | 36 passed, 1 skipped (example needs Ed25519) | 7,044 | 0 |
+| NULL | 27 passed | 3,284 | 0 |
+| OpenSSL + ASan + UBSan | 37 passed | 7,159 | 0 |
 | Mutation fuzzer, ASan + UBSan | 25,000,000 iterations | 0 invariant violations, 0 reports | 0 |
+
+The table is the default build. With `-DMESHY_MESHCORE_BUILD_TOOLS=ON`
+and `-DMESHY_MESHCORE_BUILD_FUZZ=ON` two more ctests run (the SDR tool's
+end-to-end self-test and a short fuzz pass), 39 in all, and the SDR
+tool's own pytest suite has 81 tests.
 
 ## How it was checked
 
@@ -67,6 +72,34 @@ Evidence that the tests can fail:
   (38 cases) and must refuse all of them.
 - The reviewers' crash and overread reproducers were rebuilt against the
   final tree and no longer reproduce.
+
+## The SDR test tool
+
+`tools/meshy-meshcore-sdr` exists to close the gap above. What has been
+shown so far:
+
+- Every frame of the synthetic and KEEP_ALIVE packs was modulated to
+  LoRa IQ, demodulated, decoded by this library and cross-checked with
+  the reference parser, at 62.5 kHz SF7 and SF8 (coding rates 4/5 and
+  4/8), 125 kHz SF9 and 250 kHz SF10: 30 of 30 frames in each of the six
+  configurations.
+- The patch to rfcensus's demodulator was applied to a fresh clone and
+  compared with the unpatched version: rfcensus's unit suite has the
+  same 24 failures before and after (all pre-existing), the 53 new tests
+  pass, and decodes of its four real Meshtastic captures are identical
+  except for one packet that fails its CRC in both versions.
+- No configured key or derived secret appears in any output file or on
+  the terminal (the tool's own tests check this; an independent run over
+  the synthetic pack with every fixture key loaded confirmed it).
+
+What has not been shown: reception from a real dongle, and reception of
+real MeshCore transmissions. The modulator used for the loopback tests
+was written from the same LoRa description as the demodulator, so the
+loopback proves they agree with each other. The demodulator's handling
+of the second sync symbol was measured on real Meshtastic captures; that
+real MeshCore radios (sync word 0x12) behave the same way is expected
+but unverified. The sign convention of `--ppm` is likewise unconfirmed
+on hardware.
 
 ## Known gaps
 
@@ -133,6 +166,9 @@ include/meshy/meshcore/detail/
     payload_*.h                            one header per payload type
     dedup.h advert_monotonicity.h          fixed-size receive tables
     pipeline.h                             receive-side decisions and forwarders
+tools/mc_inspect/                          frame decoder that prints JSON (C++)
+tools/meshy_meshcore_sdr/                  SDR listener (Python) and its tests
+tools/rfcensus-patches/                    narrow-bandwidth patch for rfcensus
 ```
 
 6,100 lines of library, 7,600 lines of tests.

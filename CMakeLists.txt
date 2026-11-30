@@ -164,3 +164,12 @@ endif()
 if(MESHY_MESHCORE_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()
+
+# Host-side test tools: mc-inspect (decodes frames with this library and
+# prints JSON) and the registration of the SDR listener's self-test.  Off
+# by default; they need a real crypto backend.  See tools/README.md.
+option(MESHY_MESHCORE_BUILD_TOOLS
+    "Build mc-inspect and register the meshy-meshcore-sdr selftest" OFF)
+if(MESHY_MESHCORE_BUILD_TOOLS)
+    add_subdirectory(tools)
+endif()

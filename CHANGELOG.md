@@ -37,6 +37,12 @@ release to live in the meshy repository as its MeshCore module.
   packs (55 vectors) and a non-authoritative cross-check pack (22
   entries), with all expected values generated from the JSON.
 - A deterministic mutation fuzzer under ASan and UBSan (`tests/fuzz/`).
+- `tools/`: `meshy-meshcore-sdr`, a receive-only RTL-SDR listener that
+  decodes on-air frames with this library and cross-checks each one
+  against the specification author's Python reference, with radio
+  presets for the settings networks use in the field (mostly 62.5 kHz);
+  `mc-inspect`, the JSON-emitting decoder it drives; and a patch for
+  rfcensus's LoRa demodulator adding the narrow bandwidths.
 - A runnable example, an ESP-IDF component wrapper, and this
   documentation set.
 

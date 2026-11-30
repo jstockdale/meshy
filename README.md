@@ -150,10 +150,10 @@ item on the roadmap and a condition of 1.0.0.
 
 | Build | ctest | Assertions |
 |---|---|---|
-| OpenSSL | 37 / 37 | 7,150 |
-| mbedTLS 3.6.0 | 36 passed, 1 skipped | 7,035 |
-| NULL | 27 / 27 | 3,275 |
-| OpenSSL + ASan + UBSan | 37 / 37 | 7,150 |
+| OpenSSL | 37 / 37 | 7,159 |
+| mbedTLS 3.6.0 | 36 passed, 1 skipped | 7,044 |
+| NULL | 27 / 27 | 3,284 |
+| OpenSSL + ASan + UBSan | 37 / 37 | 7,159 |
 
 All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
 and more. A deterministic mutation fuzzer (`tests/fuzz/`) has run
@@ -164,6 +164,30 @@ One bootstrap vector (raw X25519) and two Curve25519 public-key fields
 are not exercised: the backend interface has no raw X25519 entry point.
 The test output lists them by name. On mbedTLS the Ed25519 vectors are
 replaced by checks of the documented failure behaviour.
+
+## Test tools
+
+`tools/` holds a receive-only SDR listener for checking this library
+against real MeshCore traffic. `meshy-meshcore-sdr` demodulates LoRa from
+an RTL-SDR dongle or a recording, decodes each frame with this library
+(through the helper `mc-inspect`), and compares the result with the
+specification author's Python reference parser. Any difference is
+reported as a `DISAGREEMENT`. It never transmits.
+
+```sh
+cmake -B build/tools -DMESHY_MESHCORE_BUILD_TOOLS=ON && cmake --build build/tools
+meshy-meshcore-sdr doctor && meshy-meshcore-sdr selftest
+meshy-meshcore-sdr listen --rtl-sdr --preset us-ca --keys keys.json --jsonl session.jsonl
+```
+
+It uses the LoRa demodulator from
+[rfcensus](https://github.com/jstockdale/rfcensus), which needs the patch
+in `tools/rfcensus-patches/` to receive the 62.5 kHz bandwidth most
+MeshCore networks use. [tools/README.md](tools/README.md) has the
+install steps, a first-session walkthrough and what to send back. The
+tool has been exercised on synthetic signals and on rfcensus's real
+Meshtastic captures; it has not yet been run on a dongle or on real
+MeshCore traffic.
 
 ## Cleanroom
 
@@ -191,6 +215,7 @@ include/meshy/meshcore/   meshcore.h and detail/*.h, the library
 src/                      the one translation unit behind meshy::meshcore
 examples/                 complete programs, run as tests
 tests/                    unit tests, vector packs, generators, fuzzer
+tools/                    SDR listener and mc-inspect, for on-air testing
 components/               ESP-IDF component wrapper
 docs/                     API reference, security notes
 ```
@@ -199,6 +224,7 @@ docs/                     API reference, security notes
 
 - [docs/API.md](docs/API.md): every public function, by header
 - [docs/SECURITY.md](docs/SECURITY.md): threat notes and limits
+- [tools/README.md](tools/README.md): the SDR test tool
 - [STATUS.md](STATUS.md): what was verified and how, known gaps
 - [ROADMAP.md](ROADMAP.md): what stands between 0.9.0 and 1.0.0, and after
 - [CHANGELOG.md](CHANGELOG.md)

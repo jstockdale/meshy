@@ -10,8 +10,9 @@ optional for it.
 
 ### On-air verification
 
-Receive real traffic with the SDR listener in `tools/`, decode it with
-this library, and compare against the Python reference. Then transmit:
+Receive real traffic with the SDR listener in `tools/` (built and
+self-tested, not yet run on a dongle), decode it with this library, and
+compare against the Python reference. Then transmit:
 have a stock device accept an ADVERT, a text message and an ACK produced
 by this code, and route through a stock repeater. Every disagreement
 becomes a vector and a question for the specification's author.
