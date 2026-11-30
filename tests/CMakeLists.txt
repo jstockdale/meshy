@@ -20,19 +20,79 @@ meshcore_lite_add_unit_test(test_hex     test_hex.cpp)
 meshcore_lite_add_unit_test(test_base64  test_base64.cpp)
 meshcore_lite_add_unit_test(test_null_backend test_null_backend.cpp)
 
+# ==== BEGIN package C block 1: generated headers for every backend =======
+#
+# synthetic_envelope.inc carries the envelope facts of the synthetic
+# pack's vectors and the keepalive pack's full frame (test_wire), and the
+# synthetic pack's channel PSK fixtures with their base64 spelling
+# (test_base64, test_hex).  The codec tests run on every backend,
+# including NULL, so the header is generated outside the crypto-only
+# block below, and the generator needs Python on every backend.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT Python3_Interpreter_FOUND)
+    message(FATAL_ERROR
+        "Python3 interpreter not found; needed to generate the test "
+        "vector headers from tests/vectors/*.json.")
+endif()
+
+set(_se_json   "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_synthetic_vectors.json")
+set(_ka_json   "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_keepalive_vectors.json")
+set(_se_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_synthetic_envelope_inc.py")
+set(_se_inc    "${CMAKE_CURRENT_BINARY_DIR}/synthetic_envelope.inc")
+add_custom_command(
+    OUTPUT  "${_se_inc}"
+    COMMAND "${Python3_EXECUTABLE}" "${_se_script}" "${_se_json}" "${_ka_json}" "${_se_inc}"
+    DEPENDS "${_se_json}" "${_ka_json}" "${_se_script}"
+    COMMENT "Generating synthetic_envelope.inc from the synthetic and keepalive packs"
+    VERBATIM)
+add_custom_target(meshcore_lite_synthetic_envelope_inc
+    DEPENDS "${_se_inc}")
+
+foreach(_t test_hex test_base64)
+    target_sources(${_t} PRIVATE "${_se_inc}")
+    target_include_directories(${_t} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(${_t} meshcore_lite_synthetic_envelope_inc)
+endforeach()
+
+# test_common checks the header's version macros against project(VERSION).
+target_compile_definitions(test_common PRIVATE
+    MESHCORE_TEST_PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    MESHCORE_TEST_PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    MESHCORE_TEST_PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+
+# The generators must refuse what they do not understand; these run each
+# one against deliberately broken copies of its JSON and expect a refusal.
+add_test(NAME gen_synthetic_envelope_selftest
+    COMMAND "${Python3_EXECUTABLE}" "${_se_script}" --self-test "${_se_json}" "${_ka_json}")
+add_test(NAME gen_bootstrap_vectors_selftest
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_bootstrap_vectors_inc.py"
+            --self-test
+            "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_bootstrap_vectors.json")
+
 # ---- Identity tests (Stage 4) -------------------------------------------
 #
 # Always built (the mock-backend portion validates the rejection loop
-# without touching real Ed25519).  Fixture-pubkey + statistical-keygen
-# sections are skipped when MESHCORE_TEST_SKIP_ED25519_SIGN is set,
-# matching the bootstrap test's policy: NULL panics on every primitive
-# (so it cannot derive pubkeys); stock mbedTLS 3.6.0 lacks PSA EdDSA.
+# without touching real Ed25519).  The fixture-pubkey and statistical
+# sections need a real Ed25519:
+#   NULL     compiled out (MESHCORE_TEST_SKIP_ED25519_SIGN), because every
+#            primitive aborts there by design;
+#   MBEDTLS  decided at run time by ed25519_available(); when it is false
+#            (stock mbedTLS 3.6 has no PSA EdDSA) the test checks the
+#            documented failure statuses instead;
+#   OPENSSL  as MBEDTLS, and MESHCORE_TEST_EXPECT_ED25519 makes "not
+#            available" a failure.
+# The fixture identities come from synthetic_fixtures.inc, attached in
+# package C block 3 (the header is generated in the crypto-only block).
 meshcore_lite_add_unit_test(test_identity test_identity.cpp)
-if(MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS" OR
-   MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
+if(MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     target_compile_definitions(test_identity PRIVATE
         MESHCORE_TEST_SKIP_ED25519_SIGN=1)
+elseif(MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
+    target_compile_definitions(test_identity PRIVATE
+        MESHCORE_TEST_EXPECT_ED25519=1)
 endif()
+# ==== END package C block 1 ===============================================
 
 # ---- Bootstrap-vector-driven crypto primitives test ----------------------
 #
@@ -70,31 +130,26 @@ if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
         "${CMAKE_CURRENT_BINARY_DIR}")
     add_dependencies(test_crypto_primitives
         meshcore_lite_bootstrap_vectors_inc)
-    # Stock mbedTLS 3.6.0 has no PSA EdDSA implementation (only the API
-    # surface is present), so the Ed25519 sign/verify section of the test
-    # cannot run on this platform.  X25519 ECDH and the meshcore-specific
-    # transposition do work, since they use SHA-512 + MPI + Montgomery
-    # ECDH -- all of which 3.6.0 fully implements.
-    if(MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS")
+    # ==== BEGIN package C block 2: Ed25519 decided at run time ==========
+    # Whether Ed25519 works is a property of the linked library (stock
+    # mbedTLS 3.6.0 ships the PSA EdDSA API without the algorithm), so
+    # the test asks ed25519_available() at run time and, when it is
+    # false, checks the documented failure behaviour instead.  OpenSSL
+    # always has Ed25519; a build where it reports otherwise fails.
+    if(MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
         target_compile_definitions(test_crypto_primitives PRIVATE
-            MESHCORE_TEST_SKIP_ED25519_SIGN=1)
+            MESHCORE_TEST_EXPECT_ED25519=1)
     endif()
+    # ==== END package C block 2 =========================================
     add_test(NAME test_crypto_primitives COMMAND test_crypto_primitives)
 
     # ---- Synthetic-envelope-driven Stage-5 wire test ----------------------
-    set(_se_json   "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_synthetic_vectors.json")
-    set(_se_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_synthetic_envelope_inc.py")
-    set(_se_inc    "${CMAKE_CURRENT_BINARY_DIR}/synthetic_envelope.inc")
-
-    add_custom_command(
-        OUTPUT  "${_se_inc}"
-        COMMAND "${Python3_EXECUTABLE}" "${_se_script}" "${_se_json}" "${_se_inc}"
-        DEPENDS "${_se_json}" "${_se_script}"
-        COMMENT "Generating synthetic_envelope.inc from ${_se_json}"
-        VERBATIM)
-    add_custom_target(meshcore_lite_synthetic_envelope_inc
-        DEPENDS "${_se_inc}")
-
+    # ==== BEGIN package C block 2b ======================================
+    # synthetic_envelope.inc (_se_json / _se_script / _se_inc and the
+    # meshcore_lite_synthetic_envelope_inc target) is generated in package
+    # C block 1, for every backend; its add_custom_command and
+    # add_custom_target used to be here.
+    # ==== END package C block 2b ========================================
     add_executable(test_wire test_wire.cpp "${_se_inc}")
     target_link_libraries(test_wire
         PRIVATE meshcore_lite::lib meshcore_lite_warnings)
@@ -145,6 +200,14 @@ if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
             MESHCORE_TEST_EXPECT_ED25519=1)
     endif()
     add_test(NAME test_envelope_e2e COMMAND test_envelope_e2e)
+
+    # ==== BEGIN package C block 3: fixture identities for test_identity ==
+    # test_identity reads the fixture seeds and public keys from the
+    # same generated header as test_envelope_e2e instead of typing them.
+    target_sources(test_identity PRIVATE "${_sf_inc}")
+    target_include_directories(test_identity PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(test_identity meshcore_lite_synthetic_fixtures_inc)
+    # ==== END package C block 3 ==========================================
 
     # ---- Routing pieces test (Stage 8) ----------------------------------
     # §10 transport-code derivation needs HMAC-SHA-256.  Dedup tables and
@@ -239,6 +302,17 @@ if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     meshcore_lite_add_vector_test(test_payload_path     test_payload_path.cpp)
 endif()
 # ==== END package B block 1 ==================================================
+
+# ==== BEGIN package C block 4: mutation fuzzer (tests/fuzz) ==============
+# OFF by default.  When ON, builds fuzz_frames with ASan + UBSan and adds
+# the `fuzz_smoke` ctest.  Long run, from the repository root:
+#   tests/fuzz/run_fuzz.sh [iterations] [rng_seed] [ecdh_every]
+option(MESHCORE_BUILD_FUZZ
+    "Build the deterministic mutation fuzzer in tests/fuzz (ASan + UBSan)" OFF)
+if(MESHCORE_BUILD_FUZZ)
+    add_subdirectory(fuzz)
+endif()
+# ==== END package C block 4 ===============================================
 
 # Death tests for the null backend: one CTest entry per primitive,
 # each invoking the same driver binary with a different argv[1].

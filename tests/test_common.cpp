@@ -2,13 +2,19 @@
 //
 // tests/test_common.cpp
 //
-// Cover the smallest surface: byte_span, const_byte_span, and Status
-// strings.  The codec core relies on these to be aggregate-initialisable
-// and to convert between mutable and immutable views without surprise.
+// Cover the smallest surface: byte_span, const_byte_span, Status codes
+// and their strings, the version macros, and secure_zero.  The codec
+// core relies on these to be aggregate-initialisable and to convert
+// between mutable and immutable views without surprise.
+//
+// The version macros are compared with literals and, when CMake passes
+// them (MESHCORE_TEST_PROJECT_VERSION_*), with project(VERSION ...), so
+// the header and the build cannot drift apart.
 
 #include "test_main.h"
 #include "meshcore/meshcore.h"
 
+#include <cstdio>
 #include <cstring>
 
 int main() {
@@ -69,22 +75,89 @@ int main() {
         MCT_CHECK_EQ(tail[3], std::uint8_t{15});
     }
 
-    // ---- Status::to_string -------------------------------------------------
+    // ---- Status: every code, its stable value and its label --------------
     {
-        // A handful of representative values; the goal is to make sure
-        // every code we ship has a label and the lookup never falls
-        // through to "UnknownStatus" by mistake.
-        MCT_CHECK(std::strcmp(to_string(Status::Ok), "Ok") == 0);
-        MCT_CHECK(std::strcmp(to_string(Status::MalformedFrame),
-                              "MalformedFrame") == 0);
-        MCT_CHECK(std::strcmp(to_string(Status::MacMismatch),
-                              "MacMismatch") == 0);
-        MCT_CHECK(std::strcmp(to_string(Status::KeyRejected),
-                              "KeyRejected") == 0);
-        MCT_CHECK(std::strcmp(to_string(Status::InvalidHex),
-                              "InvalidHex") == 0);
-        MCT_CHECK(std::strcmp(to_string(Status::InvalidBase64),
-                              "InvalidBase64") == 0);
+        // Values are part of the ABI and appear in logs (common.h), so
+        // they are pinned here alongside the labels.
+        struct Row { Status s; int value; const char* label; };
+        const Row rows[] = {
+            { Status::Ok,                     0,  "Ok" },
+            { Status::BufferTooSmall,         1,  "BufferTooSmall" },
+            { Status::MalformedFrame,         2,  "MalformedFrame" },
+            { Status::UnsupportedVersion,     3,  "UnsupportedVersion" },
+            { Status::PathTooLong,            4,  "PathTooLong" },
+            { Status::PayloadTooLong,         5,  "PayloadTooLong" },
+            { Status::ReservedSizeCode,       6,  "ReservedSizeCode" },
+            { Status::HopCountOverflow,       7,  "HopCountOverflow" },
+            { Status::InvalidArgument,        8,  "InvalidArgument" },
+            { Status::MacMismatch,            20, "MacMismatch" },
+            { Status::SignatureInvalid,       21, "SignatureInvalid" },
+            { Status::KeyRejected,            22, "KeyRejected" },
+            { Status::DecryptionFailed,       23, "DecryptionFailed" },
+            { Status::NoPrivateKey,           40, "NoPrivateKey" },
+            { Status::BackendNotAvailable,    41, "BackendNotAvailable" },
+            { Status::RngExhausted,           42, "RngExhausted" },
+            { Status::InvalidHex,             60, "InvalidHex" },
+            { Status::OddLengthHex,           61, "OddLengthHex" },
+            { Status::InvalidBase64,          62, "InvalidBase64" },
+            { Status::DropAsDuplicate,        80, "DropAsDuplicate" },
+            { Status::DropAsForeignTransport, 81, "DropAsForeignTransport" },
+            { Status::DropAsNotForMe,         82, "DropAsNotForMe" },
+        };
+        for (const Row& r : rows) {
+            MCT_CHECK_EQ(static_cast<int>(r.s), r.value);
+            MCT_CHECK(std::strcmp(to_string(r.s), r.label) == 0);
+        }
+        MCT_CHECK(std::strcmp(to_string(Status::InvalidArgument), "InvalidArgument") == 0);
+
+        // A value with no enumerator falls through to the fallback label.
+        MCT_CHECK(std::strcmp(to_string(static_cast<Status>(9)),  "UnknownStatus") == 0);
+        MCT_CHECK(std::strcmp(to_string(static_cast<Status>(-1)), "UnknownStatus") == 0);
+    }
+
+    // ---- Version macros: 0.9.0 --------------------------------------------
+    {
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MAJOR, 0);
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MINOR, 9);
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_PATCH, 0);
+#if defined(MESHCORE_TEST_PROJECT_VERSION_MAJOR)
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MAJOR, MESHCORE_TEST_PROJECT_VERSION_MAJOR);
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MINOR, MESHCORE_TEST_PROJECT_VERSION_MINOR);
+        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_PATCH, MESHCORE_TEST_PROJECT_VERSION_PATCH);
+#else
+        std::printf("[skip]  version macros not compared with the CMake project version\n");
+#endif
+    }
+
+    // ---- secure_zero ------------------------------------------------------
+    {
+        using meshcore_lite::secure_zero;
+        std::uint8_t buf[40];
+        std::memset(buf, 0xA5, sizeof buf);
+
+        // Zero the middle 32 bytes only; the guards either side survive.
+        secure_zero(buf + 4, 32);
+        bool ok = true;
+        for (std::size_t i = 0; i < sizeof buf; ++i) {
+            const std::uint8_t want = (i >= 4 && i < 36) ? 0x00 : 0xA5;
+            ok = ok && buf[i] == want;
+        }
+        MCT_CHECK(ok);
+
+        // Length 0 touches nothing.
+        std::memset(buf, 0xA5, sizeof buf);
+        secure_zero(buf, 0);
+        MCT_CHECK_EQ(static_cast<int>(buf[0]), 0xA5);
+
+        // Works on any object through void*, here a 64-bit integer.
+        std::uint64_t word = 0xFFFFFFFFFFFFFFFFull;
+        secure_zero(&word, sizeof word);
+        MCT_CHECK(word == 0);
+
+        // A single byte.
+        std::uint8_t one = 0x7F;
+        secure_zero(&one, 1);
+        MCT_CHECK_EQ(static_cast<int>(one), 0);
     }
 
     return mctest::report();

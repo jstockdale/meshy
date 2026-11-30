@@ -7,11 +7,26 @@
 // verifier consumes; passing here means the C++ backend produces
 // byte-identical outputs to RFC / FIPS reference values.
 //
-// Skipped on purpose: `x25519_raw` -- our vtable exposes only the
-// composed Ed25519->Curve25519-then-scalarmult primitive used by
-// meshcore.  The transposition test
-// (`ecdh_via_ed25519_transposition`) covers the same OpenSSL X25519
-// path through the API meshcore actually depends on.
+// The vectors reach this file through
+// tests/scripts/gen_bootstrap_vectors_inc.py, which refuses unknown
+// kinds and keys.  The number of vectors of each kind is pinned below so
+// that nothing can pass by iterating over an empty table.
+//
+// Not consumed, on purpose, and listed by the generator as
+// kKnownUnconsumed so the omission is visible and counted: the
+// `x25519_raw` vector and the two `pubkey_*_curve25519_hex` fields of
+// the transposition vector.  The backend exposes X25519 only as the
+// composite Ed25519->Curve25519-then-scalarmult primitive meshcore uses,
+// so there is no entry point to feed a raw scalar or a Curve25519 key
+// to.  The transposition vector covers that composite end to end.
+//
+// Ed25519 is decided at run time by ed25519_available() (identity.h),
+// because whether a backend has it is a property of the linked library,
+// not of the build: when it is available every Ed25519 vector runs;
+// when it is not (stock mbedTLS 3.6), the test checks instead that sign
+// and public-key derivation report failure and that verify rejects even
+// a valid signature, and says so.  On OpenSSL the build defines
+// MESHCORE_TEST_EXPECT_ED25519, and "not available" is a failure.
 
 #include "test_main.h"
 #include "meshcore/meshcore.h"
@@ -59,12 +74,44 @@ Buf hex(const char* h) {
 int main() {
     const auto* be = current_backend();
 
+    // ---- The generator saw every vector kind the pack holds ----------------
+    //
+    // From meshcore_lite_bootstrap_vectors.json: 3 hash, 4 HMAC, 2 AES,
+    // 7 encrypt-then-MAC, 2 Ed25519 sign/verify, 1 Ed25519 negative,
+    // 1 raw X25519, 1 transposition = 21 vectors, plus 6 section markers.
+    namespace bv = bootstrap_vectors;
+    MCT_CHECK_EQ(bv::kHashVecs_count,                  std::size_t{3});
+    MCT_CHECK_EQ(bv::kHmacVecs_count,                  std::size_t{4});
+    MCT_CHECK_EQ(bv::kAesVecs_count,                   std::size_t{2});
+    MCT_CHECK_EQ(bv::kEtmVecs_count,                   std::size_t{7});
+    MCT_CHECK_EQ(bv::kEd25519SignVerifyVecs_count,     std::size_t{2});
+    MCT_CHECK_EQ(bv::kEd25519VerifyNegativeVecs_count, std::size_t{1});
+    MCT_CHECK_EQ(bv::kX25519RawVecs_count,             std::size_t{1});
+    MCT_CHECK_EQ(bv::kEcdhTranspositionVecs_count,     std::size_t{1});
+    MCT_CHECK_EQ(bv::kAllVectors_count,                std::size_t{21});
+    MCT_CHECK_EQ(bv::kSectionMarkers_count,            std::size_t{6});
+
+    // ---- Known-unconsumed vectors and fields, named and counted ------------
+    //
+    // Exactly the raw X25519 vector and the transposition vector's two
+    // Curve25519 public keys (see the file comment for why).
+    MCT_CHECK_EQ(bv::kKnownUnconsumed_count, std::size_t{3});
+    for (std::size_t i = 0; i < bv::kKnownUnconsumed_count; ++i) {
+        const auto& u = bv::kKnownUnconsumed[i];
+        std::printf("[unconsumed] %s %s: %s\n", u.label, u.field, u.reason);
+    }
+    MCT_CHECK(std::strcmp(bv::kKnownUnconsumed[0].label, bv::kX25519RawVecs[0].label) == 0);
+    MCT_CHECK(std::strcmp(bv::kKnownUnconsumed[1].label, bv::kEcdhTranspositionVecs[0].label) == 0);
+    MCT_CHECK(std::strcmp(bv::kKnownUnconsumed[1].field, "pubkey_a_curve25519_hex") == 0);
+    MCT_CHECK(std::strcmp(bv::kKnownUnconsumed[2].field, "pubkey_b_curve25519_hex") == 0);
+
     // ---- SHA-256 -----------------------------------------------------------
     for (std::size_t i = 0; i < bootstrap_vectors::kHashVecs_count; ++i) {
         const auto& v = bootstrap_vectors::kHashVecs[i];
         std::printf("[hash]  %s\n", v.label);
         Buf in  = hex(v.input_hex);
         Buf exp = hex(v.output_hex);
+        MCT_CHECK_EQ(exp.size, std::size_t{32});
         std::uint8_t got[32];
         be->sha256(in.data, in.size, got);
         MCT_CHECK_BYTES_EQ(got, sizeof got, exp.data, exp.size);
@@ -78,6 +125,8 @@ int main() {
         Buf in       = hex(v.input_hex);
         Buf exp_full = hex(v.full_hmac_hex);
         Buf exp_trun = hex(v.truncated_2byte_hex);
+        MCT_CHECK_EQ(exp_full.size, std::size_t{32});
+        MCT_CHECK_EQ(exp_trun.size, std::size_t{2});
 
         std::uint8_t got[32];
         be->hmac_sha256(key.data, key.size, in.data, in.size, got);
@@ -128,7 +177,11 @@ int main() {
         MCT_CHECK_EQ(key.size, std::size_t{32});
         MCT_CHECK_EQ(emac.size, std::size_t{2});
 
-        // Size formula matches the no-extra-block-when-aligned rule.
+        // The JSON's stated lengths match its hex, and the size formula
+        // (no extra block when aligned, R1.A2) maps one to the other.
+        MCT_CHECK_EQ(pt.size,  v.plaintext_len);
+        MCT_CHECK_EQ(ect.size, v.ciphertext_len);
+        MCT_CHECK_EQ(composite_ciphertext_size(v.plaintext_len), v.ciphertext_len);
         MCT_CHECK_EQ(composite_ciphertext_size(pt.size), ect.size);
 
         // ----- encrypt -------------------------------------------------
@@ -191,15 +244,20 @@ int main() {
         }
     }
 
-    // ---- Ed25519 sign + verify (RFC 8032 deterministic) -------------------
+    // ---- Ed25519 (RFC 8032 deterministic), decided at run time -------------
     //
-    // Skipped when the active mbedTLS does not yet implement PSA EdDSA
-    // (stock 3.6.0 is in this state).  The ECDH-via-transposition test
-    // below runs regardless, because it composes SHA-512 + MPI bignum +
-    // X25519 (all supported in 3.6.0) and never invokes PSA EdDSA.
-#if !defined(MESHCORE_TEST_SKIP_ED25519_SIGN)
-    for (std::size_t i = 0; i < bootstrap_vectors::kEd25519SignVerifyVecs_count; ++i) {
-        const auto& v = bootstrap_vectors::kEd25519SignVerifyVecs[i];
+    // ed25519_available() is a known-answer check through the active
+    // backend.  Stock mbedTLS 3.6.0 exposes the PSA EdDSA API without
+    // the algorithm, so there it is false; the ECDH-via-transposition
+    // test below runs regardless, because it composes SHA-512 + bignum +
+    // X25519 and never touches PSA EdDSA.
+    const bool have_ed25519 = meshcore_lite::ed25519_available();
+#if defined(MESHCORE_TEST_EXPECT_ED25519)
+    // This build's backend (OpenSSL) always has Ed25519.
+    MCT_CHECK(have_ed25519);
+#endif
+    for (std::size_t i = 0; i < bv::kEd25519SignVerifyVecs_count; ++i) {
+        const auto& v = bv::kEd25519SignVerifyVecs[i];
         std::printf("[ed25519+] %s\n", v.label);
         Buf seed = hex(v.seed_hex);
         Buf pk   = hex(v.pubkey_hex);
@@ -208,35 +266,55 @@ int main() {
         MCT_CHECK_EQ(seed.size, std::size_t{32});
         MCT_CHECK_EQ(pk.size,   std::size_t{32});
         MCT_CHECK_EQ(esig.size, std::size_t{64});
+        MCT_CHECK(v.verify_clean);
 
-        // Determinism: same seed + same message -> same 64-byte signature.
         std::uint8_t sig[64];
-        MCT_CHECK(be->ed25519_sign(seed.data, msg.data, msg.size, sig));
-        MCT_CHECK_BYTES_EQ(sig, 64, esig.data, 64);
-
-        // Verify must accept the canonical signature.
-        const bool ok = be->ed25519_verify(pk.data, sig, msg.data, msg.size);
-        MCT_CHECK(ok == v.verify_clean);
+        std::uint8_t derived[32];
+        const bool signed_ok  = be->ed25519_sign(seed.data, msg.data, msg.size, sig);
+        const bool derived_ok = be->ed25519_pubkey_from_seed(seed.data, derived);
+        const bool verify_ok  = be->ed25519_verify(pk.data, esig.data, msg.data, msg.size);
+        if (have_ed25519) {
+            // Determinism: same seed + same message -> the RFC signature.
+            MCT_CHECK(signed_ok);
+            MCT_CHECK_BYTES_EQ(sig, 64, esig.data, 64);
+            MCT_CHECK(derived_ok);
+            MCT_CHECK_BYTES_EQ(derived, 32, pk.data, 32);
+            MCT_CHECK(verify_ok == v.verify_clean);
+            // Our own signature verifies too.
+            MCT_CHECK(be->ed25519_verify(pk.data, sig, msg.data, msg.size));
+        } else {
+            // Documented failure behaviour (crypto_backend.h): no
+            // signature, no public key, and verify says no.
+            MCT_CHECK(!signed_ok);
+            MCT_CHECK(!derived_ok);
+            MCT_CHECK(!verify_ok);
+            std::uint8_t pk_out[32];
+            MCT_CHECK(!meshcore_lite::pubkey_from_seed(seed.data, pk_out));
+        }
     }
 
     // ---- Ed25519 negative verification ------------------------------------
-    for (std::size_t i = 0; i < bootstrap_vectors::kEd25519VerifyNegativeVecs_count; ++i) {
-        const auto& v = bootstrap_vectors::kEd25519VerifyNegativeVecs[i];
+    for (std::size_t i = 0; i < bv::kEd25519VerifyNegativeVecs_count; ++i) {
+        const auto& v = bv::kEd25519VerifyNegativeVecs[i];
         std::printf("[ed25519-] %s\n", v.label);
         Buf pk   = hex(v.pubkey_hex);
         Buf msg  = hex(v.message_hex);
         Buf sig  = hex(v.signature_hex);
         MCT_CHECK_EQ(pk.size,  std::size_t{32});
         MCT_CHECK_EQ(sig.size, std::size_t{64});
+        MCT_CHECK(!v.verify_clean);
 
+        // Rejected whether or not the backend has Ed25519.
         const bool ok = be->ed25519_verify(pk.data, sig.data, msg.data, msg.size);
-        MCT_CHECK(!ok);
+        MCT_CHECK(ok == v.verify_clean);
     }
-#else
-    std::printf("[skip]  Ed25519 sign/verify (active backend lacks PSA EdDSA at runtime)\n");
-    std::printf("        Wrapper code is built and linked, just not exercised here.\n");
-    std::printf("        ESP-IDF host tests will cover this path.\n");
-#endif
+
+    if (!have_ed25519) {
+        std::printf("[skip]  Ed25519 RFC 8032 sign/verify/derive known answers NOT checked:\n");
+        std::printf("        ed25519_available() is false on this backend, so only the\n");
+        std::printf("        failure behaviour (sign/derive return false, verify rejects)\n");
+        std::printf("        was checked above.\n");
+    }
 
     // ---- ECDH via Ed25519 -> Curve25519 transposition ---------------------
     //

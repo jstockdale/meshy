@@ -6,8 +6,8 @@
 // keygen).  Covers:
 //
 //   * Fixture identities -- the four Agent-A-published fixture seeds
-//     (alice/bob/carl/relay) must derive to their pinned pubkeys; the
-//     first byte must equal the published hash.
+//     (alice/bob/carl/relay) must derive to their pinned pubkeys, and
+//     identity_hash() must return the pinned pubkey's first byte (§4).
 //   * is_valid_pubkey predicate -- exhaustive on the boundary cases
 //     0x00 (reject), 0x01 (accept), 0x80 (accept), 0xFE (accept),
 //     0xFF (reject).
@@ -21,14 +21,27 @@
 //   * Statistical: 16 fresh identities must all be valid and round-trip
 //     through pubkey_from_seed.
 //
-// The fixture-pubkey and statistical sections need a working Ed25519
-// pubkey-from-seed primitive at runtime, which stock mbedTLS 3.6.0
-// does not provide.  Those sections are gated on
-// MESHCORE_TEST_SKIP_ED25519_SIGN, the same flag the bootstrap test
-// uses for ed25519_sign / ed25519_verify.
+// The fixture identities come from the synthetic pack through
+// tests/scripts/gen_synthetic_fixtures_inc.py (synthetic_fixtures.inc);
+// no key material is typed in here.
+//
+// The fixture and statistical sections need a real Ed25519, so:
+//
+//   * NULL backend: compiled out (MESHCORE_TEST_SKIP_ED25519_SIGN),
+//     because every primitive aborts there by design;
+//   * OPENSSL / MBEDTLS: decided at run time by ed25519_available().
+//     When true, the sections run in full.  When false (stock mbedTLS
+//     3.6 has no PSA EdDSA), the test checks the documented failure
+//     behaviour instead: pubkey_from_seed returns false and
+//     identity_from_seed / generate_identity return BackendNotAvailable.
+//     The OpenSSL build defines MESHCORE_TEST_EXPECT_ED25519, which
+//     makes "not available" a failure.
 
 #include "test_main.h"
 #include "meshcore/meshcore.h"
+#if !defined(MESHCORE_TEST_SKIP_ED25519_SIGN)
+#include "synthetic_fixtures.inc"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,7 +60,7 @@ using meshcore_lite::detail::CryptoBackend;
 using meshcore_lite::detail::set_test_backend;
 
 // Hex decoder copied from the crypto-primitives test -- aborts on bad
-// input since fixture data is build-time-fixed.
+// input since fixture data is build-time-fixed.  Unused under NULL.
 struct [[maybe_unused]] Buf { std::uint8_t data[64]; std::size_t size = 0; };
 [[maybe_unused]] Buf hex(const char* h) {
     Buf b;
@@ -126,37 +139,6 @@ CryptoBackend make_mock_backend() {
     // Other slots intentionally null; tests must not invoke them.
     return mb;
 }
-
-// ---- Fixture identities ---------------------------------------------------
-//
-// Pinned by Agent-A's synthetic-vector fixtures.  The pubkey first
-// bytes (the routing hash) are published as a sanity reference.
-
-struct Fixture {
-    const char*  name;
-    const char*  seed_hex;
-    const char*  pubkey_hex;
-    std::uint8_t hash;
-};
-
-constexpr Fixture kFixtures[] = {
-    { "alice",
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "e734ea6c2b6257de72355e472aa05a4c487e6b463c029ed306df2f01b5636b58",
-      0xe7 },
-    { "bob",
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "7d59c5623dd40a74aa4d5a32ac645d3b3f95daeae4c22be25476dd6a486f7382",
-      0x7d },
-    { "carl",
-      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "ca57eed30e4a7274ef4c648f56f58f880b20d2ca25725d9e5c13c83c08c09aeb",
-      0xca },
-    { "relay",
-      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "68460ebef3b138164ec7fd8610e95800df7598f70f2f2ea7db5172ac74ebc144",
-      0x68 },
-};
 
 }  // namespace
 
@@ -274,9 +256,17 @@ int main() {
         set_test_backend(nullptr);
     }
 
-#ifndef MESHCORE_TEST_SKIP_ED25519_SIGN
-    // ---- Fixture identities -- seed -> pubkey (Agent-A fixtures) ----------
-    for (const Fixture& f : kFixtures) {
+#if !defined(MESHCORE_TEST_SKIP_ED25519_SIGN)
+    const bool have_ed25519 = meshcore_lite::ed25519_available();
+    std::printf("[ed25519] available on this backend: %s\n", have_ed25519 ? "yes" : "NO");
+#if defined(MESHCORE_TEST_EXPECT_ED25519)
+    MCT_CHECK(have_ed25519);
+#endif
+
+    // ---- Fixture identities -- seed -> pubkey (synthetic pack) -------------
+    MCT_CHECK_EQ(synthetic_fixtures::kIdentities_count, std::size_t{4});
+    for (std::size_t i = 0; i < synthetic_fixtures::kIdentities_count; ++i) {
+        const auto& f = synthetic_fixtures::kIdentities[i];
         std::printf("[fixture] %s\n", f.name);
         Buf seed_buf = hex(f.seed_hex);
         Buf exp_pk   = hex(f.pubkey_hex);
@@ -285,39 +275,55 @@ int main() {
 
         Identity id;
         const Status s = identity_from_seed(seed_buf.data, id);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(id.seed,   32, seed_buf.data, 32);
-        MCT_CHECK_BYTES_EQ(id.pubkey, 32, exp_pk.data,   32);
-        MCT_CHECK_EQ(static_cast<int>(identity_hash(id.pubkey)),
-                     static_cast<int>(f.hash));
-
-        // Belt-and-braces: pubkey_from_seed alone matches.
         std::uint8_t direct[32];
-        pubkey_from_seed(seed_buf.data, direct);
-        MCT_CHECK_BYTES_EQ(direct, 32, exp_pk.data, 32);
+        const bool derived = pubkey_from_seed(seed_buf.data, direct);
+        if (have_ed25519) {
+            MCT_CHECK_STATUS(s, Status::Ok);
+            MCT_CHECK_BYTES_EQ(id.seed,   32, seed_buf.data, 32);
+            MCT_CHECK_BYTES_EQ(id.pubkey, 32, exp_pk.data,   32);
+            // The §4 routing hash is the first public-key byte.
+            MCT_CHECK_EQ(static_cast<int>(identity_hash(id.pubkey)),
+                         static_cast<int>(exp_pk.data[0]));
+            MCT_CHECK(is_valid_pubkey(id.pubkey));
+
+            // Belt-and-braces: pubkey_from_seed alone matches.
+            MCT_CHECK(derived);
+            MCT_CHECK_BYTES_EQ(direct, 32, exp_pk.data, 32);
+        } else {
+            MCT_CHECK_STATUS(s, Status::BackendNotAvailable);
+            MCT_CHECK(!derived);
+        }
     }
 
     // ---- Statistical: generate_identity yields valid identities -----------
     //
     // Each iteration uses the active backend's RNG (real OpenSSL/PSA),
     // so the seeds vary per run.  Sixteen identities is far below any
-    // statistical concern: the rejection probability is 2/256, so
-    // P(any single iteration rejects) is ~0.0078, P(>= 8 of 16 reject)
-    // is < 1e-8.
-    for (int i = 0; i < 16; ++i) {
-        Identity id;
-        const Status s = generate_identity(id);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK(is_valid_pubkey(id.pubkey));
+    // statistical concern: the rejection probability is 2/256, and
+    // generate_identity retries internally (§4), so a single call fails
+    // only if 64 draws in a row are rejected.
+    if (have_ed25519) {
+        for (int i = 0; i < 16; ++i) {
+            Identity id;
+            const Status s = generate_identity(id);
+            MCT_CHECK_STATUS(s, Status::Ok);
+            MCT_CHECK(is_valid_pubkey(id.pubkey));
 
-        // Round-trip: re-derive pubkey from seed and confirm it matches.
-        std::uint8_t derived[32];
-        pubkey_from_seed(id.seed, derived);
-        MCT_CHECK_BYTES_EQ(derived, 32, id.pubkey, 32);
+            // Round-trip: re-derive pubkey from seed and confirm it matches.
+            std::uint8_t derived[32];
+            MCT_CHECK(pubkey_from_seed(id.seed, derived));
+            MCT_CHECK_BYTES_EQ(derived, 32, id.pubkey, 32);
+        }
+    } else {
+        Identity id;
+        MCT_CHECK_STATUS(generate_identity(id), Status::BackendNotAvailable);
+        std::printf("[skip]  fixture seed -> pubkey known answers and statistical\n");
+        std::printf("        generate_identity NOT checked: ed25519_available() is false\n");
+        std::printf("        on this backend; checked that they fail cleanly instead.\n");
     }
 #else
     std::printf("[skip]  fixture identities + statistical generate_identity\n");
-    std::printf("        (active backend lacks runtime Ed25519 pubkey derivation)\n");
+    std::printf("        (NULL backend: every crypto primitive aborts by design)\n");
 #endif
 
     return mctest::report();

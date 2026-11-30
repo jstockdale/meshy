@@ -106,7 +106,7 @@ inline void print_bytes(const char* label,
         const std::uint8_t* _ep = (exp_ptr);                                   \
         const std::size_t   _gn = (got_n);                                     \
         const std::size_t   _en = (exp_n);                                     \
-        if (_gn == _en && std::memcmp(_gp, _ep, _gn) == 0) {                   \
+        if (_gn == _en && (_gn == 0 || std::memcmp(_gp, _ep, _gn) == 0)) {     \
             ++::mctest::stats().passed;                                        \
         } else {                                                               \
             ++::mctest::stats().failed;                                        \

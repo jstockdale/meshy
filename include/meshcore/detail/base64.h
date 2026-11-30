@@ -2,10 +2,26 @@
 //
 // meshcore/detail/base64.h
 //
-// RFC 4648 base64 codec.  Encode always emits canonical '=' padding;
-// decode accepts both padded and unpadded inputs.  Used for the channel
-// PSK provisioning flow described in spec §12.1 and §16; useful as a
+// RFC 4648 section 4 base64 codec, standard alphabet, with '=' padding.
+// Used for the channel PSK provisioning flow (§12.1, §16); useful as a
 // general utility for application-layer keys and identifiers.
+//
+// Decoding is strict and canonical: every byte string has exactly one
+// accepted encoding, the one base64_encode produces.  The decoder
+// rejects
+//
+//   * an input length that is not a multiple of 4 (so unpadded input
+//     is rejected; §12.1 does not ask for it),
+//   * '=' anywhere except as the last one or two characters,
+//   * any character outside the alphabet (including whitespace),
+//   * non-zero unused bits in the last character before the padding
+//     (RFC 4648 section 3.5), so "QR==" is not a second spelling of
+//     "QQ==".
+//
+// A channel PSK is key material, so a lenient decoder would let two
+// different strings provision the same channel, and partial output on
+// error could leave half a key in the caller's buffer.  The decoder
+// therefore validates the whole input before it writes anything.
 //
 // No alternative ("URL-safe") alphabet is supported; channel PSKs use
 // the standard alphabet.
@@ -25,7 +41,7 @@ namespace detail {
 inline constexpr char b64_alphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-// Returns 0..63 on a valid base64 character, -1 otherwise.
+// Returns 0..63 on a valid base64 character, -1 otherwise ('=' included).
 inline int b64_index(std::uint8_t c) noexcept {
     if (c >= 'A' && c <= 'Z') return static_cast<int>(c - 'A');
     if (c >= 'a' && c <= 'z') return static_cast<int>(c - 'a' + 26);
@@ -35,28 +51,42 @@ inline int b64_index(std::uint8_t c) noexcept {
     return -1;
 }
 
+// Largest byte count whose encoded size fits in std::size_t:
+// base64_encoded_size(n) = ceil(n / 3) * 4 <= SIZE_MAX.
+inline constexpr std::size_t kBase64MaxEncodable =
+    (static_cast<std::size_t>(-1) / 4u) * 3u;
+
 }  // namespace detail
 
-// Required output length (characters) for encoding `n` bytes with padding.
+// Required output length (characters) for encoding `n` bytes with
+// padding.  Meaningful for n <= detail::kBase64MaxEncodable; larger
+// counts cannot be encoded (base64_encode refuses them).
 constexpr std::size_t base64_encoded_size(std::size_t n) noexcept {
-    return ((n + 2) / 3) * 4;
+    return (n / 3u) * 4u + ((n % 3u) != 0u ? 4u : 0u);
 }
 
 // Encode `bytes` to canonical base64 with '=' padding.  `out.size` must
 // be at least `base64_encoded_size(bytes.size)`.  On success, `*written`
-// is set to the number of characters emitted.
+// is set to the number of characters emitted.  On failure nothing is
+// written to `out` and `*written` is set to 0:
+//
+//   Status::InvalidArgument  a span has a null pointer with a non-zero
+//                            size, or bytes.size > kBase64MaxEncodable
+//   Status::BufferTooSmall   `out` is too small
 inline Status base64_encode(const_byte_span bytes,
                             byte_span       out,
                             std::size_t*    written = nullptr) noexcept {
+    if (written) *written = 0;
+    if (bytes.size > detail::kBase64MaxEncodable) return Status::InvalidArgument;
+    if (bytes.data == nullptr && bytes.size != 0)  return Status::InvalidArgument;
     const std::size_t need = base64_encoded_size(bytes.size);
-    if (out.size < need) {
-        return Status::BufferTooSmall;
-    }
+    if (out.size < need) return Status::BufferTooSmall;
+    if (out.data == nullptr && need != 0) return Status::InvalidArgument;
 
     std::size_t o = 0;
     std::size_t i = 0;
     // Encode full 3-byte groups.
-    while (i + 3 <= bytes.size) {
+    while (bytes.size - i >= 3) {
         const std::uint32_t triple =
             (static_cast<std::uint32_t>(bytes[i + 0]) << 16) |
             (static_cast<std::uint32_t>(bytes[i + 1]) <<  8) |
@@ -89,76 +119,67 @@ inline Status base64_encode(const_byte_span bytes,
     return Status::Ok;
 }
 
-// Decode `text` (base64 with optional '=' padding) into `out`.  Returns
-// Status::InvalidBase64 for any non-alphabet character (or for a malformed
-// padding pattern).  On Status::Ok, `*written` is set to the number of
-// bytes produced.
+// Decode canonical padded base64 `text` into `out` (rules in the file
+// comment).  The empty string decodes to zero bytes.  On Status::Ok,
+// `*written` is the number of bytes produced.  On any failure nothing
+// has been written to `out` and `*written` is 0:
+//
+//   Status::InvalidBase64    the text is not canonical padded base64
+//   Status::BufferTooSmall   the text is valid but `out` cannot hold
+//                            the decoded bytes
+//   Status::InvalidArgument  a span has a null pointer with a non-zero
+//                            size
 inline Status base64_decode(const_byte_span text,
                             byte_span       out,
                             std::size_t*    written = nullptr) noexcept {
-    // Trim any trailing '=' padding so we can drive the decode loop on the
-    // raw character count.  At most two pad characters are ever
-    // canonical; anything more is rejected.
-    std::size_t n = text.size;
+    if (written) *written = 0;
+    const std::size_t n = text.size;
+    if (n == 0) return Status::Ok;
+    if (text.data == nullptr) return Status::InvalidArgument;
+    if ((n % 4u) != 0u) return Status::InvalidBase64;
+
+    // n >= 4 from here.  Padding is the last one or two characters only.
     std::size_t pad = 0;
-    while (n > 0 && text[n - 1] == '=') {
-        ++pad;
-        --n;
-        if (pad > 2) return Status::InvalidBase64;
+    if (text[n - 1] == '=') {
+        pad = (text[n - 2] == '=') ? 2u : 1u;
+    }
+    const std::size_t data_chars = n - pad;
+
+    // Pass 1: validate every character before writing anything.  A '='
+    // before the padding is not in the alphabet and is rejected here.
+    for (std::size_t i = 0; i < data_chars; ++i) {
+        if (detail::b64_index(text[i]) < 0) return Status::InvalidBase64;
+    }
+    // The last data character carries bits beyond the final byte: 4 of
+    // them with "xx==", 2 with "xxx=".  RFC 4648 section 3.5 lets a
+    // decoder reject non-zero ones; we do, so the encoding is unique.
+    if (pad != 0) {
+        const int last = detail::b64_index(text[data_chars - 1]);
+        const int unused_mask = (pad == 2) ? 0x0F : 0x03;
+        if ((last & unused_mask) != 0) return Status::InvalidBase64;
     }
 
-    // After padding removal the remaining count modulo 4 must be 0, 2, or 3
-    // (never 1, which can't represent any whole-byte residue).
-    const std::size_t rem4 = n & 3u;
-    if (rem4 == 1) return Status::InvalidBase64;
+    const std::size_t need = (n / 4u) * 3u - pad;
+    if (out.size < need) return Status::BufferTooSmall;
+    if (out.data == nullptr) return Status::InvalidArgument;   // need >= 1 here
 
-    // Required output capacity: floor(n*6 / 8) full bytes.
-    const std::size_t need =
-        (n / 4) * 3 +
-        (rem4 == 2 ? 1 : (rem4 == 3 ? 2 : 0));
-    if (out.size < need) {
-        return Status::BufferTooSmall;
-    }
-
+    // Pass 2: decode.  Every index is known valid, so each b64_index()
+    // result is in 0..63; a '=' position contributes zero bits and its
+    // output byte is not stored.
     std::size_t o = 0;
-    std::size_t i = 0;
-    // Full 4-character groups.
-    while (i + 4 <= n) {
-        const int a = detail::b64_index(text[i + 0]);
-        const int b = detail::b64_index(text[i + 1]);
-        const int c = detail::b64_index(text[i + 2]);
-        const int d = detail::b64_index(text[i + 3]);
-        if ((a | b | c | d) < 0) return Status::InvalidBase64;
-        const std::uint32_t v =
-            (static_cast<std::uint32_t>(a) << 18) |
-            (static_cast<std::uint32_t>(b) << 12) |
-            (static_cast<std::uint32_t>(c) <<  6) |
-            (static_cast<std::uint32_t>(d));
+    for (std::size_t i = 0; i < n; i += 4) {
+        std::uint32_t v = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const std::size_t pos = i + k;
+            const std::uint32_t sextet = (pos < data_chars)
+                ? static_cast<std::uint32_t>(detail::b64_index(text[pos]))
+                : 0u;
+            v = (v << 6) | sextet;
+        }
+        const std::size_t group_bytes = (i + 4 == n) ? 3u - pad : 3u;
         out[o++] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
-        out[o++] = static_cast<std::uint8_t>((v >>  8) & 0xFFu);
-        out[o++] = static_cast<std::uint8_t>( v        & 0xFFu);
-        i += 4;
-    }
-    // Tail: rem4 == 2 (one output byte) or rem4 == 3 (two output bytes).
-    if (rem4 == 2) {
-        const int a = detail::b64_index(text[i + 0]);
-        const int b = detail::b64_index(text[i + 1]);
-        if ((a | b) < 0) return Status::InvalidBase64;
-        const std::uint32_t v =
-            (static_cast<std::uint32_t>(a) << 18) |
-            (static_cast<std::uint32_t>(b) << 12);
-        out[o++] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
-    } else if (rem4 == 3) {
-        const int a = detail::b64_index(text[i + 0]);
-        const int b = detail::b64_index(text[i + 1]);
-        const int c = detail::b64_index(text[i + 2]);
-        if ((a | b | c) < 0) return Status::InvalidBase64;
-        const std::uint32_t v =
-            (static_cast<std::uint32_t>(a) << 18) |
-            (static_cast<std::uint32_t>(b) << 12) |
-            (static_cast<std::uint32_t>(c) <<  6);
-        out[o++] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
-        out[o++] = static_cast<std::uint8_t>((v >>  8) & 0xFFu);
+        if (group_bytes > 1) out[o++] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+        if (group_bytes > 2) out[o++] = static_cast<std::uint8_t>( v       & 0xFFu);
     }
 
     if (written) *written = o;

@@ -14,11 +14,13 @@
 //   header (1 B)
 //   transport_codes (4 B, only when route_type ∈ {0, 3})
 //   path_length_byte (1 B)
-//   path (hop_count × hash_size B, up to 64)
+//   path (hop_count × hash_size B, up to 64; on TRACE, path_length_byte
+//         SNR bytes, §11.12)
 //   payload (up to 184 B)
 //
 // Total frame length is at most 255 (the radio MTU); a longer frame
-// is malformed and dropped.
+// is malformed and dropped.  The field caps above already limit a
+// legal frame to 254 bytes.
 
 #ifndef MESHCORE_LITE_DETAIL_WIRE_H
 #define MESHCORE_LITE_DETAIL_WIRE_H
@@ -159,11 +161,9 @@ constexpr std::uint8_t hash_size_for_code(std::uint8_t size_code) noexcept {
 // ---------------------------------------------------------------------------
 // §9 Path-hash manipulation operations.
 //
-// These mutate a writable path field plus its path-length byte.  They
-// operate purely on the path side of the frame; the caller is
-// responsible for keeping the rest of the Frame view consistent.
-//
-// Concretely:
+// These operate on a path field plus its path-length byte, and on
+// nothing else; the caller is responsible for keeping the rest of the
+// frame consistent.
 //
 //   path_append      grow path by one hop (flood-mode forwarding)
 //   path_pop_first   shift path left by one hop, decrement count
@@ -171,36 +171,45 @@ constexpr std::uint8_t hash_size_for_code(std::uint8_t size_code) noexcept {
 //   path_match_first compare path[0..hash_size] to the first
 //                    hash_size bytes of `pubkey`
 //
-// All three are no-ops on TRACE (which uses a different path-field
-// semantic, see §11.12); calling them with payload_type = TRACE is a
-// programming error.  We don't try to detect that here -- the caller
-// is in the relay/codec layer and knows which path operations its
-// wire-format demands.
+// Every helper derives the path length from the path-length byte and
+// refuses a byte that decode_frame would refuse (size code 0b11, or
+// hop_count × hash_size > 64) before touching the path buffer, so a
+// hostile path-length byte cannot make it read or write past the
+// 64-byte path field (§6.4, §6.5).  A null path or pubkey pointer is
+// refused the same way.
+//
+// They interpret the byte as the bit-packed §6.4 form, so they do not
+// apply to TRACE, whose path-length byte is a raw cursor and whose
+// path field holds SNR bytes (§11.12; use trace_path_append).  They
+// cannot detect a TRACE byte: the caller knows the payload type and
+// must not pass one.
 // ---------------------------------------------------------------------------
 
-// Append the relay's hash to the path field (flood-mode forwarding).
+// Append the relay's hash to the path field (flood-mode forwarding, §9).
 //
-//   `path_buf`            writable buffer of size `path_buf_capacity`
-//                         that currently holds (hop_count × hash_size)
-//                         valid bytes followed by capacity-(hop×size)
-//                         spare bytes.
-//   `path_buf_capacity`   total bytes reserved for the path; must
-//                         already account for one more hop (i.e. the
-//                         caller has reserved enough room).  Spec
-//                         §6.5 says the path field MUST NOT exceed
-//                         kMaxPath = 64 bytes -- this routine
-//                         enforces the same bound.
+//   `path_buf`            writable buffer of `path_buf_capacity` bytes
+//                         whose first hop_count × hash_size bytes are
+//                         the current path.
+//   `path_buf_capacity`   total bytes available at `path_buf`; must
+//                         have room for one more hop.
 //   `path_length_byte_io` in/out: increments the hop count, leaves
 //                         the size code unchanged.
 //   `pubkey[32]`          the relay's pubkey; the first hash_size
 //                         bytes are written.
 //
-// Returns Status::ReservedSizeCode if size_code == 3, Status::PathTooLong
-// if appending would push past kMaxPath or past path_buf_capacity.
+// Returns, writing nothing and leaving `path_length_byte_io` unchanged:
+//
+//   Status::InvalidArgument   `path_buf` or `pubkey` is null
+//   Status::ReservedSizeCode  size code 0b11
+//   Status::HopCountOverflow  hop_count is already 63 (6-bit field, §6.4)
+//   Status::PathTooLong       (hop_count + 1) × hash_size > 64 (§6.5, §9)
+//   Status::BufferTooSmall    the new path does not fit path_buf_capacity
 inline Status path_append(std::uint8_t*       path_buf,
                           std::size_t         path_buf_capacity,
                           std::uint8_t&       path_length_byte_io,
                           const std::uint8_t  pubkey[32]) noexcept {
+    if (path_buf == nullptr || pubkey == nullptr) return Status::InvalidArgument;
+
     const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte_io);
     const std::uint8_t size_code = size_code_from_path_byte(path_length_byte_io);
     const std::uint8_t hash_size = hash_size_for_code(size_code);
@@ -220,18 +229,35 @@ inline Status path_append(std::uint8_t*       path_buf,
     return Status::Ok;
 }
 
-// Pop the first hash off the path field (direct-mode forwarding).
+// Pop the first hash off the path field (direct-mode forwarding, §9).
 //
-// Shifts path bytes left by hash_size and decrements the hop count
-// in the path-length byte.  Returns Status::MalformedFrame if hop
-// count was already 0 (nothing to pop).
+// `path_buf` must hold the hop_count × hash_size bytes the path-length
+// byte describes; that length is checked against the 64-byte path cap
+// before any byte is moved, so a buffer of kMaxPath bytes is always
+// enough.  Shifts the path left by hash_size and decrements the hop
+// count in the path-length byte.
+//
+// Returns, moving nothing and leaving `path_length_byte_io` unchanged:
+//
+//   Status::InvalidArgument   `path_buf` is null
+//   Status::ReservedSizeCode  size code 0b11
+//   Status::MalformedFrame    hop_count is 0 (nothing to pop)
+//   Status::PathTooLong       hop_count × hash_size > 64 (§6.4), so a
+//                             hostile path-length byte (63 hops × 3
+//                             bytes) cannot make this read past the
+//                             64-byte path field
 inline Status path_pop_first(std::uint8_t* path_buf,
                              std::uint8_t& path_length_byte_io) noexcept {
+    if (path_buf == nullptr) return Status::InvalidArgument;
+
     const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte_io);
     const std::uint8_t size_code = size_code_from_path_byte(path_length_byte_io);
     const std::uint8_t hash_size = hash_size_for_code(size_code);
     if (hash_size == 0) return Status::ReservedSizeCode;
     if (hop_count == 0) return Status::MalformedFrame;
+    if (static_cast<std::size_t>(hop_count) * static_cast<std::size_t>(hash_size) > kMaxPath) {
+        return Status::PathTooLong;
+    }
 
     const std::size_t remaining_bytes =
         (static_cast<std::size_t>(hop_count) - 1u) *
@@ -244,17 +270,28 @@ inline Status path_pop_first(std::uint8_t* path_buf,
     return Status::Ok;
 }
 
-// Match `pubkey`'s prefix against the first hop in the path.
-// Returns true iff the first hash_size bytes of path equal the first
-// hash_size bytes of pubkey, AND the path has at least one hop.
+// Match `pubkey`'s prefix against the first hop in the path (§9).
+// `path` must hold the hop_count × hash_size bytes the path-length
+// byte describes; only the first hash_size (1..3) of them are read.
+//
+// Returns true iff the path has at least one hop and its first
+// hash_size bytes equal the first hash_size bytes of `pubkey`.
+// Returns false, reading nothing, for a null `path` or `pubkey`, size
+// code 0b11, or a path-length byte whose path would exceed 64 bytes:
+// such a byte never comes out of decode_frame, so it is never "me".
 inline bool path_match_first(const std::uint8_t* path,
                              std::uint8_t        path_length_byte,
                              const std::uint8_t  pubkey[32]) noexcept {
+    if (path == nullptr || pubkey == nullptr) return false;
+
     const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte);
     const std::uint8_t size_code = size_code_from_path_byte(path_length_byte);
     const std::uint8_t hash_size = hash_size_for_code(size_code);
     if (hash_size == 0)  return false;
     if (hop_count == 0)  return false;
+    if (static_cast<std::size_t>(hop_count) * static_cast<std::size_t>(hash_size) > kMaxPath) {
+        return false;
+    }
     return std::memcmp(path, pubkey, hash_size) == 0;
 }
 
@@ -288,24 +325,38 @@ struct Frame {
 // ---------------------------------------------------------------------------
 // Decode a frame from `input`.
 //
-// On success, populates `out` with views into `input`.  On failure,
-// `out`'s contents are unspecified.  Possible failure modes:
+// On success, writes every field of `out`, with `path` and `payload` as
+// views into `input`; the payload is everything after the path, so
+// there are never trailing bytes.  On failure `out` is an empty Frame
+// (every field zero, both spans empty), never a partial decode.
+// Possible failure modes (§6, §18 step 1):
 //
-//   Status::MalformedFrame    truncation (any field past end of input,
-//                             trailing bytes after frame, etc.)
-//   Status::UnsupportedVersion  payload_version != 0
+//   Status::MalformedFrame    input longer than kMaxFrameSize (255), or
+//                             the transport codes, path-length byte or
+//                             path run past the end of the input
+//   Status::UnsupportedVersion  payload_version != 0 (this includes the
+//                             0xFF in-memory sentinel header, R3.Q5)
 //   Status::ReservedSizeCode  path-hash size code 0b11 on a non-TRACE
 //                             frame (TRACE repurposes the path byte).
-//   Status::PathTooLong       hop_count × hash_size exceeds 64.
+//   Status::PathTooLong       hop_count × hash_size exceeds 64, or on
+//                             TRACE the raw cursor exceeds 64 (§11.12).
 //   Status::PayloadTooLong    payload exceeds 184 bytes.
 //   Status::BufferTooSmall    input is shorter than the minimum
 //                             possible frame (1 header byte + 1
 //                             path-length byte + 0 payload = 2 bytes).
+//   Status::InvalidArgument   `input` has a null pointer with a non-zero
+//                             size.
 //
-// Frames longer than kMaxFrameSize are rejected as MalformedFrame.
+// With every field at its cap the largest frame this accepts is
+// 1 + 4 + 1 + 64 + 184 = 254 bytes.
 // ---------------------------------------------------------------------------
 
-inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
+namespace detail {
+
+// decode_frame's parser.  Writes `out` as it goes and may return early
+// with it half filled; decode_frame is the public entry point and never
+// lets a half-filled Frame escape.
+inline Status decode_frame_fields(const_byte_span input, Frame& out) noexcept {
     if (input.size > kMaxFrameSize) return Status::MalformedFrame;
     if (input.size < kHeaderSize + kPathLengthByteSize) {
         return Status::BufferTooSmall;
@@ -370,6 +421,17 @@ inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
     return Status::Ok;
 }
 
+}  // namespace detail
+
+inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
+    out = Frame{};
+    if (input.data == nullptr && input.size != 0) return Status::InvalidArgument;
+    Frame f{};
+    const Status s = detail::decode_frame_fields(input, f);
+    if (s == Status::Ok) out = f;
+    return s;
+}
+
 // ---------------------------------------------------------------------------
 // Encode a frame to `out`.  Writes header → transport codes → path-
 // length byte → path → payload, in that order.  On success `out_len`
@@ -382,6 +444,8 @@ inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
 //                               `path.size` is not what `path_length_byte`
 //                               says it is (hop_count × hash_size, or for
 //                               TRACE the raw cursor value)
+//                               or a span is a null pointer with a
+//                               non-zero size
 //   Status::UnsupportedVersion  payload_version != 0
 //   Status::ReservedSizeCode    path-hash size code 0b11 on a non-TRACE frame
 //   Status::PathTooLong         path longer than 64 bytes
@@ -398,6 +462,10 @@ inline Status encode_frame(const Frame& frame,
     if (frame.route_type   > 0x03u) return Status::InvalidArgument;
     if (frame.payload_type > 0x0Fu) return Status::InvalidArgument;
     if (frame.payload_version != 0) return Status::UnsupportedVersion;
+    if ((frame.path.data    == nullptr && frame.path.size    != 0) ||
+        (frame.payload.data == nullptr && frame.payload.size != 0)) {
+        return Status::InvalidArgument;
+    }
     if (frame.path.size > kMaxPath) return Status::PathTooLong;
     if (frame.payload.size > kMaxPacketPayload) return Status::PayloadTooLong;
 
@@ -431,6 +499,7 @@ inline Status encode_frame(const Frame& frame,
     // 1 + 4 + 1 + 64 + 184 = 254 bytes); kept as a guard on the radio MTU.
     if (need > kMaxFrameSize) return Status::InvalidArgument;
     if (out.size < need) return Status::BufferTooSmall;
+    if (out.data == nullptr) return Status::InvalidArgument;   // need >= 2 here
 
     std::size_t off = 0;
     out.data[off++] = pack_header(frame.route_type,
@@ -482,14 +551,19 @@ inline Status encode_frame(const Frame& frame,
 // honours set_test_backend overrides.
 //
 // Returns Status::Ok for any Frame produced by decode_frame.  A
-// hand-built Frame whose payload exceeds 184 bytes (PayloadTooLong) or
-// whose payload_type does not fit the 4-bit header field
-// (InvalidArgument) is refused, with `out` zeroed, instead of being
-// hashed into a fixed-size stack buffer it would overflow.
+// hand-built Frame whose payload exceeds 184 bytes (PayloadTooLong),
+// whose payload_type does not fit the 4-bit header field, or whose
+// payload span is a null pointer with a non-zero size (InvalidArgument)
+// is refused, with `out` zeroed, instead of being hashed into a
+// fixed-size stack buffer it would overflow.
 inline Status packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
+    if (out == nullptr) return Status::InvalidArgument;
     std::memset(out, 0, 8);
     if (frame.payload_type > 0x0Fu)             return Status::InvalidArgument;
     if (frame.payload.size > kMaxPacketPayload) return Status::PayloadTooLong;
+    if (frame.payload.data == nullptr && frame.payload.size != 0) {
+        return Status::InvalidArgument;
+    }
 
     // SHA-256 input on the stack: 1 byte payload_type, optionally 1 byte
     // path_length_byte, then the payload: at most 1 + 1 + 184 bytes.
