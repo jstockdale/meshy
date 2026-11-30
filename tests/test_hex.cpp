@@ -11,7 +11,7 @@
 // error path must leave the output untouched and *written at 0.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "synthetic_envelope.inc"
 
 #include <cstdio>
@@ -24,18 +24,18 @@ const std::uint8_t* as_b(const char* s) {
 std::uint8_t* as_mb(char* s) {
     return reinterpret_cast<std::uint8_t*>(s);
 }
-meshcore_lite::const_byte_span text(const char* s) {
-    return meshcore_lite::const_byte_span{ as_b(s), std::strlen(s) };
+meshy::meshcore::const_byte_span text(const char* s) {
+    return meshy::meshcore::const_byte_span{ as_b(s), std::strlen(s) };
 }
 
 // Decode `s` into a sentinel-filled buffer of `out_size` bytes and check
 // the refusal: status `want`, nothing written, *written reset to 0.
-void expect_refused(const char* s, meshcore_lite::Status want, std::size_t out_size = 16) {
+void expect_refused(const char* s, meshy::meshcore::Status want, std::size_t out_size = 16) {
     std::printf("[refuse] \"%s\" into %zu bytes\n", s, out_size);
     std::uint8_t out[16];
     std::memset(out, 0xEE, sizeof out);
     std::size_t written = 99;
-    MCT_CHECK_STATUS(meshcore_lite::hex_decode(text(s), meshcore_lite::byte_span{ out, out_size },
+    MCT_CHECK_STATUS(meshy::meshcore::hex_decode(text(s), meshy::meshcore::byte_span{ out, out_size },
                                                &written),
                      want);
     MCT_CHECK_EQ(written, std::size_t{0});
@@ -46,11 +46,11 @@ void expect_refused(const char* s, meshcore_lite::Status want, std::size_t out_s
 }  // namespace
 
 int main() {
-    using meshcore_lite::byte_span;
-    using meshcore_lite::const_byte_span;
-    using meshcore_lite::Status;
-    using meshcore_lite::hex_encode;
-    using meshcore_lite::hex_decode;
+    using meshy::meshcore::byte_span;
+    using meshy::meshcore::const_byte_span;
+    using meshy::meshcore::Status;
+    using meshy::meshcore::hex_encode;
+    using meshy::meshcore::hex_decode;
 
     // ---- empty round-trip --------------------------------------------------
     {

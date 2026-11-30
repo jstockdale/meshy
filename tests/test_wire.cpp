@@ -35,7 +35,7 @@
 // test is only built for OPENSSL and MBEDTLS.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "synthetic_envelope.inc"
 
 #include <cstdio>
@@ -45,10 +45,10 @@
 
 namespace {
 
-using meshcore_lite::byte_span;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::Frame;
-using meshcore_lite::Status;
+using meshy::meshcore::byte_span;
+using meshy::meshcore::const_byte_span;
+using meshy::meshcore::Frame;
+using meshy::meshcore::Status;
 
 struct Buf { std::uint8_t data[256]; std::size_t size = 0; };
 
@@ -59,7 +59,7 @@ Buf hex(const char* h) {
         std::fprintf(stderr, "hex string too long: %zu chars\n", hlen);
         std::abort();
     }
-    Status s = meshcore_lite::hex_decode(
+    Status s = meshy::meshcore::hex_decode(
         const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
         byte_span      { b.data, sizeof b.data },
         &b.size);
@@ -108,13 +108,13 @@ void check_encode_decode_identity(const char* what, const Frame& in) {
     std::printf("[ident] %s\n", what);
     std::uint8_t out[256];
     std::size_t  n = 0;
-    MCT_CHECK_STATUS(meshcore_lite::encode_frame(in, byte_span{ out, sizeof out }, &n),
+    MCT_CHECK_STATUS(meshy::meshcore::encode_frame(in, byte_span{ out, sizeof out }, &n),
                      Status::Ok);
-    const bool tc = meshcore_lite::has_transport_codes(
-        static_cast<meshcore_lite::RouteType>(in.route_type));
+    const bool tc = meshy::meshcore::has_transport_codes(
+        static_cast<meshy::meshcore::RouteType>(in.route_type));
     MCT_CHECK_EQ(n, std::size_t{1} + (tc ? 4u : 0u) + 1u + in.path.size + in.payload.size);
     Frame back;
-    MCT_CHECK_STATUS(meshcore_lite::decode_frame(const_byte_span{ out, n }, back), Status::Ok);
+    MCT_CHECK_STATUS(meshy::meshcore::decode_frame(const_byte_span{ out, n }, back), Status::Ok);
     Frame want = in;
     want.has_transport_codes = tc;   // an output of decode_frame
     if (!tc) { want.transport_code_1 = 0; want.transport_code_2 = 0; }
@@ -125,10 +125,10 @@ void check_encode_decode_identity(const char* what, const Frame& in) {
 void check_decode_roundtrip(const char* what, const Wire& w) {
     std::printf("[bound] %s (%zu bytes)\n", what, w.size);
     Frame f;
-    MCT_CHECK_STATUS(meshcore_lite::decode_frame(w.span(), f), Status::Ok);
+    MCT_CHECK_STATUS(meshy::meshcore::decode_frame(w.span(), f), Status::Ok);
     std::uint8_t out[256];
     std::size_t  n = 0;
-    MCT_CHECK_STATUS(meshcore_lite::encode_frame(f, byte_span{ out, sizeof out }, &n),
+    MCT_CHECK_STATUS(meshy::meshcore::encode_frame(f, byte_span{ out, sizeof out }, &n),
                      Status::Ok);
     MCT_CHECK_BYTES_EQ(out, n, w.data, w.size);
     check_encode_decode_identity(what, f);
@@ -144,7 +144,7 @@ struct Counts {
 // Decode one JSON-described frame and assert every envelope field the
 // JSON states for it (see the file comment).
 void check_vector(const synthetic_envelope::Vec& v, Counts& c) {
-    using namespace meshcore_lite;
+    using namespace meshy::meshcore;
     std::printf("[wire]  %s\n", v.label);
     ++c.frames;
 
@@ -195,14 +195,14 @@ void check_vector(const synthetic_envelope::Vec& v, Counts& c) {
             // and this frame's payload.
             ++c.scope;
             const Buf want_key = hex(v.transport_key_hex);
-            MCT_CHECK_EQ(want_key.size, meshcore_lite::kTransportKeySize);
-            std::uint8_t key[meshcore_lite::kTransportKeySize];
-            meshcore_lite::transport_key_from_name(
+            MCT_CHECK_EQ(want_key.size, meshy::meshcore::kTransportKeySize);
+            std::uint8_t key[meshy::meshcore::kTransportKeySize];
+            meshy::meshcore::transport_key_from_name(
                 const_byte_span{ reinterpret_cast<const std::uint8_t*>(v.scope_name),
                                  std::strlen(v.scope_name) },
                 key);
             MCT_CHECK_BYTES_EQ(key, sizeof key, want_key.data, want_key.size);
-            MCT_CHECK_EQ(static_cast<int>(meshcore_lite::compute_transport_code(
+            MCT_CHECK_EQ(static_cast<int>(meshy::meshcore::compute_transport_code(
                              want_key.data, f.payload_type, f.payload)),
                          static_cast<int>(v.transport_code_1));
         }
@@ -264,25 +264,25 @@ void check_vector(const synthetic_envelope::Vec& v, Counts& c) {
 }  // namespace
 
 int main() {
-    using meshcore_lite::decode_frame;
-    using meshcore_lite::encode_frame;
-    using meshcore_lite::packet_hash;
-    using meshcore_lite::PayloadType;
-    using meshcore_lite::RouteType;
-    using meshcore_lite::pack_header;
-    using meshcore_lite::pack_path_length_byte;
-    using meshcore_lite::header_route_type;
-    using meshcore_lite::header_payload_type;
-    using meshcore_lite::header_payload_version;
-    using meshcore_lite::hop_count_from_path_byte;
-    using meshcore_lite::size_code_from_path_byte;
-    using meshcore_lite::hash_size_for_code;
-    using meshcore_lite::is_flood;
-    using meshcore_lite::is_direct;
-    using meshcore_lite::has_transport_codes;
-    using meshcore_lite::kMaxPath;
-    using meshcore_lite::kMaxPacketPayload;
-    using meshcore_lite::kMaxFrameSize;
+    using meshy::meshcore::decode_frame;
+    using meshy::meshcore::encode_frame;
+    using meshy::meshcore::packet_hash;
+    using meshy::meshcore::PayloadType;
+    using meshy::meshcore::RouteType;
+    using meshy::meshcore::pack_header;
+    using meshy::meshcore::pack_path_length_byte;
+    using meshy::meshcore::header_route_type;
+    using meshy::meshcore::header_payload_type;
+    using meshy::meshcore::header_payload_version;
+    using meshy::meshcore::hop_count_from_path_byte;
+    using meshy::meshcore::size_code_from_path_byte;
+    using meshy::meshcore::hash_size_for_code;
+    using meshy::meshcore::is_flood;
+    using meshy::meshcore::is_direct;
+    using meshy::meshcore::has_transport_codes;
+    using meshy::meshcore::kMaxPath;
+    using meshy::meshcore::kMaxPacketPayload;
+    using meshy::meshcore::kMaxFrameSize;
 
     const std::uint8_t kTrace = static_cast<std::uint8_t>(PayloadType::Trace);
     const std::uint8_t kTxt   = static_cast<std::uint8_t>(PayloadType::TxtMsg);
@@ -356,9 +356,9 @@ int main() {
 
     // ---- §9 path manipulation ---------------------------------------------
     {
-        using meshcore_lite::path_append;
-        using meshcore_lite::path_pop_first;
-        using meshcore_lite::path_match_first;
+        using meshy::meshcore::path_append;
+        using meshy::meshcore::path_pop_first;
+        using meshy::meshcore::path_match_first;
 
         // ---- match_first ---------------------------------------------------
         {
@@ -904,7 +904,7 @@ int main() {
 
     // ---- packet_hash refusals and the TRACE rule (§7) ---------------------
     {
-        const auto* be = meshcore_lite::detail::current_backend();
+        const auto* be = meshy::meshcore::detail::current_backend();
         std::uint8_t big[200];
         for (std::size_t i = 0; i < sizeof big; ++i) big[i] = static_cast<std::uint8_t>(i);
 
@@ -954,7 +954,7 @@ int main() {
 
     // ---- A failed decode leaves an empty Frame, never a partial one ------
     {
-        using namespace meshcore_lite;
+        using namespace meshy::meshcore;
         const auto is_empty = [](const Frame& f) {
             return f.route_type == 0 && f.payload_type == 0 && f.payload_version == 0 &&
                    !f.has_transport_codes && f.transport_code_1 == 0 &&

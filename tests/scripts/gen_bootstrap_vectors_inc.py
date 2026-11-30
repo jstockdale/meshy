@@ -284,8 +284,8 @@ def main():
             // from tests/vectors/meshcore_lite_bootstrap_vectors.json.
             // Do not edit by hand; regenerate after the JSON changes.
 
-            #ifndef MESHCORE_LITE_TESTS_BOOTSTRAP_VECTORS_INC
-            #define MESHCORE_LITE_TESTS_BOOTSTRAP_VECTORS_INC
+            #ifndef MESHY_MESHCORE_TESTS_BOOTSTRAP_VECTORS_INC
+            #define MESHY_MESHCORE_TESTS_BOOTSTRAP_VECTORS_INC
 
             #include <cstddef>
             #include <cstdint>
@@ -359,7 +359,7 @@ def main():
         out.write('// Every non-marker vector in the JSON, consumed or not.\n')
         out.write(f'inline constexpr std::size_t kAllVectors_count = {n_vectors}u;\n\n')
         out.write('}  // namespace bootstrap_vectors\n')
-        out.write('\n#endif  // MESHCORE_LITE_TESTS_BOOTSTRAP_VECTORS_INC\n')
+        out.write('\n#endif  // MESHY_MESHCORE_TESTS_BOOTSTRAP_VECTORS_INC\n')
     os.replace(tmp, out_path)
 
     counts = ', '.join(f'{k}={len(v)}' for k, v in by_kind.items())

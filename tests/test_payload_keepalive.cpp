@@ -23,7 +23,7 @@
 // MBEDTLS.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "keepalive_vectors.inc"
 
 #include <cstdio>
@@ -32,7 +32,7 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 namespace kv = keepalive_vectors;
 
 struct Buf { std::uint8_t data[256]; std::size_t size = 0; };

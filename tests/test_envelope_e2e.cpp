@@ -33,7 +33,7 @@
 // ed25519_available() tells the truth about the active backend.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "synthetic_fixtures.inc"
 
 #include <cstdio>
@@ -42,10 +42,10 @@
 
 namespace {
 
-using meshcore_lite::byte_span;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::Frame;
-using meshcore_lite::Status;
+using meshy::meshcore::byte_span;
+using meshy::meshcore::const_byte_span;
+using meshy::meshcore::Frame;
+using meshy::meshcore::Status;
 
 struct Buf { std::uint8_t data[256]; std::size_t size = 0; };
 
@@ -53,7 +53,7 @@ Buf hex(const char* h) {
     Buf b;
     const std::size_t hlen = std::strlen(h);
     if (hlen > 2 * sizeof b.data) { std::fprintf(stderr, "hex too long\n"); std::abort(); }
-    const Status s = meshcore_lite::hex_decode(
+    const Status s = meshy::meshcore::hex_decode(
         const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
         byte_span      { b.data, sizeof b.data }, &b.size);
     if (s != Status::Ok) { std::fprintf(stderr, "hex_decode fail: %s\n", h); std::abort(); }
@@ -84,7 +84,7 @@ void fill_hostile(HostileKey out[5]) {
 }  // namespace
 
 int main() {
-    using namespace meshcore_lite;
+    using namespace meshy::meshcore;
     const auto* be = detail::current_backend();
 
     // The generated tables must not be empty, or the loops below would
@@ -318,7 +318,7 @@ int main() {
             Identity fresh;
             MCT_CHECK(generate_identity(fresh) == Status::BackendNotAvailable);
         }
-#if defined(MESHCORE_TEST_EXPECT_ED25519)
+#if defined(MESHY_MESHCORE_TEST_EXPECT_ED25519)
         // The build says this backend must have Ed25519 (OpenSSL).
         MCT_CHECK(have);
 #endif

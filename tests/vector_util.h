@@ -8,11 +8,11 @@
 // gen_payload_vectors_inc.py emits.  Nothing here holds an expected value
 // of its own; every expected value reaches the tests from the JSON packs.
 
-#ifndef MESHCORE_LITE_TESTS_VECTOR_UTIL_H
-#define MESHCORE_LITE_TESTS_VECTOR_UTIL_H
+#ifndef MESHY_MESHCORE_TESTS_VECTOR_UTIL_H
+#define MESHY_MESHCORE_TESTS_VECTOR_UTIL_H
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,7 +25,7 @@ namespace vu {
 struct Buf {
     std::uint8_t data[256] = {};
     std::size_t  size = 0;
-    meshcore_lite::const_byte_span span() const noexcept { return { data, size }; }
+    meshy::meshcore::const_byte_span span() const noexcept { return { data, size }; }
 };
 
 // Decode a generated hex string.  A malformed string is a generator bug,
@@ -36,10 +36,10 @@ inline Buf hex(const char* h) {
     if (h == nullptr) { std::fprintf(stderr, "vu::hex: null string\n"); std::abort(); }
     const std::size_t hlen = std::strlen(h);
     if (hlen > 2 * sizeof b.data) { std::fprintf(stderr, "vu::hex: too long\n"); std::abort(); }
-    const meshcore_lite::Status s = meshcore_lite::hex_decode(
-        meshcore_lite::const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
-        meshcore_lite::byte_span      { b.data, sizeof b.data }, &b.size);
-    if (s != meshcore_lite::Status::Ok) {
+    const meshy::meshcore::Status s = meshy::meshcore::hex_decode(
+        meshy::meshcore::const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
+        meshy::meshcore::byte_span      { b.data, sizeof b.data }, &b.size);
+    if (s != meshy::meshcore::Status::Ok) {
         std::fprintf(stderr, "vu::hex: cannot decode \"%s\"\n", h);
         std::abort();
     }
@@ -56,8 +56,8 @@ inline const std::uint8_t* u8(const char* s) noexcept {
 // null) are skipped; everything else is compared.
 template <class FrameGtT>
 inline void check_frame(const FrameGtT& g, const Buf& raw,
-                        const meshcore_lite::Frame& f, bool with_crypto) {
-    using namespace meshcore_lite;
+                        const meshy::meshcore::Frame& f, bool with_crypto) {
+    using namespace meshy::meshcore;
     MCT_CHECK_EQ(raw.size, g.frame_len);
     MCT_CHECK_EQ(static_cast<int>(f.route_type),   g.route_type);
     MCT_CHECK_EQ(static_cast<int>(f.payload_type), g.payload_type);
@@ -114,4 +114,4 @@ inline void check_frame(const FrameGtT& g, const Buf& raw,
 
 }  // namespace vu
 
-#endif  // MESHCORE_LITE_TESTS_VECTOR_UTIL_H
+#endif  // MESHY_MESHCORE_TESTS_VECTOR_UTIL_H

@@ -7,7 +7,7 @@
 #   tests/fuzz/run_fuzz.sh [iterations] [rng_seed] [ecdh_every]
 #
 # Defaults: 5000000 iterations, RNG seed 1, ECDH on every 16th ANON_REQ.
-# The build goes to $MESHCORE_FUZZ_BUILD_DIR, default build/fuzz under the
+# The build goes to $MESHY_MESHCORE_FUZZ_BUILD_DIR, default build/fuzz under the
 # repository root.  Exit status is the fuzzer's: non-zero on a sanitizer
 # error or any invariant violation.  A run is reproduced exactly by the
 # same iteration count and seed.
@@ -18,14 +18,14 @@ rng_seed=${2:-1}
 ecdh_every=${3:-16}
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-build=${MESHCORE_FUZZ_BUILD_DIR:-"$repo/build/fuzz"}
+build=${MESHY_MESHCORE_FUZZ_BUILD_DIR:-"$repo/build/fuzz"}
 
 if [ -f "$build/CMakeCache.txt" ] || ! command -v ninja >/dev/null 2>&1; then
     cmake -S "$repo" -B "$build" \
-        -DMESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHCORE_BUILD_FUZZ=ON
+        -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHY_MESHCORE_BUILD_FUZZ=ON
 else
     cmake -S "$repo" -B "$build" -G Ninja \
-        -DMESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHCORE_BUILD_FUZZ=ON
+        -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHY_MESHCORE_BUILD_FUZZ=ON
 fi
 cmake --build "$build" --target fuzz_frames
 exec "$build/tests/fuzz/fuzz_frames" "$iterations" "$rng_seed" "$ecdh_every"

@@ -5,7 +5,7 @@
 #
 # Derive every 32-byte encoding of a small-order Ed25519 point (a point P
 # with 8*P = identity), by plain integer arithmetic on the curve, and
-# print the C++ table that include/meshcore/detail/identity.h carries.
+# print the C++ table that include/meshy/meshcore/detail/identity.h carries.
 #
 # Inputs, all from RFC 8032 section 5.1:
 #   p = 2^255 - 19

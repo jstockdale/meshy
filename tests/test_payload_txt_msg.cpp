@@ -33,7 +33,7 @@
 
 #include "test_main.h"
 #include "vector_util.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "payload_vectors.inc"
 #include "crosscheck_vectors.inc"
 
@@ -42,7 +42,7 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 using vu::Buf;
 using vu::hex;
 using vu::u8;

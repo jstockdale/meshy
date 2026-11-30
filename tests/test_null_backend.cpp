@@ -8,14 +8,14 @@
 // plumbing -- vtable population, default selection, runtime override.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 
 int main() {
-    using meshcore_lite::detail::CryptoBackend;
-    using meshcore_lite::detail::current_backend;
-    using meshcore_lite::detail::default_backend;
-    using meshcore_lite::detail::null_backend_vtable;
-    using meshcore_lite::detail::set_test_backend;
+    using meshy::meshcore::detail::CryptoBackend;
+    using meshy::meshcore::detail::current_backend;
+    using meshy::meshcore::detail::default_backend;
+    using meshy::meshcore::detail::null_backend_vtable;
+    using meshy::meshcore::detail::set_test_backend;
 
     // ---- the build picked some backend; default_backend() returns it ------
     const CryptoBackend* def = default_backend();

@@ -18,7 +18,7 @@
 // says why the input is (in)valid.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "synthetic_envelope.inc"
 
 #include <cstdio>
@@ -26,9 +26,9 @@
 
 namespace {
 
-using meshcore_lite::byte_span;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::Status;
+using meshy::meshcore::byte_span;
+using meshy::meshcore::const_byte_span;
+using meshy::meshcore::Status;
 
 const std::uint8_t* as_b(const char* s) {
     return reinterpret_cast<const std::uint8_t*>(s);
@@ -50,7 +50,7 @@ void expect_refused(const char* s, Status want, std::size_t out_size = 64) {
     std::uint8_t out[64];
     std::memset(out, 0xEE, sizeof out);
     std::size_t written = 99;
-    MCT_CHECK_STATUS(meshcore_lite::base64_decode(text(s), byte_span{ out, out_size }, &written),
+    MCT_CHECK_STATUS(meshy::meshcore::base64_decode(text(s), byte_span{ out, out_size }, &written),
                      want);
     MCT_CHECK_EQ(written, std::size_t{0});
     bool untouched = true;
@@ -61,9 +61,9 @@ void expect_refused(const char* s, Status want, std::size_t out_size = 64) {
 }  // namespace
 
 int main() {
-    using meshcore_lite::base64_encode;
-    using meshcore_lite::base64_decode;
-    using meshcore_lite::base64_encoded_size;
+    using meshy::meshcore::base64_encode;
+    using meshy::meshcore::base64_decode;
+    using meshy::meshcore::base64_encoded_size;
 
     // ---- size helper -------------------------------------------------------
     {
@@ -307,7 +307,7 @@ int main() {
 
         std::uint8_t psk[32];
         std::size_t psk_n = 0;
-        MCT_CHECK_STATUS(meshcore_lite::hex_decode(text(c.psk_hex), byte_span{ psk, sizeof psk },
+        MCT_CHECK_STATUS(meshy::meshcore::hex_decode(text(c.psk_hex), byte_span{ psk, sizeof psk },
                                                    &psk_n),
                          Status::Ok);
         MCT_CHECK_EQ(psk_n, c.psk_len);

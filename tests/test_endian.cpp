@@ -9,18 +9,18 @@
 //   * round-trip identity for randomly chosen values
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 
 #include <cstdint>
 #include <initializer_list>
 
 int main() {
-    using meshcore_lite::load_le_u16;
-    using meshcore_lite::load_le_u32;
-    using meshcore_lite::load_le_i32;
-    using meshcore_lite::store_le_u16;
-    using meshcore_lite::store_le_u32;
-    using meshcore_lite::store_le_i32;
+    using meshy::meshcore::load_le_u16;
+    using meshy::meshcore::load_le_u32;
+    using meshy::meshcore::load_le_i32;
+    using meshy::meshcore::store_le_u16;
+    using meshy::meshcore::store_le_u32;
+    using meshy::meshcore::store_le_i32;
 
     // ---- load: known wire bytes -------------------------------------------
     {

@@ -460,8 +460,8 @@ def main():
         w('// Do not edit by hand; regenerate after the JSON changes.\n//\n')
         w('// Conventions: an int field of -1, a null string, or a negative\n')
         w('// *_state means "the JSON does not state this"; tests skip only those.\n\n')
-        w('#ifndef MESHCORE_LITE_TESTS_PAYLOAD_VECTORS_INC\n')
-        w('#define MESHCORE_LITE_TESTS_PAYLOAD_VECTORS_INC\n\n')
+        w('#ifndef MESHY_MESHCORE_TESTS_PAYLOAD_VECTORS_INC\n')
+        w('#define MESHY_MESHCORE_TESTS_PAYLOAD_VECTORS_INC\n\n')
         w('#include <cstddef>\n#include <cstdint>\n\nnamespace payload_vectors {\n\n')
 
         w('struct IdentityFx { const char* name; const char* seed_hex; const char* pubkey_hex; };\n')
@@ -582,7 +582,7 @@ def main():
                 str(r['at_dest'])]) + ' },\n')
         w('};\ninline constexpr std::size_t kTraceVecs_count = sizeof kTraceVecs / sizeof kTraceVecs[0];\n\n')
 
-        w('}  // namespace payload_vectors\n\n#endif  // MESHCORE_LITE_TESTS_PAYLOAD_VECTORS_INC\n')
+        w('}  // namespace payload_vectors\n\n#endif  // MESHY_MESHCORE_TESTS_PAYLOAD_VECTORS_INC\n')
 
     print(f'wrote {out_path} from {in_path}: ' +
           ', '.join(f'{len(v)} {k}' for k, v in fam.items()))

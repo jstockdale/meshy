@@ -196,8 +196,8 @@ def main():
         w('// That pack is the implementation team\'s cross-implementation check\n')
         w('// against the spec author\'s reference (meshcore_synth.py).  It is NOT\n')
         w('// an authoritative vector pack.\n\n')
-        w('#ifndef MESHCORE_LITE_TESTS_CROSSCHECK_VECTORS_INC\n')
-        w('#define MESHCORE_LITE_TESTS_CROSSCHECK_VECTORS_INC\n\n')
+        w('#ifndef MESHY_MESHCORE_TESTS_CROSSCHECK_VECTORS_INC\n')
+        w('#define MESHY_MESHCORE_TESTS_CROSSCHECK_VECTORS_INC\n\n')
         w('#include <cstddef>\n#include <cstdint>\n\nnamespace crosscheck_vectors {\n\n')
 
         w('struct IdentityFx { const char* name; const char* seed_hex; const char* pubkey_hex; };\n')
@@ -246,7 +246,7 @@ def main():
             w('    { ' + ', '.join(row) + ' },\n')
         w('};\ninline constexpr std::size_t kAdvertVecs_count = sizeof kAdvertVecs / sizeof kAdvertVecs[0];\n\n')
 
-        w('}  // namespace crosscheck_vectors\n\n#endif  // MESHCORE_LITE_TESTS_CROSSCHECK_VECTORS_INC\n')
+        w('}  // namespace crosscheck_vectors\n\n#endif  // MESHY_MESHCORE_TESTS_CROSSCHECK_VECTORS_INC\n')
 
     print(f'wrote {out_path} from {in_path}: {len(txt)} txt, {len(att)} attempt, '
           f'{len(crcs)} pack CRCs, {len(adv)} advert')

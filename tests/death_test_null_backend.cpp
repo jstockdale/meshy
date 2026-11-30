@@ -9,7 +9,7 @@
 // panicked -- which would be a real bug, and CTest's WILL_FAIL flips
 // that into a test failure.
 
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -17,61 +17,61 @@
 
 namespace {
 
-void panic_via_sha256(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_sha256(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t out[32];
     be->sha256(nullptr, 0, out);
 }
 
-void panic_via_hmac(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_hmac(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t out[32];
     be->hmac_sha256(nullptr, 0, nullptr, 0, out);
 }
 
-void panic_via_aes_enc(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_aes_enc(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t key[16] = {};
     std::uint8_t in [16] = {};
     std::uint8_t out[16] = {};
     be->aes128_ecb_encrypt(key, in, out);
 }
 
-void panic_via_aes_dec(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_aes_dec(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t key[16] = {};
     std::uint8_t in [16] = {};
     std::uint8_t out[16] = {};
     be->aes128_ecb_decrypt(key, in, out);
 }
 
-void panic_via_ed25519_sign(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_ed25519_sign(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t seed[32] = {};
     std::uint8_t sig [64] = {};
     be->ed25519_sign(seed, nullptr, 0, sig);
 }
 
-void panic_via_ed25519_verify(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_ed25519_verify(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t pk [32] = {};
     std::uint8_t sig[64] = {};
     (void)be->ed25519_verify(pk, sig, nullptr, 0);
 }
 
-void panic_via_ed25519_pubkey_from_seed(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_ed25519_pubkey_from_seed(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t seed [32] = {};
     std::uint8_t pk   [32] = {};
     be->ed25519_pubkey_from_seed(seed, pk);
 }
 
-void panic_via_x25519(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_x25519(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t seed[32]   = {};
     std::uint8_t peer[32]   = {};
     std::uint8_t shared[32] = {};
     be->x25519_ecdh_from_ed25519(seed, peer, shared);
 }
 
-void panic_via_random_secure(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_random_secure(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t out[16] = {};
     be->random_secure(out, sizeof out);
 }
 
-void panic_via_random_fast(const meshcore_lite::detail::CryptoBackend* be) {
+void panic_via_random_fast(const meshy::meshcore::detail::CryptoBackend* be) {
     std::uint8_t out[16] = {};
     be->random_fast(out, sizeof out);
 }
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     // Always test the *null* backend's panic behaviour, regardless of
     // which backend the build selected as default.  null_backend_vtable()
     // is an inline helper unconditionally defined in crypto_null.h.
-    const auto* be = meshcore_lite::detail::null_backend_vtable();
+    const auto* be = meshy::meshcore::detail::null_backend_vtable();
     const char* name = argv[1];
 
     if      (std::strcmp(name, "sha256")              == 0) panic_via_sha256(be);

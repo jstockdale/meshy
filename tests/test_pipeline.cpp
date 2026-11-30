@@ -28,7 +28,7 @@
 // (control_forward) are ported here and marked "regression r04/r05".
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "pipeline_vectors.inc"
 
 #include <cstdio>
@@ -37,7 +37,7 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 namespace pv = pipeline_vectors;
 
 // ---------------------------------------------------------------------------

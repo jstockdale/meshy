@@ -26,10 +26,10 @@
 // when it is not (stock mbedTLS 3.6), the test checks instead that sign
 // and public-key derivation report failure and that verify rejects even
 // a valid signature, and says so.  On OpenSSL the build defines
-// MESHCORE_TEST_EXPECT_ED25519, and "not available" is a failure.
+// MESHY_MESHCORE_TEST_EXPECT_ED25519, and "not available" is a failure.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "bootstrap_vectors.inc"
 
 #include <cstdio>
@@ -38,10 +38,10 @@
 
 namespace {
 
-using meshcore_lite::byte_span;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::Status;
-using meshcore_lite::detail::current_backend;
+using meshy::meshcore::byte_span;
+using meshy::meshcore::const_byte_span;
+using meshy::meshcore::Status;
+using meshy::meshcore::detail::current_backend;
 
 // Decode a hex string into a fixed-capacity buffer.  Aborts on
 // malformed input -- vectors are auto-generated, a malformed entry
@@ -58,7 +58,7 @@ Buf hex(const char* h) {
         std::fprintf(stderr, "hex string too long: %zu chars\n", hlen);
         std::abort();
     }
-    Status s = meshcore_lite::hex_decode(
+    Status s = meshy::meshcore::hex_decode(
         const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
         byte_span{ b.data, sizeof b.data },
         &b.size);
@@ -161,12 +161,12 @@ int main() {
     // AES-128-ECB + HMAC-SHA-256 with the spec's no-extra-block-when-
     // aligned padding rule.  Same bootstrap §3 vectors as before,
     // now invoked through the public composite API.
-    using meshcore_lite::byte_span;
-    using meshcore_lite::const_byte_span;
-    using meshcore_lite::Status;
-    using meshcore_lite::composite_ciphertext_size;
-    using meshcore_lite::composite_decrypt;
-    using meshcore_lite::composite_encrypt;
+    using meshy::meshcore::byte_span;
+    using meshy::meshcore::const_byte_span;
+    using meshy::meshcore::Status;
+    using meshy::meshcore::composite_ciphertext_size;
+    using meshy::meshcore::composite_decrypt;
+    using meshy::meshcore::composite_encrypt;
     for (std::size_t i = 0; i < bootstrap_vectors::kEtmVecs_count; ++i) {
         const auto& v = bootstrap_vectors::kEtmVecs[i];
         std::printf("[etm]   %s\n", v.label);
@@ -251,8 +251,8 @@ int main() {
     // the algorithm, so there it is false; the ECDH-via-transposition
     // test below runs regardless, because it composes SHA-512 + bignum +
     // X25519 and never touches PSA EdDSA.
-    const bool have_ed25519 = meshcore_lite::ed25519_available();
-#if defined(MESHCORE_TEST_EXPECT_ED25519)
+    const bool have_ed25519 = meshy::meshcore::ed25519_available();
+#if defined(MESHY_MESHCORE_TEST_EXPECT_ED25519)
     // This build's backend (OpenSSL) always has Ed25519.
     MCT_CHECK(have_ed25519);
 #endif
@@ -289,7 +289,7 @@ int main() {
             MCT_CHECK(!derived_ok);
             MCT_CHECK(!verify_ok);
             std::uint8_t pk_out[32];
-            MCT_CHECK(!meshcore_lite::pubkey_from_seed(seed.data, pk_out));
+            MCT_CHECK(!meshy::meshcore::pubkey_from_seed(seed.data, pk_out));
         }
     }
 

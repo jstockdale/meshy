@@ -1,7 +1,7 @@
 # Cleanroom audit trail — specification corrections
 
 This document preserves the question→correction mapping for the protocol
-specification that meshcore-lite implements. Every byte-level rule below
+specification that meshy-meshcore implements. Every byte-level rule below
 was confirmed (or corrected) by the spec author during cleanroom Q&A. If a
 future reviewer asks "where did this fact come from?", these are the
 references.
@@ -77,7 +77,7 @@ v1.2:
 | §11.3.1 REQ sub-types | R3.Q7 | Treat as application-layer concerns. KEEP_ALIVE is the only REQ sub-type with a load-bearing protocol-level ACK formula and is therefore the only one with a codec-layer helper. The others (GET_STATUS, regions, owner-info, clock-and-status) layer above the codec via `pair_enc_encrypt` / `pair_enc_decrypt` plus caller-supplied plaintext schemas. |
 | §12.2 channel-collision 4-cap | R3.Q9 | SHOULD, not MUST. The cap of 4 is a static buffer size in the reference receive path, not a wire-format constant. Future node-layer should default to 4 for behavioral parity, with a configurable knob raise-able by the integrator. |
 | §15 Companion-role local processing | R3.Q10 | Companions still receive, decrypt, and locally process all packets addressed to them (TXT_MSG, ACK, ADVERT, DISCOVER). They simply don't forward other people's flood packets or retransmit on direct-route paths. The codec's separation of `should_forward_flood` from local delivery matches this exactly. |
-| §22 Companion BLE/Serial/TCP | R3.Q11 | Out of scope for the codec layer. Lives in a separate `docs/companion_protocol.md` covering Nordic UART BLE, USB-CDC, and TCP framings — orthogonal to on-air bytes. A companion-protocol library would build on top of `meshcore-lite`; no codec-side hooks. |
+| §22 Companion BLE/Serial/TCP | R3.Q11 | Out of scope for the codec layer. Lives in a separate `docs/companion_protocol.md` covering Nordic UART BLE, USB-CDC, and TCP framings — orthogonal to on-air bytes. A companion-protocol library would build on top of `meshy-meshcore`; no codec-side hooks. |
 
 ### Round 3 deliverables landed in the codec
 
@@ -110,7 +110,7 @@ Round 4 surfaced a real spec gap that Round 3 had missed.
 | Direct-route fallback to flood | R4.Q5 | Reference does **not** auto-fallback. Application layer decides retry policy. Surface timeout via callback; do not auto-retry inside the node layer. |
 | Multipart ACK transmit policy | R4.Q6 | Default count = 0 (no multipart ACKs). Opt-in via integrator setting `extra_count` > 0; spacing fixed at 300ms; unconditional once enabled. |
 | ADVERT scheduling cadence | R4.Q7 | Per-role dual-timer: zero-hop interval (default 2 min for repeater) + flood interval (default 12 hr). Chat clients default to manual-only (no periodic). All configurable; node-layer concern. |
-| ESP-IDF Ed25519 path | R4.Q8 | **Reference firmware does not use mbedTLS PSA.** It uses rweather/Crypto (BSD-permissive, public-domain Arduino library) on every platform. Recommended approach: vendor a small Ed25519 implementation (rweather/Crypto subset or ed25519-donna, ~5-8 KB flash) inside meshcore-lite as the embedded path. Symmetric primitives (SHA, HMAC, AES) keep going through PSA. |
+| ESP-IDF Ed25519 path | R4.Q8 | **Reference firmware does not use mbedTLS PSA.** It uses rweather/Crypto (BSD-permissive, public-domain Arduino library) on every platform. Recommended approach: vendor a small Ed25519 implementation (rweather/Crypto subset or ed25519-donna, ~5-8 KB flash) inside meshy-meshcore as the embedded path. Symmetric primitives (SHA, HMAC, AES) keep going through PSA. |
 | ESP-IDF RNG mapping | R4.Q9 | Both surfaces map to `esp_fill_random()`. Reference's two-surface RNG only diverges when running on LoRa-radio platforms that can sample radio noise. ESP-IDF v5.4.1 on ESP32-P4 has trivially fast hardware TRNG; no need to optimize. |
 
 ### Round 4 deliverables landed in the codec

@@ -375,8 +375,8 @@ def emit(out, rows, markers, ka_rows, channels):
         // tests/vectors/meshcore_lite_keepalive_vectors.json.
         // Do not edit by hand; regenerate after the JSON changes.
 
-        #ifndef MESHCORE_LITE_TESTS_SYNTHETIC_ENVELOPE_INC
-        #define MESHCORE_LITE_TESTS_SYNTHETIC_ENVELOPE_INC
+        #ifndef MESHY_MESHCORE_TESTS_SYNTHETIC_ENVELOPE_INC
+        #define MESHY_MESHCORE_TESTS_SYNTHETIC_ENVELOPE_INC
 
         #include <cstddef>
         #include <cstdint>
@@ -454,7 +454,7 @@ def emit(out, rows, markers, ka_rows, channels):
     w('inline constexpr std::size_t kChannelPsks_count = '
       'sizeof kChannelPsks / sizeof kChannelPsks[0];\n\n')
     w('}  // namespace synthetic_envelope\n')
-    w('\n#endif  // MESHCORE_LITE_TESTS_SYNTHETIC_ENVELOPE_INC\n')
+    w('\n#endif  // MESHY_MESHCORE_TESTS_SYNTHETIC_ENVELOPE_INC\n')
 
 
 def _first(doc, pred):

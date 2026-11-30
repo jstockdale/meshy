@@ -27,19 +27,19 @@
 //
 // The fixture and statistical sections need a real Ed25519, so:
 //
-//   * NULL backend: compiled out (MESHCORE_TEST_SKIP_ED25519_SIGN),
+//   * NULL backend: compiled out (MESHY_MESHCORE_TEST_SKIP_ED25519_SIGN),
 //     because every primitive aborts there by design;
 //   * OPENSSL / MBEDTLS: decided at run time by ed25519_available().
 //     When true, the sections run in full.  When false (stock mbedTLS
 //     3.6 has no PSA EdDSA), the test checks the documented failure
 //     behaviour instead: pubkey_from_seed returns false and
 //     identity_from_seed / generate_identity return BackendNotAvailable.
-//     The OpenSSL build defines MESHCORE_TEST_EXPECT_ED25519, which
+//     The OpenSSL build defines MESHY_MESHCORE_TEST_EXPECT_ED25519, which
 //     makes "not available" a failure.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
-#if !defined(MESHCORE_TEST_SKIP_ED25519_SIGN)
+#include "meshy/meshcore/meshcore.h"
+#if !defined(MESHY_MESHCORE_TEST_SKIP_ED25519_SIGN)
 #include "synthetic_fixtures.inc"
 #endif
 
@@ -49,15 +49,15 @@
 
 namespace {
 
-using meshcore_lite::Identity;
-using meshcore_lite::Status;
-using meshcore_lite::generate_identity;
-using meshcore_lite::identity_from_seed;
-using meshcore_lite::identity_hash;
-using meshcore_lite::is_valid_pubkey;
-using meshcore_lite::pubkey_from_seed;
-using meshcore_lite::detail::CryptoBackend;
-using meshcore_lite::detail::set_test_backend;
+using meshy::meshcore::Identity;
+using meshy::meshcore::Status;
+using meshy::meshcore::generate_identity;
+using meshy::meshcore::identity_from_seed;
+using meshy::meshcore::identity_hash;
+using meshy::meshcore::is_valid_pubkey;
+using meshy::meshcore::pubkey_from_seed;
+using meshy::meshcore::detail::CryptoBackend;
+using meshy::meshcore::detail::set_test_backend;
 
 // Hex decoder copied from the crypto-primitives test -- aborts on bad
 // input since fixture data is build-time-fixed.  Unused under NULL.
@@ -69,10 +69,10 @@ struct [[maybe_unused]] Buf { std::uint8_t data[64]; std::size_t size = 0; };
         std::fprintf(stderr, "hex string too long: %zu chars\n", hlen);
         std::abort();
     }
-    Status s = meshcore_lite::hex_decode(
-        meshcore_lite::const_byte_span{
+    Status s = meshy::meshcore::hex_decode(
+        meshy::meshcore::const_byte_span{
             reinterpret_cast<const std::uint8_t*>(h), hlen },
-        meshcore_lite::byte_span{ b.data, sizeof b.data },
+        meshy::meshcore::byte_span{ b.data, sizeof b.data },
         &b.size);
     if (s != Status::Ok) {
         std::fprintf(stderr, "hex_decode failed for: %s\n", h);
@@ -256,10 +256,10 @@ int main() {
         set_test_backend(nullptr);
     }
 
-#if !defined(MESHCORE_TEST_SKIP_ED25519_SIGN)
-    const bool have_ed25519 = meshcore_lite::ed25519_available();
+#if !defined(MESHY_MESHCORE_TEST_SKIP_ED25519_SIGN)
+    const bool have_ed25519 = meshy::meshcore::ed25519_available();
     std::printf("[ed25519] available on this backend: %s\n", have_ed25519 ? "yes" : "NO");
-#if defined(MESHCORE_TEST_EXPECT_ED25519)
+#if defined(MESHY_MESHCORE_TEST_EXPECT_ED25519)
     MCT_CHECK(have_ed25519);
 #endif
 

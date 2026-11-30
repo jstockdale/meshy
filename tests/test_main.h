@@ -7,8 +7,8 @@
 // checks, then returns `mctest::report()`.  CTest invokes one
 // executable per test source file and treats non-zero exit as failure.
 
-#ifndef MESHCORE_LITE_TESTS_TEST_MAIN_H
-#define MESHCORE_LITE_TESTS_TEST_MAIN_H
+#ifndef MESHY_MESHCORE_TESTS_TEST_MAIN_H
+#define MESHY_MESHCORE_TESTS_TEST_MAIN_H
 
 #include <cstddef>
 #include <cstdint>
@@ -79,7 +79,7 @@ inline void print_bytes(const char* label,
         }                                                                      \
     } while (false)
 
-// Equality check specialised for `meshcore_lite::Status`, with named
+// Equality check specialised for `meshy::meshcore::Status`, with named
 // values printed instead of integers.
 #define MCT_CHECK_STATUS(actual, expected)                                    \
     do {                                                                       \
@@ -92,9 +92,9 @@ inline void print_bytes(const char* label,
             std::fprintf(stderr, "  FAIL %s:%d  %s == %s\n",                   \
                          __FILE__, __LINE__, #actual, #expected);              \
             std::fprintf(stderr, "    got:      %s\n",                         \
-                         ::meshcore_lite::to_string(_act));                    \
+                         ::meshy::meshcore::to_string(_act));                    \
             std::fprintf(stderr, "    expected: %s\n",                         \
-                         ::meshcore_lite::to_string(_exp));                    \
+                         ::meshy::meshcore::to_string(_exp));                    \
         }                                                                      \
     } while (false)
 
@@ -117,4 +117,4 @@ inline void print_bytes(const char* label,
         }                                                                      \
     } while (false)
 
-#endif  // MESHCORE_LITE_TESTS_TEST_MAIN_H
+#endif  // MESHY_MESHCORE_TESTS_TEST_MAIN_H

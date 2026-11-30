@@ -2,7 +2,7 @@
 //
 // tests/fuzz/fuzz_frames.cpp
 //
-// Deterministic mutation fuzzer for the meshcore-lite decoders, encoders
+// Deterministic mutation fuzzer for the meshy-meshcore decoders, encoders
 // and in-place frame mutators.  No libFuzzer dependency (the toolchains
 // this project targets do not all ship it): a fixed xorshift RNG drives
 // the mutations, so a run is reproduced exactly by its iteration count
@@ -13,13 +13,13 @@
 //   tests/fuzz/run_fuzz.sh [iterations] [rng_seed]       one command:
 //                                                         configure, build, run
 // or by hand:
-//   cmake -S . -B build/fuzz -G Ninja -DMESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHCORE_BUILD_FUZZ=ON
+//   cmake -S . -B build/fuzz -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL -DMESHY_MESHCORE_BUILD_FUZZ=ON
 //   cmake --build build/fuzz --target fuzz_frames
 //   build/fuzz/tests/fuzz/fuzz_frames <iterations> <rng_seed> [ecdh_every]
 //
 // The target is always built with ASan + UBSan (-fno-sanitize-recover),
 // so a memory or UB error aborts the run with a non-zero status.  ctest
-// runs a short fixed-seed pass as `fuzz_smoke` when MESHCORE_BUILD_FUZZ
+// runs a short fixed-seed pass as `fuzz_smoke` when MESHY_MESHCORE_BUILD_FUZZ
 // is ON.
 //
 // Each iteration takes a seed frame (every raw_frame_hex in the JSON
@@ -57,8 +57,8 @@
 // there was any.  Two encoder behaviours are known to be lossy and are
 // counted separately rather than as violations (see run_payload_decoders).
 
-#define MESHCORE_IMPLEMENTATION
-#include <meshcore/meshcore.h>
+#define MESHY_MESHCORE_IMPLEMENTATION
+#include <meshy/meshcore/meshcore.h>
 
 #include "fuzz_seeds.inc"
 
@@ -68,7 +68,7 @@
 #include <cstring>
 #include <vector>
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 
 namespace {
 

@@ -28,13 +28,13 @@
 // false (stock mbedTLS 3.6) they assert the documented failure behaviour
 // instead: verify_advert() refuses and sign_advert() returns
 // BackendNotAvailable.  Under the NULL backend every primitive aborts, so
-// MESHCORE_TEST_NULL_BACKEND skips signatures, ECDH and hashing at
+// MESHY_MESHCORE_TEST_NULL_BACKEND skips signatures, ECDH and hashing at
 // compile time; the structural sections, and the small-order refusal in
 // verify_advert (which must happen before any backend call), still run.
 
 #include "test_main.h"
 #include "vector_util.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "payload_vectors.inc"
 #include "crosscheck_vectors.inc"
 
@@ -43,12 +43,12 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 using vu::Buf;
 using vu::hex;
 using vu::u8;
 
-#if defined(MESHCORE_TEST_NULL_BACKEND)
+#if defined(MESHY_MESHCORE_TEST_NULL_BACKEND)
 constexpr bool kWithCrypto = false;
 #else
 constexpr bool kWithCrypto = true;
@@ -102,7 +102,7 @@ std::size_t fixture_of(const std::uint8_t pk[32]) {
 }  // namespace
 
 int main() {
-#if defined(MESHCORE_TEST_NULL_BACKEND)
+#if defined(MESHY_MESHCORE_TEST_NULL_BACKEND)
     g_ed25519_mode = 0;
     std::printf("[skip]  ADVERT signatures, ECDH and hashes: NULL backend "
                 "(every crypto primitive aborts by design)\n");
@@ -449,7 +449,7 @@ int main() {
             }
         }
 
-#if !defined(MESHCORE_TEST_NULL_BACKEND)
+#if !defined(MESHY_MESHCORE_TEST_NULL_BACKEND)
         // For the record: what the backend's own verify says about the
         // forged identity-key advert.  Informational only, because it is a
         // property of the crypto library and may change; the guard above

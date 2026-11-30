@@ -8,20 +8,20 @@
 // between mutable and immutable views without surprise.
 //
 // The version macros are compared with literals and, when CMake passes
-// them (MESHCORE_TEST_PROJECT_VERSION_*), with project(VERSION ...), so
+// them (MESHY_MESHCORE_TEST_PROJECT_VERSION_*), with project(VERSION ...), so
 // the header and the build cannot drift apart.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 
 #include <cstdio>
 #include <cstring>
 
 int main() {
-    using meshcore_lite::byte_span;
-    using meshcore_lite::const_byte_span;
-    using meshcore_lite::Status;
-    using meshcore_lite::to_string;
+    using meshy::meshcore::byte_span;
+    using meshy::meshcore::const_byte_span;
+    using meshy::meshcore::Status;
+    using meshy::meshcore::to_string;
 
     // ---- default construction ---------------------------------------------
     {
@@ -117,13 +117,13 @@ int main() {
 
     // ---- Version macros: 0.9.0 --------------------------------------------
     {
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MAJOR, 0);
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MINOR, 9);
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_PATCH, 0);
-#if defined(MESHCORE_TEST_PROJECT_VERSION_MAJOR)
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MAJOR, MESHCORE_TEST_PROJECT_VERSION_MAJOR);
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_MINOR, MESHCORE_TEST_PROJECT_VERSION_MINOR);
-        MCT_CHECK_EQ(MESHCORE_LITE_VERSION_PATCH, MESHCORE_TEST_PROJECT_VERSION_PATCH);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MAJOR, 0);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MINOR, 9);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_PATCH, 0);
+#if defined(MESHY_MESHCORE_TEST_PROJECT_VERSION_MAJOR)
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_TEST_PROJECT_VERSION_MAJOR);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_TEST_PROJECT_VERSION_MINOR);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_PATCH, MESHY_MESHCORE_TEST_PROJECT_VERSION_PATCH);
 #else
         std::printf("[skip]  version macros not compared with the CMake project version\n");
 #endif
@@ -131,7 +131,7 @@ int main() {
 
     // ---- secure_zero ------------------------------------------------------
     {
-        using meshcore_lite::secure_zero;
+        using meshy::meshcore::secure_zero;
         std::uint8_t buf[40];
         std::memset(buf, 0xA5, sizeof buf);
 

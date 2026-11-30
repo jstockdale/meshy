@@ -1,4 +1,4 @@
-# meshcore-lite
+# meshy-meshcore
 
 A clean-room, header-only C++17 implementation of the MeshCore air-side
 protocol. Designed to send and receive every payload type interoperably
@@ -42,14 +42,14 @@ Default crypto backend is the **null backend** (every primitive aborts on
 call) until Stage 2 wires up OpenSSL. Selecting a backend explicitly:
 
 ```
-cmake -S . -B build -G Ninja -DMESHCORE_CRYPTO_BACKEND=NULL    # default in stage 1
-cmake -S . -B build -G Ninja -DMESHCORE_CRYPTO_BACKEND=OPENSSL # stage 2
-cmake -S . -B build -G Ninja -DMESHCORE_CRYPTO_BACKEND=MBEDTLS # stage 2
+cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=NULL    # default in stage 1
+cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL # stage 2
+cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=MBEDTLS # stage 2
 ```
 
 ## Building (ESP-IDF)
 
-`components/meshcore-lite/` is an ESP-IDF component manifest. Add it to
+`components/meshy-meshcore/` is an ESP-IDF component manifest. Add it to
 your project's `EXTRA_COMPONENT_DIRS` or vendor it under your project's
 `components/` directory. The component defaults to the mbedTLS backend.
 
@@ -68,7 +68,7 @@ This implementation was written exclusively from:
 
 No code, comments, identifiers, or copyrightable expression from the
 MeshCore source tree has been inspected during development of
-meshcore-lite. See `CORRECTIONS.md` for the full audit trail of
+meshy-meshcore. See `CORRECTIONS.md` for the full audit trail of
 specification corrections that emerged from cleanroom Q&A.
 
 ## Status table

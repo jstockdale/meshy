@@ -22,7 +22,7 @@
 // in.  Runs on OPENSSL and MBEDTLS.
 
 #include "test_main.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "pipeline_vectors.inc"
 
 #include <cstdio>
@@ -31,7 +31,7 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 namespace pv = pipeline_vectors;
 
 struct Buf { std::uint8_t data[300]; std::size_t size = 0; };

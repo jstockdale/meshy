@@ -2,7 +2,7 @@
 #
 # tests/fuzz/CMakeLists.txt -- the deterministic mutation fuzzer.
 #
-# Only added when MESHCORE_BUILD_FUZZ is ON (tests/CMakeLists.txt).
+# Only added when MESHY_MESHCORE_BUILD_FUZZ is ON (tests/CMakeLists.txt).
 #
 # One command, from the repository root, configures, builds and runs it:
 #
@@ -11,26 +11,26 @@
 # (default 5000000 iterations, seed 1, ECDH on every 16th ANON_REQ).
 # By hand:
 #
-#   cmake -S . -B build/fuzz -G Ninja -DMESHCORE_CRYPTO_BACKEND=OPENSSL \
-#         -DMESHCORE_BUILD_FUZZ=ON
+#   cmake -S . -B build/fuzz -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL \
+#         -DMESHY_MESHCORE_BUILD_FUZZ=ON
 #   cmake --build build/fuzz --target fuzz_frames
 #   build/fuzz/tests/fuzz/fuzz_frames 5000000 1
 #
 # ctest runs a short fixed-seed pass as `fuzz_smoke`.
 #
-# The harness compiles the implementation (MESHCORE_IMPLEMENTATION and
+# The harness compiles the implementation (MESHY_MESHCORE_IMPLEMENTATION and
 # the backend selection) into its own translation unit instead of
-# linking meshcore_lite::lib, so every codec and backend wrapper function
+# linking meshy::meshcore, so every codec and backend wrapper function
 # it reaches is built with the sanitizers; it links the crypto library
 # directly.
 
-if(MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
+if(MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     message(FATAL_ERROR
-        "MESHCORE_BUILD_FUZZ needs a real crypto backend (OPENSSL or MBEDTLS); "
+        "MESHY_MESHCORE_BUILD_FUZZ needs a real crypto backend (OPENSSL or MBEDTLS); "
         "every primitive aborts under NULL.")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    message(FATAL_ERROR "MESHCORE_BUILD_FUZZ needs GCC or Clang (ASan + UBSan).")
+    message(FATAL_ERROR "MESHY_MESHCORE_BUILD_FUZZ needs GCC or Clang (ASan + UBSan).")
 endif()
 
 set(_fz_script "${CMAKE_CURRENT_SOURCE_DIR}/extract_seeds.py")
@@ -46,13 +46,13 @@ add_custom_command(
 
 add_executable(fuzz_frames fuzz_frames.cpp "${_fz_inc}")
 target_include_directories(fuzz_frames PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(fuzz_frames PRIVATE meshcore_lite::headers meshcore_lite_warnings)
-target_compile_definitions(fuzz_frames PRIVATE ${_meshcore_backend_define})
-if(MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
+target_link_libraries(fuzz_frames PRIVATE meshy::meshcore_headers meshy_meshcore_warnings)
+target_compile_definitions(fuzz_frames PRIVATE ${_meshy_meshcore_backend_define})
+if(MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
     target_link_libraries(fuzz_frames PRIVATE OpenSSL::Crypto)
-elseif(MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS")
-    target_include_directories(fuzz_frames PRIVATE "${MESHCORE_MBEDTLS_INCLUDE_DIR}")
-    target_link_libraries(fuzz_frames PRIVATE "${MESHCORE_MBEDTLS_CRYPTO_LIB}")
+elseif(MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS")
+    target_include_directories(fuzz_frames PRIVATE "${MESHY_MESHCORE_MBEDTLS_INCLUDE_DIR}")
+    target_link_libraries(fuzz_frames PRIVATE "${MESHY_MESHCORE_MBEDTLS_CRYPTO_LIB}")
 endif()
 
 set(_fz_sanitize -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)

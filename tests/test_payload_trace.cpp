@@ -20,11 +20,11 @@
 // standalone-path append helper, with hand-built micro-vectors.
 //
 // Structural only, so it runs on every backend; the packet hash is
-// skipped under NULL (MESHCORE_TEST_NULL_BACKEND), where SHA-256 aborts.
+// skipped under NULL (MESHY_MESHCORE_TEST_NULL_BACKEND), where SHA-256 aborts.
 
 #include "test_main.h"
 #include "vector_util.h"
-#include "meshcore/meshcore.h"
+#include "meshy/meshcore/meshcore.h"
 #include "payload_vectors.inc"
 
 #include <cstdio>
@@ -32,11 +32,11 @@
 
 namespace {
 
-using namespace meshcore_lite;
+using namespace meshy::meshcore;
 using vu::Buf;
 using vu::hex;
 
-#if defined(MESHCORE_TEST_NULL_BACKEND)
+#if defined(MESHY_MESHCORE_TEST_NULL_BACKEND)
 constexpr bool kWithCrypto = false;
 #else
 constexpr bool kWithCrypto = true;
