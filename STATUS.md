@@ -28,7 +28,7 @@ $ ctest --test-dir build
 | mbedTLS 3.6.0 | 36 passed, 1 skipped (example needs Ed25519) | 7,044 | 0 |
 | NULL | 27 passed | 3,284 | 0 |
 | OpenSSL + ASan + UBSan | 37 passed | 7,159 | 0 |
-| Mutation fuzzer, ASan + UBSan | 25,000,000 iterations | 0 invariant violations, 0 reports | 0 |
+| Mutation fuzzer, ASan + UBSan | 35,000,000 iterations (10,000,000 on the released tree) | 0 invariant violations, 0 reports | 0 |
 
 The table is the default build. With `-DMESHY_MESHCORE_BUILD_TOOLS=ON`
 and `-DMESHY_MESHCORE_BUILD_FUZZ=ON` two more ctests run (the SDR tool's

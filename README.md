@@ -157,8 +157,8 @@ item on the roadmap and a condition of 1.0.0.
 
 All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
 and more. A deterministic mutation fuzzer (`tests/fuzz/`) has run
-25 million iterations against this release under ASan and UBSan with no
-finding.
+35 million iterations against this code under ASan and UBSan with no
+finding, the last 10 million on the released tree.
 
 One bootstrap vector (raw X25519) and two Curve25519 public-key fields
 are not exercised: the backend interface has no raw X25519 entry point.
