@@ -59,12 +59,22 @@ inline void transport_key_from_name(const_byte_span scope_name,
 
 // Compute transport_code_1 for a packet given the 16-byte transport
 // key, the payload-type byte, and the payload bytes.  Implements §10.2,
-// including the 0x0000 / 0xFFFF reserved-value substitutions.
+// including the 0x0000 / 0xFFFF reserved-value substitutions, so a
+// successful result is always in [0x0001, 0xFFFE].
+//
+// Returns 0x0000 -- a value the derivation never produces -- if
+// `payload` is longer than the 184-byte payload field.  No frame that
+// came through decode_frame can trigger that; it guards the fixed-size
+// stack buffer against a hand-built oversize payload.
 inline std::uint16_t compute_transport_code(const std::uint8_t key[kTransportKeySize],
                                             std::uint8_t       payload_type,
                                             const_byte_span    payload) noexcept {
-    // Build the HMAC input on the stack.  At most 1 + kMaxPacketPayload bytes.
-    std::uint8_t buf[1 + 184];   // matches kMaxPacketPayload
+    // 184 == kMaxPacketPayload (wire.h); not included here to keep this
+    // header free of the envelope codec.
+    constexpr std::size_t kMaxPayload = 184;
+    if (payload.size > kMaxPayload) return kTransportCodeReservedLow;
+
+    std::uint8_t buf[1 + kMaxPayload];
     std::size_t  n = 0;
     buf[n++] = payload_type;
     if (payload.size > 0) {

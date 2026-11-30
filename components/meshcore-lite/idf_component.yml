@@ -4,7 +4,7 @@
 
 description: "Cleanroom MeshCore-compatible codec, header-only C++17"
 url: "https://example.invalid/meshcore-lite"
-version: "0.1.0"
+version: "0.9.0"
 license: "BSD-3-Clause"
 
 ## Stage 1 ships only the NULL crypto backend, so no mbedTLS dependency

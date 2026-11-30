@@ -375,18 +375,47 @@ inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
 // length byte → path → payload, in that order.  On success `out_len`
 // holds the number of bytes written.
 //
-// Inputs are assumed to be self-consistent: the caller is responsible
-// for setting `path_length_byte` and `path` to match each other (and
-// to match the route_type's path semantics).  encode_frame does
-// validate the size limits.
+// encode_frame refuses any Frame that decode_frame would not hand back
+// unchanged, so the two can never disagree about what is on the air:
+//
+//   Status::InvalidArgument     route_type > 3, payload_type > 15, or
+//                               `path.size` is not what `path_length_byte`
+//                               says it is (hop_count × hash_size, or for
+//                               TRACE the raw cursor value)
+//   Status::UnsupportedVersion  payload_version != 0
+//   Status::ReservedSizeCode    path-hash size code 0b11 on a non-TRACE frame
+//   Status::PathTooLong         path longer than 64 bytes
+//   Status::PayloadTooLong      payload longer than 184 bytes
+//   Status::BufferTooSmall      `out` cannot hold the frame
+//
+// `has_transport_codes` in the Frame is an output of decode_frame and is
+// ignored here; whether the codes are written follows from route_type.
 // ---------------------------------------------------------------------------
 
 inline Status encode_frame(const Frame& frame,
                            byte_span    out,
                            std::size_t* out_len = nullptr) noexcept {
+    if (frame.route_type   > 0x03u) return Status::InvalidArgument;
+    if (frame.payload_type > 0x0Fu) return Status::InvalidArgument;
     if (frame.payload_version != 0) return Status::UnsupportedVersion;
     if (frame.path.size > kMaxPath) return Status::PathTooLong;
     if (frame.payload.size > kMaxPacketPayload) return Status::PayloadTooLong;
+
+    // The path-length byte and the path field must agree, by the same
+    // rule decode_frame uses to slice them apart.
+    std::size_t expect_path;
+    if (frame.payload_type == static_cast<std::uint8_t>(PayloadType::Trace)) {
+        expect_path = static_cast<std::size_t>(frame.path_length_byte);
+    } else {
+        const std::uint8_t hash_size =
+            hash_size_for_code(size_code_from_path_byte(frame.path_length_byte));
+        if (hash_size == 0) return Status::ReservedSizeCode;
+        expect_path = static_cast<std::size_t>(
+                          hop_count_from_path_byte(frame.path_length_byte)) *
+                      static_cast<std::size_t>(hash_size);
+    }
+    if (expect_path > kMaxPath)          return Status::PathTooLong;
+    if (expect_path != frame.path.size)  return Status::InvalidArgument;
 
     const RouteType rt = static_cast<RouteType>(frame.route_type);
     const bool need_tc = has_transport_codes(rt);
@@ -398,7 +427,9 @@ inline Status encode_frame(const Frame& frame,
         frame.path.size +
         frame.payload.size;
 
-    if (need > kMaxFrameSize) return Status::MalformedFrame;
+    // Unreachable given the limits above (the largest legal frame is
+    // 1 + 4 + 1 + 64 + 184 = 254 bytes); kept as a guard on the radio MTU.
+    if (need > kMaxFrameSize) return Status::InvalidArgument;
     if (out.size < need) return Status::BufferTooSmall;
 
     std::size_t off = 0;
@@ -449,12 +480,19 @@ inline Status encode_frame(const Frame& frame,
 //
 // Allocation-free.  Goes through the active crypto backend, so it
 // honours set_test_backend overrides.
+//
+// Returns Status::Ok for any Frame produced by decode_frame.  A
+// hand-built Frame whose payload exceeds 184 bytes (PayloadTooLong) or
+// whose payload_type does not fit the 4-bit header field
+// (InvalidArgument) is refused, with `out` zeroed, instead of being
+// hashed into a fixed-size stack buffer it would overflow.
+inline Status packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
+    std::memset(out, 0, 8);
+    if (frame.payload_type > 0x0Fu)             return Status::InvalidArgument;
+    if (frame.payload.size > kMaxPacketPayload) return Status::PayloadTooLong;
 
-inline void packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
-    // Build the SHA-256 input on the stack: 1 byte for payload_type,
-    // optionally 1 byte for path_length_byte, then the payload.  The
-    // payload is capped at kMaxPacketPayload so the buffer needs at
-    // most 1 + 1 + 184 = 186 bytes.
+    // SHA-256 input on the stack: 1 byte payload_type, optionally 1 byte
+    // path_length_byte, then the payload: at most 1 + 1 + 184 bytes.
     std::uint8_t buf[1 + 1 + kMaxPacketPayload];
     std::size_t  n = 0;
 
@@ -471,6 +509,7 @@ inline void packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
     detail::current_backend()->sha256(buf, n, digest);
 
     std::memcpy(out, digest, 8);
+    return Status::Ok;
 }
 
 }  // namespace meshcore_lite
