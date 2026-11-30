@@ -17,6 +17,30 @@
 // parameter; typical embedded use is on the order of dozens to
 // hundreds of contacts.  Lookup is O(N); within the design's
 // expected contact-list sizes this is fine.
+//
+// Eviction and replay (read this before relying on the table):
+//
+//   When the table is full, admitting a pubkey it does not hold
+//   overwrites the oldest entry, FIFO by first-insertion order (an
+//   entry's position does not move when its timestamp is updated).
+//   Anyone can mint identities, and a fresh self-signed advert from a
+//   new identity is always admitted (§11.7: "For new contacts ... the
+//   timestamp is stored as-is").  So an attacker who gets CAPACITY
+//   fresh self-signed adverts admitted evicts every earlier entry,
+//   including a victim's, and can then replay one of the victim's
+//   *older* captured adverts: the table no longer remembers the
+//   victim's newer timestamp, so the replay is admitted as if new,
+//   rolling the victim's advert (name, location, type) back.
+//
+//   The §11.7 guard as the spec states it lives in the contact record
+//   ("If the receiver already has a contact entry for the advert's
+//   pubkey ... stored `last_advert_timestamp`"; R4.Q4 lists it as a
+//   contact field).  A node with a persistent contact table should
+//   therefore keep `last_advert_timestamp` in each contact record and
+//   apply the strict-greater check there, which an attacker cannot
+//   evict.  Use this table only for senders the node does not
+//   otherwise track (for example adverts heard but not added as
+//   contacts), where losing the entry costs only a re-admission.
 
 #ifndef MESHCORE_LITE_DETAIL_ADVERT_MONOTONICITY_H
 #define MESHCORE_LITE_DETAIL_ADVERT_MONOTONICITY_H
@@ -46,10 +70,12 @@ public:
     //          updated.
     //
     // If the table is full (no slot for a brand-new pubkey), the
-    // oldest entry is evicted (by simple write-cursor wrap).  This
-    // is a deliberate approximation: the spec doesn't pin a specific
-    // eviction policy, and a strict LRU would require extra
-    // bookkeeping that doesn't pay for itself at typical sizes.
+    // oldest entry is evicted, FIFO by first-insertion order (simple
+    // write-cursor wrap).  The spec doesn't pin an eviction policy.
+    // An LRU would not help against the replay described in the
+    // header comment either: the attacker's fresh identities are all
+    // more recent than the victim's entry, so any recency-based policy
+    // evicts the victim just the same.
     bool admit(const std::uint8_t pubkey[32], std::uint32_t timestamp) noexcept {
         for (std::size_t i = 0; i < used_; ++i) {
             if (std::memcmp(slots_[i].pubkey, pubkey, 32) == 0) {

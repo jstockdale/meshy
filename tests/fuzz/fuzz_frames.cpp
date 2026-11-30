@@ -72,77 +72,6 @@ using namespace meshcore_lite;
 
 namespace {
 
-// ===========================================================================
-// API ADAPTERS.  Every call into a function that packages A and B are
-// changing goes through one of these, so merging those packages means
-// editing this block only.  Each says what is expected to change.
-// ===========================================================================
-
-// PodDedupTable::insert is becoming check_and_mark.  Returns true if the
-// key was already present, and marks it seen either way.
-bool adapter_dedup_mark(PacketHashDedup& table, const std::uint8_t hash[8]) {
-    return table.insert(hash);
-}
-bool adapter_ack_dedup_mark(AckCrcDedup& table, const std::uint8_t crc[4]) {
-    return table.insert(crc);
-}
-
-// should_forward_flood gains an AckCrcDedup argument.
-bool adapter_should_forward_flood(const Frame& f, bool forwarding_allowed,
-                                  const std::uint8_t hash[8],
-                                  const PacketHashDedup& seen,
-                                  const AckCrcDedup& ack_seen) {
-    (void)ack_seen;   // not yet an argument in this copy
-    return should_forward_flood(f, forwarding_allowed, hash, seen);
-}
-
-// prepare_direct_forward / prepare_flood_forward lose their
-// has_transport_codes argument (they will read the header instead).
-// `f` is the decode of the same bytes.
-Status adapter_prepare_direct_forward(byte_span buf, std::size_t* len, const Frame& f) {
-    return prepare_direct_forward(buf, len, f.has_transport_codes);
-}
-Status adapter_prepare_flood_forward(byte_span buf, std::size_t* len,
-                                     const std::uint8_t self_pk[32], const Frame& f) {
-    return prepare_flood_forward(buf, len, self_pk, f.has_transport_codes);
-}
-
-// The ACK-CRC helpers start returning Status.  Until then they cannot
-// fail, so the adapters report Ok.
-Status adapter_ack_crc_txt_plain(std::uint32_t ts, std::uint8_t attempt, const_byte_span body,
-                                 const std::uint8_t pk[32], std::uint8_t crc[4]) {
-    compute_ack_crc_txt_plain(ts, attempt, body, pk, crc);
-    return Status::Ok;
-}
-Status adapter_ack_crc_txt_signed(std::uint32_t ts, std::uint8_t attempt,
-                                  const std::uint8_t prefix[4], const_byte_span body,
-                                  const std::uint8_t pk[32], std::uint8_t crc[4]) {
-    compute_ack_crc_txt_signed(ts, attempt, prefix, body, pk, crc);
-    return Status::Ok;
-}
-Status adapter_ack_crc_keepalive(const_byte_span plaintext_9, const std::uint8_t pk[32],
-                                 std::uint8_t crc[4]) {
-    compute_ack_crc_keepalive(plaintext_9, pk, crc);
-    return Status::Ok;
-}
-
-// New in package A: prepare_trace_forward and trace_role.  Not in this
-// copy, so the adapters report "unavailable" and the invariants at their
-// call sites (written from §11.12 and R1: a relay appends one SNR byte
-// to the path field, increments the raw path-length byte by one, and
-// never changes the payload) do not run yet.
-enum class Adapted : std::uint8_t { Unavailable, Ok, Refused };
-Adapted adapter_prepare_trace_forward(byte_span buf, std::size_t* len, const Frame& f,
-                                      const std::uint8_t self_pk[32], std::int8_t snr_x4) {
-    (void)buf; (void)len; (void)f; (void)self_pk; (void)snr_x4;
-    return Adapted::Unavailable;
-}
-void adapter_trace_role(const Frame& f, const TracePayload& tp, const std::uint8_t self_pk[32]) {
-    (void)f; (void)tp; (void)self_pk;
-}
-
-// ===========================================================================
-
 std::uint64_t g_rng;
 inline std::uint64_t rnd() {
     g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng;
@@ -245,8 +174,18 @@ void run_plaintext_decoders(const_byte_span pt) {
         ++g_cov[C_TXT_OK];
         INV(within(t.body, pt.data, pt.size), "txt body outside plaintext");
         std::uint8_t crc[4], pk[32] = {1};
-        (void)adapter_ack_crc_txt_plain(t.timestamp, 0, t.body, pk, crc);
-        (void)adapter_ack_crc_txt_signed(t.timestamp, 0, t.sender_prefix, t.body, pk, crc);
+        {
+            // Refused only for a body the 184-byte payload cannot carry;
+            // on refusal the output is zeroed.
+            std::memset(crc, 0xEE, 4);
+            const Status cs = compute_ack_crc_txt_plain(t.timestamp, 0, t.body, pk, crc);
+            INV(cs == Status::Ok || all_equal(crc, 4, 0x00), "ACK CRC left output on error");
+        }
+        {
+            std::memset(crc, 0xEE, 4);
+            const Status cs = compute_ack_crc_txt_signed(t.timestamp, 0, t.sender_prefix, t.body, pk, crc);
+            INV(cs == Status::Ok || all_equal(crc, 4, 0x00), "signed ACK CRC left output on error");
+        }
         // round trip
         std::uint8_t enc[300]; std::size_t n = 0;
         if (encode_txt_msg_plaintext(t, {enc, sizeof enc}, &n) == Status::Ok) {
@@ -271,7 +210,9 @@ void run_plaintext_decoders(const_byte_span pt) {
     if (decode_keepalive_req_plaintext(pt, k) == Status::Ok) {
         ++g_cov[C_KA_OK];
         std::uint8_t crc[4], pk[32] = {2};
-        (void)adapter_ack_crc_keepalive(pt, pk, crc);
+        std::memset(crc, 0xEE, 4);
+        const Status cs = compute_ack_crc_keepalive(pt, pk, crc);
+        INV(cs == Status::Ok || all_equal(crc, 4, 0x00), "keepalive ACK CRC left output on error");
     }
     AnonReqRoomLoginPlaintext rl;
     if (decode_anon_req_room_login(pt, rl) == Status::Ok) { ++g_cov[C_LOGIN_OK]; INV(within(rl.password, pt.data, pt.size), "pw outside"); }
@@ -329,11 +270,23 @@ void run_payload_decoders(const Frame& f, const std::uint8_t* base, std::size_t 
                 INV(within(ad.name, base, n), "name outside");
                 std::uint8_t o[64]; std::size_t w = 0;
                 if (encode_advert_app_data(ad, {o, sizeof o}, &w) == Status::Ok) {
-                    // Known lossy (reviewer finding, package B): empty
-                    // app_data re-encodes as a 1-byte 0x00 flags byte.
-                    if (a.app_data.size == 0) ++g_known_lossy_appdata;
-                    else INV(w == a.app_data.size && std::memcmp(o, a.app_data.data, w) == 0,
-                             "app_data round-trip (w=%zu in=%zu)", w, a.app_data.size);
+                    // Two decodes are lossy by design and counted, not
+                    // flagged: empty app_data re-encodes as a 1-byte 0x00
+                    // flags byte, and bytes after the fixed fields are
+                    // ignored when has_name is clear (the decoder is
+                    // lenient there, so the re-encoding is the input
+                    // minus that tail).
+                    if (a.app_data.size == 0) {
+                        ++g_known_lossy_appdata;
+                    } else if (!ad.has_name && w < a.app_data.size) {
+                        ++g_known_lossy_appdata;
+                        INV(std::memcmp(o, a.app_data.data, w) == 0,
+                            "app_data re-encode is not a prefix of the input (w=%zu in=%zu)",
+                            w, a.app_data.size);
+                    } else {
+                        INV(w == a.app_data.size && std::memcmp(o, a.app_data.data, w) == 0,
+                            "app_data round-trip (w=%zu in=%zu)", w, a.app_data.size);
+                    }
                 }
             }
             if (t == 4 && rndn(8) == 0) {
@@ -353,7 +306,23 @@ void run_payload_decoders(const Frame& f, const std::uint8_t* base, std::size_t 
             std::uint8_t pk[32]; std::memset(pk, f.path_length_byte, 32);
             (void)trace_at_destination(f.path_length_byte, tp);
             (void)trace_match_next(f.path_length_byte, tp, pk);
-            adapter_trace_role(f, tp, pk);
+            {
+                // trace_role agrees with the §11.12 predicates it is built
+                // from, and is Invalid for anything but a direct TRACE.
+                const TraceRole role = trace_role(f, pk);
+                const bool direct_trace =
+                    f.payload_type == static_cast<std::uint8_t>(PayloadType::Trace) &&
+                    is_direct(static_cast<RouteType>(f.route_type));
+                if (!direct_trace) {
+                    INV(role == TraceRole::Invalid, "trace_role on a non-direct-TRACE frame");
+                } else if (trace_at_destination(f.path_length_byte, tp)) {
+                    INV(role == TraceRole::Destination, "trace_role missed the destination");
+                } else if (trace_match_next(f.path_length_byte, tp, pk)) {
+                    INV(role == TraceRole::Relay, "trace_role missed a relay match");
+                } else {
+                    INV(role == TraceRole::NotForMe, "trace_role invented a match");
+                }
+            }
             for (unsigned k = 0; k < 256; k += 37) { (void)trace_match_next(static_cast<std::uint8_t>(k), tp, pk); (void)trace_at_destination(static_cast<std::uint8_t>(k), tp); }
             std::uint8_t* path = new std::uint8_t[kMaxPath];
             if (f.path.size) std::memcpy(path, f.path.data, f.path.size);
@@ -388,7 +357,7 @@ void run_payload_decoders(const Frame& f, const std::uint8_t* base, std::size_t 
     }
     if (all || t == 3) {
         Ack a; AckDecoded ad;
-        if (decode_ack(pl, a) == Status::Ok) { ++g_cov[C_ACK_OK]; (void)adapter_ack_dedup_mark(g_ackdedup, a.crc); }
+        if (decode_ack(pl, a) == Status::Ok) { ++g_cov[C_ACK_OK]; (void)g_ackdedup.check_and_mark(a.crc); }
         if (decode_ack_lenient(pl, ad) == Status::Ok) ++g_cov[C_ACK_OK];
     }
     if (all) run_plaintext_decoders(pl);
@@ -435,20 +404,19 @@ void run_mutators(const std::vector<std::uint8_t>& in, const Frame& f) {
         std::memcpy(buf, in.data(), in.size());
         std::size_t len = in.size();
         Status s = which == 0
-            ? adapter_prepare_direct_forward({buf, cap}, &len, f)
-            : adapter_prepare_flood_forward({buf, cap}, &len, pk, f);
+            ? prepare_direct_forward({buf, cap}, &len)
+            : prepare_flood_forward({buf, cap}, &len, pk);
         if (s == Status::Ok) {
             ++g_cov[which == 0 ? C_DIRECT_FWD_OK : C_FLOOD_FWD_OK];
             INV(len <= cap && len <= kMaxFrameSize, "len %zu cap %zu", len, cap);
             Frame g; Status ds = decode_frame({buf, len}, g);
             // TRACE's path-length byte is a cursor, which these
-            // bit-packed mutators do not understand (reviewer r04
-            // trace_direct / trace_flood); its forward goes through
-            // prepare_trace_forward below.
-            if (!trace) {
-                INV(ds == Status::Ok, "forwarded non-TRACE frame no longer decodes: %s (which=%d)", to_string(ds), which);
-                if (ds == Status::Ok) check_forward_effect(f, g, which == 0 ? -1 : +1, pk, which);
-            }
+            // bit-packed forwarders do not understand, so they must
+            // refuse it (reviewer r04 trace_direct / trace_flood); its
+            // forward goes through prepare_trace_forward below.
+            INV(!trace, "bit-packed forwarder accepted a TRACE (which=%d)", which);
+            INV(ds == Status::Ok, "forwarded frame no longer decodes: %s (which=%d)", to_string(ds), which);
+            if (ds == Status::Ok && !trace) check_forward_effect(f, g, which == 0 ? -1 : +1, pk, which);
         } else {
             ++g_cov[which == 0 ? C_DIRECT_FWD_ERR : C_FLOOD_FWD_ERR];
             INV(len == in.size(), "len changed on error");
@@ -457,24 +425,46 @@ void run_mutators(const std::vector<std::uint8_t>& in, const Frame& f) {
         delete[] buf;
     }
     if (trace) {
+        // Half the time, be the node the forward path names next, so the
+        // Relay branch is reached; otherwise keep the fixed key.
+        std::uint8_t tpk[32]; std::memcpy(tpk, pk, 32);
+        TracePayload tp;
+        if (rndn(2) == 0 && decode_trace_payload(f.payload, tp) == Status::Ok &&
+            !trace_at_destination(f.path_length_byte, tp)) {
+            const std::size_t es  = trace_hash_size_for_code(tp.hash_size_code);
+            const std::size_t off = static_cast<std::size_t>(f.path_length_byte) * es;
+            if (es != 0 && off + es <= tp.forward_path.size) {
+                std::memcpy(tpk, tp.forward_path.data + off, es);
+            }
+        }
+        const TraceRole role = trace_role(f, tpk);
         const std::size_t cap = in.size() + rndn(4);
         std::uint8_t* buf = new std::uint8_t[cap];
         std::memcpy(buf, in.data(), in.size());
         std::size_t len = in.size();
         const std::int8_t snr = static_cast<std::int8_t>(rnd());
-        const Adapted r = adapter_prepare_trace_forward({buf, cap}, &len, f, pk, snr);
-        if (r == Adapted::Ok) {
+        const Status s = prepare_trace_forward({buf, cap}, &len, tpk, snr);
+        if (s == Status::Ok) {
             ++g_cov[C_TRACE_FWD_OK];
             Frame g;
-            INV(len <= cap && len <= kMaxFrameSize, "trace len %zu cap %zu", len, cap);
+            INV(role == TraceRole::Relay, "TRACE forwarded by a node that is not the next hop");
+            INV(len == in.size() + 1 && len <= cap && len <= kMaxFrameSize, "trace len %zu cap %zu", len, cap);
             INV(decode_frame({buf, len}, g) == Status::Ok, "forwarded TRACE no longer decodes");
             INV(g.path_length_byte == f.path_length_byte + 1 && g.path.size == f.path.size + 1 &&
                 same_bytes(const_byte_span{ g.path.data, f.path.size }, f.path) &&
                 g.path.data[f.path.size] == static_cast<std::uint8_t>(snr),
                 "TRACE forward must append exactly one SNR byte (R1)");
             INV(same_bytes(g.payload, f.payload), "TRACE payload changed by forward (R1)");
-        } else if (r == Adapted::Refused) {
+            INV(g.route_type == f.route_type && g.has_transport_codes == f.has_transport_codes &&
+                g.transport_code_1 == f.transport_code_1 && g.transport_code_2 == f.transport_code_2,
+                "TRACE header/codes changed by forward");
+        } else {
             INV(len == in.size(), "trace len changed on error");
+            INV(std::memcmp(buf, in.data(), in.size()) == 0, "trace buffer changed on error");
+            INV(role != TraceRole::NotForMe || s == Status::DropAsNotForMe,
+                "NotForMe TRACE gave %s", to_string(s));
+            INV(role != TraceRole::Relay || s == Status::PathTooLong || s == Status::BufferTooSmall,
+                "Relay TRACE refused with %s", to_string(s));
         }
         delete[] buf;
     }
@@ -614,10 +604,11 @@ void one_input(const std::vector<std::uint8_t>& v, unsigned long ecdh_every, uns
     std::uint8_t transport_keys[2 * kTransportKeySize];
     for (std::size_t i = 0; i < sizeof transport_keys; ++i) transport_keys[i] = static_cast<std::uint8_t>(i * 7u);
     (void)matches_any_transport_scope(f, transport_keys, 2);
-    (void)adapter_should_forward_flood(f, true, h, g_dedup, g_ackdedup);   // before marking seen (§18 step 9 order)
-    (void)adapter_should_forward_flood(f, false, h, g_dedup, g_ackdedup);
-    (void)adapter_dedup_mark(g_dedup, h);
-    INV(!adapter_should_forward_flood(f, true, h, g_dedup, g_ackdedup), "re-flood of a packet just marked seen");
+    (void)should_forward_flood(f, true, h, g_dedup, g_ackdedup);   // before marking seen (§18 step 9 order)
+    INV(!should_forward_flood(f, false, h, g_dedup, g_ackdedup), "flood forward with forwarding disallowed");
+    (void)mark_seen(f, h, g_dedup, g_ackdedup);
+    INV(already_seen(f, h, g_dedup, g_ackdedup), "frame not seen right after mark_seen");
+    INV(!should_forward_flood(f, true, h, g_dedup, g_ackdedup), "re-flood of a packet just marked seen");
     (void)is_flood_trace_drop(f);
 
     run_payload_decoders(f, in, n, false);
@@ -658,7 +649,7 @@ int main(int argc, char** argv) {
         if (it % 500000 == 0) std::fprintf(stderr, "  %lu iterations, %lu invariant violations\n", it, g_invariant);
     }
     std::fprintf(stderr, "done: %lu iterations, %lu invariant violations\ncoverage counters:\n", iters, g_invariant);
-    std::fprintf(stderr, "known-lossy (not counted as violations): empty app_data re-encode %lu, DISCOVER_REQ reserved flag bits %lu\n",
+    std::fprintf(stderr, "known-lossy (not counted as violations): app_data empty or with an ignored tail %lu, DISCOVER_REQ reserved flag bits %lu\n",
                  g_known_lossy_appdata, g_known_lossy_dreq);
     for (int i = 0; i < C_N; ++i) std::fprintf(stderr, "  %-32s %zu\n", kCovName[i], g_cov[i]);
     return g_invariant ? 1 : 0;
