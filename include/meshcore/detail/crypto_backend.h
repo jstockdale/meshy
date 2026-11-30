@@ -15,8 +15,30 @@
 //   #define MESHCORE_CRYPTO_USE_NULL
 //
 // These are typically set by the build system (CMake or IDF component).
-// Stage 1 ships only the NULL backend; OpenSSL and mbedTLS arrive in
-// Stage 2.
+//
+// Failure model
+// -------------
+// Primitives whose only inputs are correctly sized buffers the codec
+// itself controls (SHA-256, HMAC, AES, the RNGs) return void and treat
+// an internal library failure as fatal: it cannot be provoked by bytes
+// off the air.
+//
+// Primitives that can legitimately fail return bool, and the codec maps
+// `false` to a Status code instead of aborting:
+//
+//   ed25519_sign, ed25519_pubkey_from_seed
+//       false when the backend has no Ed25519 implementation (stock
+//       mbedTLS 3.6.x ships the PSA EdDSA API surface without the
+//       algorithm behind it).  -> Status::BackendNotAvailable.
+//   ed25519_verify
+//       false for a bad signature, a malformed public key, OR a backend
+//       without Ed25519.  Use ed25519_available() (identity.h) at
+//       start-up to tell the last case apart.
+//   x25519_ecdh_from_ed25519
+//       false when the peer's public key is unusable: an encoding with
+//       no Curve25519 image (y = 1 mod p) or a low-order point whose
+//       shared secret is all zero.  The peer key arrives off the air in
+//       ANON_REQ, so this MUST NOT abort.  -> Status::KeyRejected.
 
 #ifndef MESHCORE_LITE_DETAIL_CRYPTO_BACKEND_H
 #define MESHCORE_LITE_DETAIL_CRYPTO_BACKEND_H
@@ -58,9 +80,11 @@ struct CryptoBackend {
 
     // Ed25519.  `seed` is the 32-byte seed (the conventional input to
     // the canonical RFC 8032 signing algorithm).  `sig` is 64 bytes.
-    // Verify returns true on a clean signature, false on tamper or
-    // malformed inputs.
-    void (*ed25519_sign)(const std::uint8_t  seed[32],
+    // Sign returns false if the backend cannot sign (see the failure
+    // model above); `sig` is then unspecified.  Verify returns true on
+    // a clean signature, false on tamper, malformed inputs, or a
+    // backend without Ed25519.
+    bool (*ed25519_sign)(const std::uint8_t  seed[32],
                          const std::uint8_t* msg,
                          std::size_t         msg_len,
                          std::uint8_t        sig[64]);
@@ -73,8 +97,9 @@ struct CryptoBackend {
     // Used by Identity::generate to apply the spec's pubkey-first-byte
     // rejection rule (`pubkey[0] in [0x01, 0xFE]`) without a sign call,
     // and by anyone needing to recover their own pubkey from a stored
-    // seed.  Same Ed25519 backend dependency as ed25519_sign.
-    void (*ed25519_pubkey_from_seed)(const std::uint8_t seed  [32],
+    // seed.  Same Ed25519 backend dependency as ed25519_sign; returns
+    // false (with `pubkey` unspecified) if the backend cannot do it.
+    bool (*ed25519_pubkey_from_seed)(const std::uint8_t seed  [32],
                                      std::uint8_t       pubkey[32]);
 
     // X25519 ECDH with the meshcore-specific Ed25519->Curve25519
@@ -83,7 +108,11 @@ struct CryptoBackend {
     // secret.  Implementations that try to use a separate Curve25519
     // keypair will not interoperate; the spec §3 ECDH Note is explicit
     // about this.
-    void (*x25519_ecdh_from_ed25519)(const std::uint8_t my_seed             [32],
+    //
+    // Returns false, leaving `shared_secret` zeroed, if the peer key is
+    // unusable (no Curve25519 image, or a low-order point giving an
+    // all-zero secret).  Never aborts on a hostile peer key.
+    bool (*x25519_ecdh_from_ed25519)(const std::uint8_t my_seed             [32],
                                      const std::uint8_t peer_pubkey_ed25519 [32],
                                      std::uint8_t       shared_secret       [32]);
 

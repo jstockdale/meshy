@@ -100,7 +100,9 @@ inline Status anon_enc_encrypt(const std::uint8_t my_seed       [32],
     if (out_wire.size < need) return Status::BufferTooSmall;
 
     std::uint8_t shared[32];
-    be->x25519_ecdh_from_ed25519(my_seed, peer_pk, shared);
+    if (!be->x25519_ecdh_from_ed25519(my_seed, peer_pk, shared)) {
+        return Status::KeyRejected;    // peer key has no usable ECDH image
+    }
 
     out_wire.data[0] = dest_hash;
     std::memcpy(out_wire.data + 1, my_pubkey, 32);
@@ -135,8 +137,13 @@ inline Status anon_enc_decrypt(const std::uint8_t my_seed [32],
     const auto* be = detail::current_backend();
     if (!be) return Status::BackendNotAvailable;
 
+    // env.sender_pubkey is attacker-controlled: it arrives in the clear
+    // in the frame.  A degenerate key (y = 1, or a low-order point) is
+    // rejected here as an ordinary drop; it must never abort the node.
     std::uint8_t shared[32];
-    be->x25519_ecdh_from_ed25519(my_seed, env.sender_pubkey, shared);
+    if (!be->x25519_ecdh_from_ed25519(my_seed, env.sender_pubkey, shared)) {
+        return Status::KeyRejected;
+    }
 
     return composite_decrypt(
         shared,

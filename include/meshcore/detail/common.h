@@ -12,7 +12,7 @@
 #include <cstdint>
 
 #define MESHCORE_LITE_VERSION_MAJOR 0
-#define MESHCORE_LITE_VERSION_MINOR 1
+#define MESHCORE_LITE_VERSION_MINOR 9
 #define MESHCORE_LITE_VERSION_PATCH 0
 
 namespace meshcore_lite {
@@ -68,6 +68,27 @@ struct byte_span {
 };
 
 // ---------------------------------------------------------------------------
+// secure_zero
+//
+// Overwrite a buffer that held key material or decrypted plaintext so it
+// does not linger on the stack after the function returns.  A plain
+// memset on a buffer that is about to go out of scope is a dead store
+// the optimiser is entitled to delete; writing through a volatile
+// pointer is not.  The codec core cannot use OPENSSL_cleanse or
+// mbedtls_platform_zeroize here because it must not depend on a
+// particular crypto library.
+// ---------------------------------------------------------------------------
+
+inline void secure_zero(void* p, std::size_t n) noexcept {
+    volatile std::uint8_t* v = static_cast<volatile std::uint8_t*>(p);
+    while (n != 0) {
+        *v = 0;
+        ++v;
+        --n;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Status
 //
 // Stable integer codes grouped by category.  Members are deliberately
@@ -86,11 +107,14 @@ enum class Status : int {
     PayloadTooLong      = 5,   // payload_field exceeds MAX_PACKET_PAYLOAD (184)
     ReservedSizeCode    = 6,   // path-hash size code 0b11 in a non-TRACE frame
     HopCountOverflow    = 7,   // appending a hop would exceed the 6-bit field
+    InvalidArgument     = 8,   // caller-supplied fields are out of range or
+                               // disagree with each other; nothing was written
 
     // Crypto / authentication errors (20..39) -------------------------------
     MacMismatch         = 20,
     SignatureInvalid    = 21,
-    KeyRejected         = 22,  // pubkey[0] in {0x00, 0xFF}; identity must be regenerated
+    KeyRejected         = 22,  // own pubkey[0] in {0x00, 0xFF} (regenerate the identity),
+                               // or a peer public key with no usable ECDH image
     DecryptionFailed    = 23,
 
     // Capability / configuration errors (40..59) ----------------------------
@@ -121,6 +145,7 @@ inline const char* to_string(Status s) noexcept {
         case Status::PayloadTooLong:         return "PayloadTooLong";
         case Status::ReservedSizeCode:       return "ReservedSizeCode";
         case Status::HopCountOverflow:       return "HopCountOverflow";
+        case Status::InvalidArgument:        return "InvalidArgument";
         case Status::MacMismatch:            return "MacMismatch";
         case Status::SignatureInvalid:       return "SignatureInvalid";
         case Status::KeyRejected:            return "KeyRejected";

@@ -100,7 +100,7 @@ void mock_random_fast(std::uint8_t* out, std::size_t n) {
     mock_random_secure(out, n);
 }
 
-void mock_pubkey_from_seed(const std::uint8_t /*seed*/[32],
+bool mock_pubkey_from_seed(const std::uint8_t /*seed*/[32],
                            std::uint8_t pubkey[32]) {
     if (g_mock.pubkey_calls < g_mock.scripted_count) {
         std::memcpy(pubkey, g_mock.scripted[g_mock.pubkey_calls], 32);
@@ -108,6 +108,14 @@ void mock_pubkey_from_seed(const std::uint8_t /*seed*/[32],
         std::memset(pubkey, 0, 32);   // first byte 0x00 -> reject
     }
     g_mock.pubkey_calls++;
+    return true;
+}
+
+// A backend with no Ed25519 at all, as stock mbedTLS 3.6.x behaves.
+bool mock_pubkey_unsupported(const std::uint8_t /*seed*/[32],
+                             std::uint8_t /*pubkey*/[32]) {
+    g_mock.pubkey_calls++;
+    return false;
 }
 
 CryptoBackend make_mock_backend() {
@@ -231,6 +239,35 @@ int main() {
         MCT_CHECK(s == Status::RngExhausted);
         MCT_CHECK_EQ(g_mock.pubkey_calls, budget);
         MCT_CHECK_EQ(g_mock.rng_calls,    budget);
+
+        set_test_backend(nullptr);
+    }
+
+    // ---- Backend without Ed25519 (mock): clean Status, no abort ------------
+    //
+    // Stock mbedTLS 3.6.x behaves this way.  Both entry points must
+    // report BackendNotAvailable, stop after the first attempt (retrying
+    // cannot help), and leave no key material in the output.
+    {
+        g_mock = MockState{};
+        CryptoBackend mb = make_mock_backend();
+        mb.ed25519_pubkey_from_seed = &mock_pubkey_unsupported;
+        set_test_backend(&mb);
+
+        Identity id;
+        std::memset(&id, 0x5A, sizeof id);
+        Status s = generate_identity(id, 8);
+        MCT_CHECK(s == Status::BackendNotAvailable);
+        MCT_CHECK_EQ(g_mock.pubkey_calls, std::size_t{1});
+        MCT_CHECK_EQ(g_mock.rng_calls,    std::size_t{1});
+        for (std::uint8_t b : id.seed)   MCT_CHECK_EQ(static_cast<int>(b), 0);
+        for (std::uint8_t b : id.pubkey) MCT_CHECK_EQ(static_cast<int>(b), 0);
+
+        const std::uint8_t seed[32] = { 0xAA };
+        std::memset(&id, 0x5A, sizeof id);
+        s = identity_from_seed(seed, id);
+        MCT_CHECK(s == Status::BackendNotAvailable);
+        for (std::uint8_t b : id.pubkey) MCT_CHECK_EQ(static_cast<int>(b), 0);
 
         set_test_backend(nullptr);
     }

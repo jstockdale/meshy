@@ -233,7 +233,11 @@ inline Status sign_advert(const std::uint8_t seed[32], Advert& adv) noexcept {
     const std::size_t sm_len = advert_signed_bytes(adv, byte_span{ sm, sizeof sm });
     if (sm_len == 0) return Status::BufferTooSmall;
 
-    detail::current_backend()->ed25519_sign(seed, sm, sm_len, adv.signature);
+    if (!detail::current_backend()->ed25519_sign(seed, sm, sm_len, adv.signature)) {
+        // The backend has no Ed25519 (see ed25519_available in identity.h).
+        std::memset(adv.signature, 0, sizeof adv.signature);
+        return Status::BackendNotAvailable;
+    }
     return Status::Ok;
 }
 

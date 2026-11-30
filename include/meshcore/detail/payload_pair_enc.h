@@ -102,7 +102,9 @@ inline Status pair_enc_encrypt(const std::uint8_t my_seed [32],
     if (out_wire.size < need) return Status::BufferTooSmall;
 
     std::uint8_t shared[32];
-    be->x25519_ecdh_from_ed25519(my_seed, peer_pk, shared);
+    if (!be->x25519_ecdh_from_ed25519(my_seed, peer_pk, shared)) {
+        return Status::KeyRejected;    // peer key has no usable ECDH image
+    }
 
     out_wire.data[0] = dest_hash;
     out_wire.data[1] = src_hash;
@@ -145,7 +147,9 @@ inline Status pair_enc_decrypt(const std::uint8_t my_seed   [32],
     if (!be) return Status::BackendNotAvailable;
 
     std::uint8_t shared[32];
-    be->x25519_ecdh_from_ed25519(my_seed, sender_pk, shared);
+    if (!be->x25519_ecdh_from_ed25519(my_seed, sender_pk, shared)) {
+        return Status::KeyRejected;    // sender key has no usable ECDH image
+    }
 
     return composite_decrypt(
         shared,

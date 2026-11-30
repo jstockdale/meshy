@@ -211,7 +211,7 @@ int main() {
 
         // Determinism: same seed + same message -> same 64-byte signature.
         std::uint8_t sig[64];
-        be->ed25519_sign(seed.data, msg.data, msg.size, sig);
+        MCT_CHECK(be->ed25519_sign(seed.data, msg.data, msg.size, sig));
         MCT_CHECK_BYTES_EQ(sig, 64, esig.data, 64);
 
         // Verify must accept the canonical signature.
@@ -259,17 +259,68 @@ int main() {
 
         // A's view: my seed = seed_a, peer's pubkey = pk_b.
         std::uint8_t shared_from_a[32];
-        be->x25519_ecdh_from_ed25519(seed_a.data, pk_b.data, shared_from_a);
+        MCT_CHECK(be->x25519_ecdh_from_ed25519(seed_a.data, pk_b.data, shared_from_a));
         MCT_CHECK_BYTES_EQ(shared_from_a, 32, eshared.data, 32);
 
         // B's view: my seed = seed_b, peer's pubkey = pk_a.
         std::uint8_t shared_from_b[32];
-        be->x25519_ecdh_from_ed25519(seed_b.data, pk_a.data, shared_from_b);
+        MCT_CHECK(be->x25519_ecdh_from_ed25519(seed_b.data, pk_a.data, shared_from_b));
         MCT_CHECK_BYTES_EQ(shared_from_b, 32, eshared.data, 32);
 
         // And the two endpoints agree (this is the property the
         // spec relies on for symmetric pair-keying).
         MCT_CHECK_BYTES_EQ(shared_from_a, 32, shared_from_b, 32);
+    }
+
+    // ---- ECDH must reject a hostile peer key, never abort ------------------
+    //
+    // The peer's Ed25519 public key reaches this primitive straight off
+    // the air (ANON_REQ carries it in the clear), so an attacker picks
+    // its 32 bytes.  Before v0.1.0 each of the first five keys below
+    // aborted the process on both real backends.  They must come back
+    // as a clean `false` with the output zeroed.
+    {
+        struct Hostile { const char* what; std::uint8_t pk[32]; bool usable; };
+        Hostile cases[6] = {};
+
+        cases[0].what = "y = 1: (1 - y) has no inverse";
+        cases[0].pk[0] = 0x01;
+
+        cases[1].what = "y = p - 1: u = 0, a low-order point";
+        std::memset(cases[1].pk, 0xff, 32);
+        cases[1].pk[0] = 0xec; cases[1].pk[31] = 0x7f;
+
+        cases[2].what = "y = 0: u = 1, a low-order point";
+
+        cases[3].what = "y = 1 with the sign-of-x bit set";
+        cases[3].pk[0] = 0x01; cases[3].pk[31] = 0x80;
+
+        cases[4].what = "y = p + 1: non-canonical encoding of y = 1";
+        std::memset(cases[4].pk, 0xff, 32);
+        cases[4].pk[0] = 0xee; cases[4].pk[31] = 0x7f;
+
+        // Control: an arbitrary non-degenerate encoding still works, so
+        // the checks above are not simply rejecting everything.
+        cases[5].what = "all 0xFF: unusual but usable";
+        std::memset(cases[5].pk, 0xff, 32);
+        cases[5].usable = true;
+
+        std::uint8_t my_seed[32];
+        std::memset(my_seed, 0xBB, 32);
+
+        for (const Hostile& c : cases) {
+            std::printf("[ecdh!] %s\n", c.what);
+            std::uint8_t shared[32];
+            std::memset(shared, 0x5A, 32);
+            const bool ok = be->x25519_ecdh_from_ed25519(my_seed, c.pk, shared);
+            MCT_CHECK(ok == c.usable);
+
+            bool all_zero = true;
+            for (std::uint8_t x : shared) { if (x != 0) { all_zero = false; break; } }
+            // A rejected key leaves no secret behind; an accepted one
+            // never yields the all-zero secret.
+            MCT_CHECK(all_zero == !c.usable);
+        }
     }
 
     // ---- RNG sanity: random_secure produces non-trivial output ------------

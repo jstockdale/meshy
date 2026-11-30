@@ -166,6 +166,37 @@ if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
         "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME test_payload_keepalive COMMAND test_payload_keepalive)
 
+    # ---- One-shot envelope entry points, seed-to-wire ---------------------
+    # pair_enc_* / anon_enc_* driven from fixture seeds and public keys for
+    # every encrypted vector in the synthetic pack, plus the hostile-key
+    # regression cases.  Needs X25519 but not Ed25519, so it runs in full
+    # on OPENSSL and on stock mbedTLS.
+    set(_sf_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_synthetic_fixtures_inc.py")
+    set(_sf_inc    "${CMAKE_CURRENT_BINARY_DIR}/synthetic_fixtures.inc")
+    add_custom_command(
+        OUTPUT  "${_sf_inc}"
+        COMMAND "${Python3_EXECUTABLE}" "${_sf_script}" "${_se_json}" "${_sf_inc}"
+        DEPENDS "${_se_json}" "${_sf_script}"
+        COMMENT "Generating synthetic_fixtures.inc from ${_se_json}"
+        VERBATIM)
+    add_custom_target(meshcore_lite_synthetic_fixtures_inc
+        DEPENDS "${_sf_inc}")
+
+    add_executable(test_envelope_e2e test_envelope_e2e.cpp "${_sf_inc}")
+    target_link_libraries(test_envelope_e2e
+        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
+    target_include_directories(test_envelope_e2e PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(test_envelope_e2e meshcore_lite_synthetic_fixtures_inc)
+    if(MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
+        # OpenSSL always has Ed25519; a build where it reports otherwise
+        # is broken and should fail the suite.
+        target_compile_definitions(test_envelope_e2e PRIVATE
+            MESHCORE_TEST_EXPECT_ED25519=1)
+    endif()
+    add_test(NAME test_envelope_e2e COMMAND test_envelope_e2e)
+
     # ---- Routing pieces test (Stage 8) ----------------------------------
     # §10 transport-code derivation needs HMAC-SHA-256.  Dedup tables and
     # ADVERT monotonicity table are pure data-structure code; they're
@@ -237,6 +268,29 @@ if(Python3_Interpreter_FOUND)
     # Make the synth module importable by the validator and generator.
     set_tests_properties(py_synthetic_vectors PROPERTIES
         ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/vectors")
+
+    # The reference scripts need two third-party packages:
+    #   cryptography  -- both scripts
+    #   pynacl        -- meshcore_synth.py (so py_synthetic_vectors only)
+    # Without them the cross-check cannot run.  That is a missing tool,
+    # not a failing codec, so report it as a disabled test with a clear
+    # message instead of a red one.  The C++ suite does not depend on
+    # either package.
+    function(_meshcore_lite_need_py_module test module pip_name)
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -c "import ${module}"
+            RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+        if(NOT _rc EQUAL 0)
+            message(STATUS
+                "tests: ${test} DISABLED -- Python module '${module}' not found "
+                "(pip install ${pip_name}).  The cross-implementation check "
+                "against the reference will not run.")
+            set_tests_properties(${test} PROPERTIES DISABLED TRUE)
+        endif()
+    endfunction()
+    _meshcore_lite_need_py_module(py_bootstrap_vectors cryptography cryptography)
+    _meshcore_lite_need_py_module(py_synthetic_vectors cryptography cryptography)
+    _meshcore_lite_need_py_module(py_synthetic_vectors nacl         pynacl)
 else()
     message(STATUS "tests: python3 interpreter not found; skipping Python CI gates")
 endif()

@@ -22,6 +22,7 @@
 
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
@@ -33,12 +34,15 @@ namespace meshcore_lite {
 namespace detail {
 namespace openssl_be {
 
-// Bail out loudly if a primitive returns an OpenSSL-level failure.  At
-// this layer we treat every error as a programming bug: inputs to the
-// vtable functions are size-checked at call sites in the codec core,
-// and the protocol relies on the primitives never failing on valid
-// inputs.  std::abort() gives us a clean fault on the desktop; on the
-// device the IDF panic handler picks it up.
+// Bail out loudly on an internal OpenSSL failure in a primitive whose
+// inputs the codec fully controls (SHA-256, HMAC, AES, the RNGs): those
+// cannot fail on valid sizes, so a failure is a broken library or a
+// programming bug, not something bytes off the air can cause.
+//
+// The asymmetric primitives do NOT use this.  They take key material
+// that can be hostile (a peer public key from an ANON_REQ) or that the
+// backend may not support, so they return false and let the codec turn
+// that into a Status.  See the failure model in crypto_backend.h.
 [[noreturn]] inline void ossl_panic(const char* what) noexcept {
     std::fprintf(stderr, "meshcore-lite/openssl: %s failed\n", what);
     std::abort();
@@ -119,31 +123,22 @@ inline void aes128_ecb_decrypt(const std::uint8_t key[16],
 
 // ---- Ed25519 sign / verify --------------------------------------------
 
-inline void ed25519_sign(const std::uint8_t  seed[32],
+inline bool ed25519_sign(const std::uint8_t  seed[32],
                          const std::uint8_t* msg, std::size_t msg_len,
                          std::uint8_t        sig[64]) noexcept {
     EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(
         EVP_PKEY_ED25519, nullptr, seed, 32);
-    if (!pkey) ossl_panic("EVP_PKEY_new_raw_private_key(ED25519)");
+    if (!pkey) return false;
 
+    bool ok = false;
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (!ctx) {
-        EVP_PKEY_free(pkey);
-        ossl_panic("EVP_MD_CTX_new");
+    if (ctx && EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, pkey) == 1) {
+        std::size_t siglen = 64;
+        ok = EVP_DigestSign(ctx, sig, &siglen, msg, msg_len) == 1 && siglen == 64;
     }
-    if (EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, pkey) != 1) {
-        EVP_MD_CTX_free(ctx);
-        EVP_PKEY_free(pkey);
-        ossl_panic("EVP_DigestSignInit(ED25519)");
-    }
-    std::size_t siglen = 64;
-    if (EVP_DigestSign(ctx, sig, &siglen, msg, msg_len) != 1 || siglen != 64) {
-        EVP_MD_CTX_free(ctx);
-        EVP_PKEY_free(pkey);
-        ossl_panic("EVP_DigestSign(ED25519)");
-    }
-    EVP_MD_CTX_free(ctx);
+    EVP_MD_CTX_free(ctx);      // both accept nullptr
     EVP_PKEY_free(pkey);
+    return ok;
 }
 
 inline bool ed25519_verify(const std::uint8_t  pubkey[32],
@@ -168,18 +163,17 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
     return ok;
 }
 
-inline void ed25519_pubkey_from_seed(const std::uint8_t seed[32],
+inline bool ed25519_pubkey_from_seed(const std::uint8_t seed[32],
                                      std::uint8_t       pubkey[32]) noexcept {
     EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(
         EVP_PKEY_ED25519, nullptr, seed, 32);
-    if (!pkey) ossl_panic("EVP_PKEY_new_raw_private_key(ED25519) for pubkey extraction");
+    if (!pkey) return false;
 
     std::size_t outlen = 32;
-    if (EVP_PKEY_get_raw_public_key(pkey, pubkey, &outlen) != 1 || outlen != 32) {
-        EVP_PKEY_free(pkey);
-        ossl_panic("EVP_PKEY_get_raw_public_key(ED25519)");
-    }
+    const bool ok =
+        EVP_PKEY_get_raw_public_key(pkey, pubkey, &outlen) == 1 && outlen == 32;
     EVP_PKEY_free(pkey);
+    return ok;
 }
 
 // ---- X25519 ECDH from Ed25519 (the load-bearing transposition) ---------
@@ -202,13 +196,14 @@ inline void ed25519_pubkey_from_seed(const std::uint8_t seed[32],
 // Once both pieces are derived we hand them to OpenSSL's standard
 // X25519 (EVP_PKEY_X25519) for the scalar multiplication.
 
-inline void ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
+inline bool ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
                                           std::uint8_t       x_sk[32]) noexcept {
     std::uint8_t h[64];
     std::size_t hlen = 64;
     if (EVP_Q_digest(nullptr, "SHA512", nullptr, seed, 32, h, &hlen) != 1 ||
         hlen != 64) {
-        ossl_panic("EVP_Q_digest(SHA512) for X25519 secret derivation");
+        OPENSSL_cleanse(h, sizeof h);
+        return false;
     }
     // RFC 7748 clamp on the first 32 bytes.
     h[0]  &= 0xF8u;
@@ -217,9 +212,14 @@ inline void ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
 
     std::memcpy(x_sk, h, 32);
     OPENSSL_cleanse(h, sizeof h);
+    return true;
 }
 
-inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
+// Returns false when `ed_pk` has no Curve25519 image: y = 1 (mod p)
+// makes the denominator (1 - y) zero.  No honestly generated Ed25519
+// key has y = 1, but the bytes come from a peer, so this is an ordinary
+// rejection and not an error in the library.
+inline bool ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
                                             std::uint8_t       x_pk[32]) noexcept {
     // Strip the sign-of-x bit; the remaining 255 bits encode y in LE.
     std::uint8_t y_le[32];
@@ -234,29 +234,26 @@ inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
     BIGNUM* den = BN_new();   // 1 - y
     BIGNUM* den_inv = BN_new();
     BIGNUM* u   = BN_new();
-    if (!ctx || !p || !one || !y || !num || !den || !den_inv || !u) {
-        ossl_panic("BN_new (Ed25519->X25519 pubkey conversion)");
-    }
+
+    // Every step below is chained through `ok`; the first failure skips
+    // the rest and falls through to the single cleanup block.
+    bool ok = ctx && p && one && y && num && den && den_inv && u;
 
     // p = 2^255 - 19.
-    if (BN_set_bit(p, 255) != 1 || BN_sub_word(p, 19) != 1) {
-        ossl_panic("BN_set_bit / BN_sub_word for p");
-    }
-    if (BN_one(one) != 1) ossl_panic("BN_one");
-    if (BN_lebin2bn(y_le, 32, y) == nullptr) ossl_panic("BN_lebin2bn(y)");
+    ok = ok && BN_set_bit(p, 255) == 1 && BN_sub_word(p, 19) == 1;
+    ok = ok && BN_one(one) == 1;
+    ok = ok && BN_lebin2bn(y_le, 32, y) != nullptr;
+    ok = ok && BN_mod_add(num, one, y, p, ctx) == 1;
+    ok = ok && BN_mod_sub(den, one, y, p, ctx) == 1;
+    // (1 - y) == 0 has no inverse: this is the hostile-key case.
+    // BN_mod_inverse would also report it, but only by pushing an error
+    // on OpenSSL's queue; testing first keeps the queue clean.
+    ok = ok && !BN_is_zero(den);
+    ok = ok && BN_mod_inverse(den_inv, den, p, ctx) != nullptr;
+    ok = ok && BN_mod_mul(u, num, den_inv, p, ctx) == 1;
+    ok = ok && BN_bn2lebinpad(u, x_pk, 32) == 32;
 
-    if (BN_mod_add(num, one, y, p, ctx) != 1) ossl_panic("BN_mod_add");
-    if (BN_mod_sub(den, one, y, p, ctx) != 1) ossl_panic("BN_mod_sub");
-    if (BN_mod_inverse(den_inv, den, p, ctx) == nullptr) {
-        // Hits if y == 1 mod p.  Real Ed25519 pubkeys never produce this,
-        // but a malformed peer pubkey could.  Treat as fatal.
-        ossl_panic("BN_mod_inverse (1 - y) -- malformed peer Ed25519 pubkey");
-    }
-    if (BN_mod_mul(u, num, den_inv, p, ctx) != 1) ossl_panic("BN_mod_mul");
-    if (BN_bn2lebinpad(u, x_pk, 32) != 32) {
-        ossl_panic("BN_bn2lebinpad(u)");
-    }
-
+    // The *_free functions all accept nullptr.
     BN_clear_free(y);
     BN_clear_free(num);
     BN_clear_free(den);
@@ -267,41 +264,61 @@ inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
     BN_CTX_free(ctx);
 
     // Symmetric with ed25519_seed_to_x25519_secret, which wipes its
-    // SHA-512 scratch buffer.  The pubkey itself is public information
-    // so wiping y_le is defensive-only (per Agent A's R4 review item
-    // #3), but the symmetry costs nothing and avoids leaving derivable
-    // intermediates on the stack for cold-boot or analyzer tools.
+    // SHA-512 scratch buffer.  The pubkey is public, so this is
+    // defensive only.
     OPENSSL_cleanse(y_le, sizeof y_le);
+    return ok;
 }
 
-inline void x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32],
+inline bool x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32],
                                      const std::uint8_t peer_pubkey_ed25519  [32],
                                      std::uint8_t       shared_secret        [32]) noexcept {
     std::uint8_t my_x_sk[32];
     std::uint8_t peer_x_pk[32];
-    ed25519_seed_to_x25519_secret(my_seed, my_x_sk);
-    ed25519_pubkey_to_x25519_pubkey(peer_pubkey_ed25519, peer_x_pk);
+    std::memset(shared_secret, 0, 32);
 
-    EVP_PKEY* sk = EVP_PKEY_new_raw_private_key(
-        EVP_PKEY_X25519, nullptr, my_x_sk, 32);
-    EVP_PKEY* pk = EVP_PKEY_new_raw_public_key(
-        EVP_PKEY_X25519, nullptr, peer_x_pk, 32);
-    if (!sk || !pk) ossl_panic("EVP_PKEY_new_raw_*_key(X25519)");
+    bool ok = ed25519_seed_to_x25519_secret(my_seed, my_x_sk) &&
+              ed25519_pubkey_to_x25519_pubkey(peer_pubkey_ed25519, peer_x_pk);
 
-    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(sk, nullptr);
-    if (!ctx) ossl_panic("EVP_PKEY_CTX_new(X25519)");
-    if (EVP_PKEY_derive_init(ctx) != 1) ossl_panic("EVP_PKEY_derive_init");
-    if (EVP_PKEY_derive_set_peer(ctx, pk) != 1) ossl_panic("EVP_PKEY_derive_set_peer");
-
-    std::size_t shared_len = 32;
-    if (EVP_PKEY_derive(ctx, shared_secret, &shared_len) != 1 || shared_len != 32) {
-        ossl_panic("EVP_PKEY_derive(X25519)");
+    EVP_PKEY*     sk  = nullptr;
+    EVP_PKEY*     pk  = nullptr;
+    EVP_PKEY_CTX* ctx = nullptr;
+    if (ok) {
+        sk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, my_x_sk, 32);
+        pk = EVP_PKEY_new_raw_public_key (EVP_PKEY_X25519, nullptr, peer_x_pk, 32);
+        ok = sk && pk;
+    }
+    if (ok) {
+        ctx = EVP_PKEY_CTX_new(sk, nullptr);
+        ok = ctx != nullptr;
+    }
+    ok = ok && EVP_PKEY_derive_init(ctx) == 1;
+    ok = ok && EVP_PKEY_derive_set_peer(ctx, pk) == 1;
+    if (ok) {
+        // OpenSSL refuses a low-order peer point (the result would be
+        // all zero) by failing the derive.  That is a rejection of the
+        // peer key, not a library fault.
+        std::size_t shared_len = 32;
+        ok = EVP_PKEY_derive(ctx, shared_secret, &shared_len) == 1 &&
+             shared_len == 32;
+    }
+    if (ok) {
+        // Belt and braces, independent of the library's own check: an
+        // all-zero secret means the peer chose the key, not ECDH.
+        std::uint8_t acc = 0;
+        for (std::size_t i = 0; i < 32; ++i) acc = static_cast<std::uint8_t>(acc | shared_secret[i]);
+        ok = acc != 0;
     }
 
-    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_CTX_free(ctx);    // all three accept nullptr
     EVP_PKEY_free(sk);
     EVP_PKEY_free(pk);
     OPENSSL_cleanse(my_x_sk, sizeof my_x_sk);
+    if (!ok) OPENSSL_cleanse(shared_secret, 32);
+    // Draining the error queue keeps a rejected peer key from leaving
+    // stale entries for the host application's own OpenSSL calls.
+    if (!ok) ERR_clear_error();
+    return ok;
 }
 
 // ---- RNGs -------------------------------------------------------------

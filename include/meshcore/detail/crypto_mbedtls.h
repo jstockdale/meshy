@@ -181,8 +181,18 @@ inline void aes128_ecb_decrypt(const std::uint8_t key[16],
 }
 
 // ---- Ed25519 sign / verify --------------------------------------------
+//
+// IMPORTANT: stock mbedTLS 3.6.x declares the PSA EdDSA identifiers but
+// ships no implementation behind them, so on such a build
+// psa_import_key() for a twisted-Edwards key returns
+// PSA_ERROR_NOT_SUPPORTED.  All three functions below then return false
+// (never abort), which the codec reports as Status::BackendNotAvailable
+// for sign / pubkey derivation.  For verify, "unsupported" is
+// indistinguishable from "bad signature" at this interface, so callers
+// should check ed25519_available() (identity.h) once at start-up.
+// A build whose PSA layer does implement EdDSA works unchanged.
 
-inline void ed25519_sign(const std::uint8_t  seed[32],
+inline bool ed25519_sign(const std::uint8_t  seed[32],
                          const std::uint8_t* msg, std::size_t msg_len,
                          std::uint8_t        sig[64]) noexcept {
     psa_init_once();
@@ -193,16 +203,14 @@ inline void ed25519_sign(const std::uint8_t  seed[32],
         PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS));
     psa_set_key_bits(&attr, 255);
 
-    psa_key_id_t kid = import_key(&attr, seed, 32,
-                                  "psa_import_key(Ed25519 seed)");
+    psa_key_id_t kid = 0;
+    if (psa_import_key(&attr, seed, 32, &kid) != PSA_SUCCESS) return false;
 
     std::size_t outlen = 0;
     const psa_status_t st = psa_sign_message(
         kid, PSA_ALG_PURE_EDDSA, msg, msg_len, sig, 64, &outlen);
     psa_destroy_key(kid);
-    if (st != PSA_SUCCESS || outlen != 64) {
-        mbed_panic("psa_sign_message(Ed25519)", static_cast<int>(st));
-    }
+    return st == PSA_SUCCESS && outlen == 64;
 }
 
 inline bool ed25519_verify(const std::uint8_t  pubkey[32],
@@ -219,7 +227,7 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
     psa_key_id_t kid = 0;
     psa_status_t st = psa_import_key(&attr, pubkey, 32, &kid);
     if (st != PSA_SUCCESS) {
-        // Malformed pubkey -- not a panic, just verify-fail.
+        // Malformed pubkey, or no EdDSA in this PSA build: verify-fail.
         return false;
     }
     st = psa_verify_message(kid, PSA_ALG_PURE_EDDSA,
@@ -228,7 +236,7 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
     return st == PSA_SUCCESS;
 }
 
-inline void ed25519_pubkey_from_seed(const std::uint8_t seed[32],
+inline bool ed25519_pubkey_from_seed(const std::uint8_t seed[32],
                                      std::uint8_t       pubkey[32]) noexcept {
     psa_init_once();
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
@@ -242,16 +250,14 @@ inline void ed25519_pubkey_from_seed(const std::uint8_t seed[32],
         PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS));
     psa_set_key_bits(&attr, 255);
 
-    psa_key_id_t kid = import_key(&attr, seed, 32,
-                                  "psa_import_key(Ed25519 seed) for pubkey extraction");
+    psa_key_id_t kid = 0;
+    if (psa_import_key(&attr, seed, 32, &kid) != PSA_SUCCESS) return false;
 
     std::size_t outlen = 0;
     const psa_status_t st = psa_export_public_key(
         kid, pubkey, 32, &outlen);
     psa_destroy_key(kid);
-    if (st != PSA_SUCCESS || outlen != 32) {
-        mbed_panic("psa_export_public_key(Ed25519)", static_cast<int>(st));
-    }
+    return st == PSA_SUCCESS && outlen == 32;
 }
 
 // ---- X25519 ECDH from Ed25519 (the load-bearing transposition) --------
@@ -260,7 +266,7 @@ inline void ed25519_pubkey_from_seed(const std::uint8_t seed[32],
 // the SHA-512 + ECDH and mbedTLS's mbedtls_mpi for the field arithmetic
 // in the birational map.  See crypto_openssl.h for the full algebra.
 
-inline void ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
+inline bool ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
                                           std::uint8_t       x_sk[32]) noexcept {
     psa_init_once();
     std::uint8_t h[64];
@@ -268,17 +274,23 @@ inline void ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
     const psa_status_t st = psa_hash_compute(
         PSA_ALG_SHA_512, seed, 32, h, 64, &outlen);
     if (st != PSA_SUCCESS || outlen != 64) {
-        mbed_panic("psa_hash_compute(SHA-512) for X25519 secret derivation",
-                   static_cast<int>(st));
+        mbedtls_platform_zeroize(h, sizeof h);
+        return false;
     }
     h[0]  &= 0xF8u;
     h[31] &= 0x7Fu;
     h[31] |= 0x40u;
     std::memcpy(x_sk, h, 32);
     mbedtls_platform_zeroize(h, sizeof h);
+    return true;
 }
 
-inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
+// Returns false when `ed_pk` has no Curve25519 image (y = 1 mod p, so
+// 1 - y has no inverse) or when mbedTLS's bignum layer cannot allocate.
+// Both are ordinary rejections: the key comes from a peer, and
+// mbedtls_mpi draws from the heap, which a constrained device can
+// exhaust.  Neither may abort.
+inline bool ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
                                             std::uint8_t       x_pk[32]) noexcept {
     // Strip sign-of-x bit; the remaining 255 bits encode y in LE.
     std::uint8_t y_le[32];
@@ -294,39 +306,35 @@ inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
     mbedtls_mpi_init(&den_inv);
     mbedtls_mpi_init(&u);
 
-    int rc;
+    // Every step is chained through `ok`; the first failure skips the
+    // rest and falls through to the single cleanup block.
+    bool ok = true;
 
     // p = 2^255 - 19.
-    rc = mbedtls_mpi_lset(&p, 1);              if (rc) mbed_panic("mbedtls_mpi_lset(p,1)", rc);
-    rc = mbedtls_mpi_shift_l(&p, 255);         if (rc) mbed_panic("mbedtls_mpi_shift_l(p)", rc);
-    rc = mbedtls_mpi_sub_int(&p, &p, 19);      if (rc) mbed_panic("mbedtls_mpi_sub_int(p,19)", rc);
+    ok = ok && mbedtls_mpi_lset(&p, 1) == 0;
+    ok = ok && mbedtls_mpi_shift_l(&p, 255) == 0;
+    ok = ok && mbedtls_mpi_sub_int(&p, &p, 19) == 0;
+    ok = ok && mbedtls_mpi_lset(&one, 1) == 0;
 
-    rc = mbedtls_mpi_lset(&one, 1);            if (rc) mbed_panic("mbedtls_mpi_lset(one)", rc);
-
-    // mbedTLS 3.x supports little-endian binary I/O directly via
-    // mbedtls_mpi_read_binary_le / mbedtls_mpi_write_binary_le.
-    rc = mbedtls_mpi_read_binary_le(&y, y_le, 32);
-    if (rc) mbed_panic("mbedtls_mpi_read_binary_le(y)", rc);
+    // mbedTLS 3.x supports little-endian binary I/O directly.
+    ok = ok && mbedtls_mpi_read_binary_le(&y, y_le, 32) == 0;
 
     // num = (1 + y) mod p
-    rc = mbedtls_mpi_add_mpi(&num, &one, &y);  if (rc) mbed_panic("mbedtls_mpi_add_mpi", rc);
-    rc = mbedtls_mpi_mod_mpi(&num, &num, &p);  if (rc) mbed_panic("mbedtls_mpi_mod_mpi(num)", rc);
+    ok = ok && mbedtls_mpi_add_mpi(&num, &one, &y) == 0;
+    ok = ok && mbedtls_mpi_mod_mpi(&num, &num, &p) == 0;
 
     // den = (1 - y) mod p
-    rc = mbedtls_mpi_sub_mpi(&den, &one, &y);  if (rc) mbed_panic("mbedtls_mpi_sub_mpi", rc);
-    rc = mbedtls_mpi_mod_mpi(&den, &den, &p);  if (rc) mbed_panic("mbedtls_mpi_mod_mpi(den)", rc);
+    ok = ok && mbedtls_mpi_sub_mpi(&den, &one, &y) == 0;
+    ok = ok && mbedtls_mpi_mod_mpi(&den, &den, &p) == 0;
 
-    // den_inv = den^-1 mod p.  Real Ed25519 pubkeys never produce y == 1,
-    // so a failure here means the peer pubkey is malformed; abort.
-    rc = mbedtls_mpi_inv_mod(&den_inv, &den, &p);
-    if (rc) mbed_panic("mbedtls_mpi_inv_mod (1 - y) -- malformed peer Ed25519 pubkey", rc);
+    // den == 0 has no inverse: the hostile-key case.
+    ok = ok && mbedtls_mpi_cmp_int(&den, 0) != 0;
+    ok = ok && mbedtls_mpi_inv_mod(&den_inv, &den, &p) == 0;
 
     // u = num * den_inv mod p
-    rc = mbedtls_mpi_mul_mpi(&u, &num, &den_inv); if (rc) mbed_panic("mbedtls_mpi_mul_mpi(u)", rc);
-    rc = mbedtls_mpi_mod_mpi(&u, &u, &p);         if (rc) mbed_panic("mbedtls_mpi_mod_mpi(u)", rc);
-
-    rc = mbedtls_mpi_write_binary_le(&u, x_pk, 32);
-    if (rc) mbed_panic("mbedtls_mpi_write_binary_le(u)", rc);
+    ok = ok && mbedtls_mpi_mul_mpi(&u, &num, &den_inv) == 0;
+    ok = ok && mbedtls_mpi_mod_mpi(&u, &u, &p) == 0;
+    ok = ok && mbedtls_mpi_write_binary_le(&u, x_pk, 32) == 0;
 
     mbedtls_mpi_free(&p);
     mbedtls_mpi_free(&one);
@@ -335,40 +343,52 @@ inline void ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
     mbedtls_mpi_free(&den);
     mbedtls_mpi_free(&den_inv);
     mbedtls_mpi_free(&u);
+    mbedtls_platform_zeroize(y_le, sizeof y_le);
+    return ok;
 }
 
-inline void x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32],
+inline bool x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32],
                                      const std::uint8_t peer_pubkey_ed25519  [32],
                                      std::uint8_t       shared_secret        [32]) noexcept {
     psa_init_once();
     std::uint8_t my_x_sk [32];
     std::uint8_t peer_x_pk[32];
-    ed25519_seed_to_x25519_secret(my_seed, my_x_sk);
-    ed25519_pubkey_to_x25519_pubkey(peer_pubkey_ed25519, peer_x_pk);
+    std::memset(shared_secret, 0, 32);
 
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
-    psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
-    psa_set_key_type(&attr,
-        PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
-    psa_set_key_bits(&attr, 255);
+    bool ok = ed25519_seed_to_x25519_secret(my_seed, my_x_sk) &&
+              ed25519_pubkey_to_x25519_pubkey(peer_pubkey_ed25519, peer_x_pk);
 
-    psa_key_id_t kid = 0;
-    psa_status_t st = psa_import_key(&attr, my_x_sk, 32, &kid);
-    if (st != PSA_SUCCESS) {
-        mbedtls_platform_zeroize(my_x_sk, sizeof my_x_sk);
-        mbed_panic("psa_import_key(X25519 sk)", static_cast<int>(st));
+    if (ok) {
+        psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+        psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
+        psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
+        psa_set_key_type(&attr,
+            PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
+        psa_set_key_bits(&attr, 255);
+
+        psa_key_id_t kid = 0;
+        ok = psa_import_key(&attr, my_x_sk, 32, &kid) == PSA_SUCCESS;
+        if (ok) {
+            // PSA refuses a low-order peer point (all-zero result) with
+            // PSA_ERROR_INVALID_ARGUMENT: a rejection of the peer key.
+            std::size_t outlen = 0;
+            const psa_status_t st = psa_raw_key_agreement(
+                PSA_ALG_ECDH, kid, peer_x_pk, 32, shared_secret, 32, &outlen);
+            psa_destroy_key(kid);
+            ok = st == PSA_SUCCESS && outlen == 32;
+        }
+    }
+    if (ok) {
+        // Independent of the library's own check: an all-zero secret
+        // means the peer chose the key, not ECDH.
+        std::uint8_t acc = 0;
+        for (std::size_t i = 0; i < 32; ++i) acc = static_cast<std::uint8_t>(acc | shared_secret[i]);
+        ok = acc != 0;
     }
 
-    std::size_t outlen = 0;
-    st = psa_raw_key_agreement(PSA_ALG_ECDH, kid,
-                               peer_x_pk, 32,
-                               shared_secret, 32, &outlen);
-    psa_destroy_key(kid);
     mbedtls_platform_zeroize(my_x_sk, sizeof my_x_sk);
-    if (st != PSA_SUCCESS || outlen != 32) {
-        mbed_panic("psa_raw_key_agreement(X25519)", static_cast<int>(st));
-    }
+    if (!ok) mbedtls_platform_zeroize(shared_secret, 32);
+    return ok;
 }
 
 // ---- RNGs -------------------------------------------------------------

@@ -2,11 +2,13 @@
 //
 // meshcore/detail/crypto_null.h
 //
-// The "null" crypto backend.  Every primitive aborts on call.  This is
-// the default in Stage 1 (before OpenSSL or mbedTLS wrappers exist) and
-// is also useful as a tripwire: a build that selects NULL should never
-// reach a crypto primitive at runtime, and if it does we want a loud
-// failure rather than silently zeroed output.
+// The "null" crypto backend.  Every primitive aborts on call.  It is the
+// default when no backend is chosen, and is a tripwire: a build that
+// selects NULL should never reach a crypto primitive at runtime, and if
+// it does we want a loud failure rather than silently zeroed output.
+// It is what lets the purely structural parts of the codec (wire
+// envelope, TRACE, CONTROL, MULTIPART) build and be tested with no
+// crypto library present.
 //
 // Selecting this backend at compile time is done via
 // `#define MESHCORE_CRYPTO_USE_NULL` before including <meshcore.h>.
@@ -58,7 +60,7 @@ inline void aes128_ecb_decrypt(const std::uint8_t[16],
     null_backend_panic("aes128_ecb_decrypt");
 }
 
-inline void ed25519_sign(const std::uint8_t[32],
+inline bool ed25519_sign(const std::uint8_t[32],
                          const std::uint8_t*, std::size_t,
                          std::uint8_t[64]) {
     null_backend_panic("ed25519_sign");
@@ -70,12 +72,12 @@ inline bool ed25519_verify(const std::uint8_t[32],
     null_backend_panic("ed25519_verify");
 }
 
-inline void ed25519_pubkey_from_seed(const std::uint8_t[32],
+inline bool ed25519_pubkey_from_seed(const std::uint8_t[32],
                                      std::uint8_t[32]) {
     null_backend_panic("ed25519_pubkey_from_seed");
 }
 
-inline void x25519_ecdh_from_ed25519(const std::uint8_t[32],
+inline bool x25519_ecdh_from_ed25519(const std::uint8_t[32],
                                      const std::uint8_t[32],
                                      std::uint8_t[32]) {
     null_backend_panic("x25519_ecdh_from_ed25519");
