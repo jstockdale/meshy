@@ -1,109 +1,206 @@
-# meshy-meshcore
+# meshy — MeshCore module
 
-A clean-room, header-only C++17 implementation of the MeshCore air-side
-protocol. Designed to send and receive every payload type interoperably
-with stock MeshCore devices on the wire, byte-for-byte.
+A header-only C++17 codec for the MeshCore mesh-radio protocol: frames,
+identities, encryption, every payload type, and the routing decisions a
+node makes on receive. It is the second protocol module of
+[meshy](https://github.com/jstockdale/meshy) and builds on its own.
 
-**Status:** under active development. See [STATUS.md](#status-table) below.
+> **Not affiliated with, endorsed by, or sponsored by the MeshCore
+> project.** "MeshCore" is the name of that project and of its protocol;
+> it is used here only to say which protocol this module implements.
 
-## Targets
+- **Status**: 0.9.0, a pre-release for testing. All 55 conformance
+  vectors pass (OpenSSL backend). **It has not yet exchanged a packet
+  with a real MeshCore device**; 1.0.0 follows hardware verification.
+  See [STATUS.md](STATUS.md).
+- **Target**: ESP-IDF v5.4.1 / ESP32-P4. Linux builds (g++ 13, clang 18)
+  are supported for development and testing.
+- **Crypto**: OpenSSL 3.x on the desktop, mbedTLS 3.x (PSA) on ESP-IDF.
+  Stock mbedTLS has no Ed25519; read [Crypto backends](#crypto-backends)
+  before building a node on it.
+- **License**: BSD-3-Clause.
 
-| Environment | Backend | Purpose |
-|---|---|---|
-| ESP-IDF v5.4.1 on ESP32-P4 | mbedTLS (3.x via IDF) | Primary embedded target |
-| Linux / macOS desktop | OpenSSL 3.x | Development, CI, byte-exact cross-validation |
+## What's implemented
 
-The crypto backend is selected at compile time via a single macro. Public
-headers do not transitively include `<openssl/...>` or `<mbedtls/...>`; the
-backend is reached through an opaque vtable.
+| Layer | Coverage |
+|---|---|
+| Frame envelope | header, transport codes, path field with 1/2/3-byte hashes; strict encode, bounds-checked decode |
+| Packet hash | 8-byte hash, including the TRACE special case |
+| Identity | Ed25519 seed and public key, first-byte rule, Ed25519→X25519 shared secret |
+| Encryption | AES-128-ECB + 2-byte HMAC-SHA-256 composite; pairwise, anonymous and channel envelopes |
+| Payloads | ADVERT, TXT_MSG (plain, CLI, signed), ACK (4- and 5-byte), REQ KEEP_ALIVE, ANON_REQ logins, GRP_TXT, GRP_DATA, PATH, TRACE, MULTIPART, CONTROL discovery |
+| ACK CRC | text, signed text and KEEP_ALIVE forms |
+| Transport codes | region scope key and per-packet code |
+| Receive pipeline | packet-hash and ACK-CRC dedup, ADVERT replay guard, direct/flood/TRACE role and forwarding helpers |
+| Utilities | strict hex and base64 (channel keys) |
 
-## Library shape
+The module is a codec plus the per-packet decisions. It does not own a
+radio, timers, a contact table or retries; those belong to the node layer
+that will sit on top of it. QR-code provisioning and the companion
+(BLE/serial) protocol are not implemented. See [ROADMAP.md](ROADMAP.md).
 
-Two layers, in increasing order of opt-in:
+## Quick start
 
-1. **Codec core** — POD-shaped types, allocation-free, no hidden state. The
-   caller owns radio I/O, threading, contact tables, and dedup ring buffers.
-   This is the cleanroom-tested, interop-critical surface.
+### Build and test
 
-2. **Optional node layer** (planned, separate header) — a batteries-included
-   convenience layer for users who want a working node out of the box. May
-   allocate. Built on top of the codec core; not a precondition for using
-   it.
-
-## Building (desktop)
-
-```
-cmake -S . -B build -G Ninja
+```sh
+cmake -B build -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Default crypto backend is the **null backend** (every primitive aborts on
-call) until Stage 2 wires up OpenSSL. Selecting a backend explicitly:
+The tests need Python 3 (standard library only) to generate their vector
+headers. Four optional checks run the spec author's Python reference and
+need `pip install cryptography pynacl`; without those packages they are
+reported as disabled, not failed.
 
+### Use it
+
+The library is header-only in the stb style: include the header anywhere,
+and define `MESHY_MESHCORE_IMPLEMENTATION` in exactly one source file,
+which also selects the crypto backend.
+
+```cpp
+// one .cpp file in your project
+#define MESHY_MESHCORE_CRYPTO_USE_OPENSSL      // or ..._USE_MBEDTLS
+#define MESHY_MESHCORE_IMPLEMENTATION
+#include <meshy/meshcore/meshcore.h>
 ```
-cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=NULL    # default in stage 1
-cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL # stage 2
-cmake -S . -B build -G Ninja -DMESHY_MESHCORE_CRYPTO_BACKEND=MBEDTLS # stage 2
+
+```cpp
+// everywhere else
+#include <meshy/meshcore/meshcore.h>
+using namespace meshy::meshcore;
+
+// Receive: bytes from the radio -> frame -> text.
+Frame f;
+if (decode_frame(const_byte_span{ rx, rx_len }, f) != Status::Ok) return;
+
+if (f.payload_type == static_cast<std::uint8_t>(PayloadType::TxtMsg)) {
+    std::uint8_t plain[kMaxPacketPayload];
+    std::size_t  plain_len = 0;
+    // Try each contact whose public key starts with the payload's
+    // 1-byte source hash; the MAC tells you which one sent it.
+    if (pair_enc_decrypt(my.seed, contact_pubkey, f.payload,
+                         byte_span{ plain, sizeof plain }, &plain_len) == Status::Ok) {
+        TxtMsgPlaintext msg;
+        if (decode_txt_msg_plaintext(const_byte_span{ plain, plain_len }, msg) == Status::Ok) {
+            // msg.body is the text; msg.timestamp, msg.attempt, msg.flags
+        }
+    }
+}
 ```
 
-## Building (ESP-IDF)
+[`examples/text_message/main.cpp`](examples/text_message/main.cpp) is a
+complete program that sends a message from one identity to another and
+builds the acknowledgement; it is compiled and run by the test suite.
 
-`components/meshy-meshcore/` is an ESP-IDF component manifest. Add it to
-your project's `EXTRA_COMPONENT_DIRS` or vendor it under your project's
-`components/` directory. The component defaults to the mbedTLS backend.
+Every function returns a `Status`, writes only into buffers you pass,
+never allocates and never throws. Decoded structures hold spans into the
+buffer you decoded from, so keep that buffer alive while you use them.
 
-## Cleanroom posture
+### Use from CMake
 
-This implementation was written exclusively from:
+```cmake
+add_subdirectory(meshcore)            # this directory
+target_link_libraries(my_app PRIVATE meshy::meshcore)
+```
 
-- The MeshCore protocol specification authored by the spec team, which
-  was itself derived from MeshCore's published protocol documentation
-  and observed on-the-wire behavior.
-- Two rounds of cleanroom Q&A with the spec team.
-- Standard-algorithm references: RFC 8032 (Ed25519), RFC 7748 (X25519),
-  RFC 2104 (HMAC), FIPS 197 (AES), FIPS 180-4 (SHA-256).
-- A Python reference implementation (`meshcore_synth.py`) written by the
-  spec team from the same specification, used for byte-exact comparison.
+`meshy::meshcore` compiles the implementation for you with the backend
+chosen by `MESHY_MESHCORE_CRYPTO_BACKEND`. Link `meshy::meshcore_headers`
+if you would rather define `MESHY_MESHCORE_IMPLEMENTATION` yourself.
+Added this way, the module builds the library only; tests and examples
+are built when it is the top-level project.
 
-No code, comments, identifiers, or copyrightable expression from the
-MeshCore source tree has been inspected during development of
-meshy-meshcore. See `CORRECTIONS.md` for the full audit trail of
-specification corrections that emerged from cleanroom Q&A.
+### Use from ESP-IDF
 
-## Status table
+`components/meshy-meshcore/` is a component wrapper. Point
+`EXTRA_COMPONENT_DIRS` at it; it selects the mbedTLS backend.
 
-All 8 stages complete. Codec layer locked after Round 4. Verified against
-the synthetic-vector pack (29 frames), the bootstrap crypto-vector pack (27
-vectors), and the KEEP_ALIVE pack (5 vectors covering both 4-byte and
-5-byte ACK forms).
+### Alongside the Meshtastic-compatible module
 
-| Backend | Tests | Build warnings | Total assertions |
+Everything here is in namespace `meshy::meshcore` and every macro starts
+with `MESHY_MESHCORE_`, so `<meshy/meshy.h>` and
+`<meshy/meshcore/meshcore.h>` can be included in the same file.
+
+## Crypto backends
+
+| Backend | SHA-256, HMAC, AES, X25519 | Ed25519 | Use |
 |---|---|---|---|
-| NULL    | 22 / 22 ✅ | 0 | (panic-on-call coverage) |
-| OPENSSL | 30 / 30 ✅ | 0 | **1,896** |
-| MBEDTLS | 30 / 30 ✅ | 0 | (Ed25519 sign/verify skipped pending stock IDF mbedTLS PSA EdDSA implementation; ECDH / SHA / HMAC / AES all verified) |
+| `OPENSSL` | yes | yes | desktop default; everything works |
+| `MBEDTLS` | yes | **no, with stock mbedTLS 3.6** | ESP-IDF |
+| `NULL` | aborts | aborts | builds and tests the non-crypto half with no library present |
 
-| # | Stage | Coverage | Status |
-|---|---|---|---|
-| 1 | Skeleton & foundations | repo layout, byte_span, Status, endian, hex, base64, crypto-backend abstraction with null backend, test harness | ✅ complete |
-| 2 | Crypto primitives | SHA-256, HMAC-SHA-256, AES-128-ECB, Ed25519 sign/verify, X25519 ECDH via Ed25519 transposition; OpenSSL 3.x and mbedTLS 3.x backends | ✅ complete — all four fixture identities verified byte-for-byte |
-| 3 | §3 encrypt-then-MAC composite | block-by-block AES with zero-pad final, 2-byte HMAC truncation, no-extra-block-when-aligned; constant-time MAC compare on decrypt | ✅ complete |
-| 4 | Identity | keypair generation, `pubkey[0] ∈ [0x01, 0xFE]` rejection rule, hash extraction, bounded-retry `generate_identity`, mock-backend coverage of rejection loop | ✅ complete |
-| 5 | §6 wire format + §7 packet hash | header byte / route_type / payload_type / payload_version, transport codes, path-length byte, frame decode + encode round-trip, packet hash for dedup (incl. TRACE special case) | ✅ complete — 29/29 synthetic frames round-trip byte-for-byte |
-| 6 | Path operations + simple payloads | §9 append/pop-first/match-first; ADVERT signing & verify, ACK + §14 CRC, TXT_MSG via PAIR-ENC (incl. extended-attempt), PAIR-ENC envelope helpers shared by REQ/RESPONSE/PATH | ✅ complete |
-| 7 | Complex payloads | GRP_TXT/GRP_DATA via CHAN-ENC, ANON_REQ via ANON-ENC, PATH (dummy random padding), TRACE (one-way mutation, irregular hash sizing per §11.12), CONTROL (DISCOVER_REQ/RESP, length-based since detection), MULTIPART | ✅ complete |
-| 8 | Routing pipelines | §10 transport-code derivation, §7 packet-hash and ACK CRC dedup tables, §11.7 strict-per-pubkey monotonicity, §18 receive-pipeline decision helpers (`direct_route_role`, `matches_any_transport_scope`, `should_forward_flood`, `prepare_direct_forward`, `prepare_flood_forward`, `is_flood_trace_drop`). Radio-timing policy intentionally left to the integrator's optional node layer. | ✅ complete |
+mbedTLS 3.6 declares the PSA EdDSA interface but ships no implementation
+of it. On that backend `ed25519_available()` returns false, identity
+creation and ADVERT signing return `Status::BackendNotAvailable`, and
+`verify_advert()` rejects every advert. Message encryption and decryption
+still work with an identity created elsewhere. A real ESP32 node needs an
+Ed25519 implementation behind the backend interface; that is the first
+item on the roadmap and a condition of 1.0.0.
 
-### Round-by-round corrections (see `CORRECTIONS.md` for full audit trail)
+## Conformance
 
-| Round | Substantive corrections | Forward-looking guidance |
+| Pack | Vectors | Source |
 |---|---|---|
-| 1 | §11.11 PATH dummy `0xFF` masking; §11.12 TRACE wire format (cursor-based path-length, irregular hash sizing 1/2/4); §11.14 DISCOVER_REQ length-based optional `since`; §18 step 5 ACK direct early-delivery NOT dedup-gated; §18 step 8 flood-only | — |
-| 2 | §11.10 ANON_REQ sender_pubkey is long-term Ed25519; §11.7 strict per-pubkey monotonicity; §12.2 channel collision insertion-order, max 4 candidates; §21 MAX_GROUP_CHANNELS=40; §17.6 RNG split | — |
-| 3 | (No spec errors.) §11.12 explicit flood-TRACE drop sentence; §14 KEEP_ALIVE byte layout pinned | ADVERT timestamp callback shape; PATH lenient-parse semantics; §11.7 no-future-window confirmed; §11.3.1 REQ sub-types are app-layer |
-| 4 | §11.6 ACK payload is **4 OR 5 bytes** — 5-byte form (`crc \|\| unsynced_count`) is room-server KEEP_ALIVE response; receivers distinguish by `payload_len` | ESP-IDF Ed25519 path (vendor rweather/Crypto subset, not mbedTLS PSA); contact-table model; multipart-ACK opt-in default; ADVERT scheduling per-role |
+| Bootstrap (crypto primitives) | 21 | spec author |
+| Synthetic (frames and payloads) | 29 | spec author |
+| KEEP_ALIVE and ACK forms | 5 | spec author |
+| Cross-check (signed and CLI text, ADVERT flag combinations) | 22 | generated from the spec author's Python reference; not authoritative |
 
-## License
+| Build | ctest | Assertions |
+|---|---|---|
+| OpenSSL | 37 / 37 | 7,150 |
+| mbedTLS 3.6.0 | 36 passed, 1 skipped | 7,035 |
+| NULL | 27 / 27 | 3,275 |
+| OpenSSL + ASan + UBSan | 37 / 37 | 7,150 |
 
-BSD 3-Clause. See `LICENSE`.
+All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
+and more. A deterministic mutation fuzzer (`tests/fuzz/`) has run
+25 million iterations against this release under ASan and UBSan with no
+finding.
+
+One bootstrap vector (raw X25519) and two Curve25519 public-key fields
+are not exercised: the backend interface has no raw X25519 entry point.
+The test output lists them by name. On mbedTLS the Ed25519 vectors are
+replaced by checks of the documented failure behaviour.
+
+## Cleanroom
+
+This module was written without reading MeshCore's source code or any
+third-party implementation of the protocol. Its only protocol inputs are
+a written specification, four rounds of written questions and answers
+with the specification's author, that author's Python reference and
+vector packs, and one use of MeshCore's public user documentation for
+radio presets. [CORRECTIONS.md](CORRECTIONS.md) records every ruling and
+where each fact came from; [CONTRIBUTING.md](CONTRIBUTING.md) has the
+rules that keep it that way.
+
+## Security notes
+
+Read [docs/SECURITY.md](docs/SECURITY.md) before deploying. In short: the
+protocol's own cryptography is weak by modern standards (ECB mode, a
+2-byte authentication tag), this module adds hardening the protocol does
+not specify (it rejects degenerate and small-order keys), and the
+fixed-size dedup tables can be flushed by anyone in radio range.
+
+## Layout
+
+```
+include/meshy/meshcore/   meshcore.h and detail/*.h, the library
+src/                      the one translation unit behind meshy::meshcore
+examples/                 complete programs, run as tests
+tests/                    unit tests, vector packs, generators, fuzzer
+components/               ESP-IDF component wrapper
+docs/                     API reference, security notes
+```
+
+## Documentation
+
+- [docs/API.md](docs/API.md): every public function, by header
+- [docs/SECURITY.md](docs/SECURITY.md): threat notes and limits
+- [STATUS.md](STATUS.md): what was verified and how, known gaps
+- [ROADMAP.md](ROADMAP.md): what stands between 0.9.0 and 1.0.0, and after
+- [CHANGELOG.md](CHANGELOG.md)
+- [CORRECTIONS.md](CORRECTIONS.md): the specification Q&A record
+- [CONTRIBUTING.md](CONTRIBUTING.md): cleanroom rules, test discipline

@@ -1,14 +1,23 @@
 # Cleanroom audit trail — specification corrections
 
-This document preserves the question→correction mapping for the protocol
-specification that meshy-meshcore implements. Every byte-level rule below
-was confirmed (or corrected) by the spec author during cleanroom Q&A. If a
-future reviewer asks "where did this fact come from?", these are the
-references.
+This document records where each protocol fact in the meshy MeshCore
+module came from. Every byte-level rule below was confirmed or corrected
+by the specification's author in written Q&A. If a reviewer asks "how do
+you know that?", the answer is a section number or a ruling id here.
 
-The authoritative spec is `meshcore_protocol_spec_v1.1.md` (in the
-project's documentation set, not vendored in-source). The corrections
-below are already rolled into v1.1; this document records the provenance.
+The specification is `meshcore_protocol_spec_v1.1.md`. It is not shipped
+in this repository. The corrections from Rounds 1 and 2 are already part
+of v1.1; later rulings are queued for v1.2.
+
+**Parties.** "Agent A" is the specification's author. "Agent B" is the
+implementation side. Agent B has read only Agent A's documents: the
+specification, the answers to Rounds 1 to 4, the r4 code review, the
+Python reference and validators, and the JSON vector packs.
+
+**Note on names.** The library was developed as `meshcore-lite` and is
+now meshy's MeshCore module. The vector packs keep their original file
+names (`meshcore_lite_*_vectors.json`), because the Q&A record refers to
+them by those names.
 
 ## Round 1 (12 questions, 4 substantive corrections)
 
@@ -86,9 +95,8 @@ v1.2:
 - `tests/test_payload_keepalive.cpp` driving both vectors from `meshcore_lite_keepalive_vectors.json`. Both `expected_ack_crc_hex` values (`2613e8fa`, `ffd18f1f`) match byte-for-byte; vector 1's full PAIR-ENC envelope (mac `9acd`, ct `0f8df628…419e`) matches end-to-end against the pinned alice→bob shared secret.
 - `tests/test_routing.cpp` extended with flood-TRACE drop coverage (route_type 0/1 → drop; route_type 2/3 → keep; non-TRACE flood → keep).
 
-Real-radio capture cross-validation (R3.Q8) is pending hardware setup; the
-synthetic + KEEP_ALIVE corpus is the strongest available proxy in the
-meantime.
+Real-radio capture cross-validation (R3.Q8) has not happened yet. It is
+the purpose of the 0.9.0 pre-release.
 
 ## Round 4 (9 questions, 1 substantive correction, 4 forward-looking design)
 
@@ -115,16 +123,16 @@ Round 4 surfaced a real spec gap that Round 3 had missed.
 
 ### Round 4 deliverables landed in the codec
 
-- `payload_ack.h`: extended with `AckDecoded` struct, `decode_ack_lenient()` (4 or 5 bytes accepted), `build_ack_payload()` (4-byte standard), `build_keepalive_ack_payload()` (5-byte room-server). Pre-existing `Ack` / `decode_ack` / `encode_ack` 4-byte API kept intact for the multipart and TXT_MSG tests that consume the strict form.
-- `tests/vectors/meshcore_lite_keepalive_vectors.json` upgraded from v1.0 → v1.1, now includes 3 new 5-byte vectors (unsynced=7, unsynced=0, unsynced=255) plus a full on-air 5-byte ACK frame (`0e0268e72613e8fa07`) with pinned packet hash `ea74398f4448389e`.
-- `tests/test_payload_keepalive.cpp` extended from 35 → 88 assertions: 4-byte vs 5-byte length-aware decode, both builders, malformed-length rejection, buffer-too-small cases, and a full envelope-level decode + re-encode + packet-hash check on the on-air 5-byte ACK frame.
+- `payload_ack.h`: `AckDecoded`, `decode_ack_lenient()`, `build_ack_payload()` (4-byte standard), `build_keepalive_ack_payload()` (5-byte room-server). The strict 4-byte `Ack` / `decode_ack` / `encode_ack` remain. (`decode_ack_lenient` was first written to accept exactly 4 or 5 bytes; see the post-Round-4 section for the change to "4 or more".)
+- `tests/vectors/meshcore_lite_keepalive_vectors.json` upgraded from v1.0 to v1.1: three 5-byte vectors (unsynced = 7, 0, 255) and a full on-air 5-byte ACK frame (`0e0268e72613e8fa07`) with packet hash `ea74398f4448389e`.
+- `tests/test_payload_keepalive.cpp` covers every field of all five vectors.
 
 ### Round 4 deliverables NOT landed (intentional)
 
 - ADVERT-timestamp callback infrastructure (R4.Q1) — node-layer concern; codec stays nullptr-default.
 - `oversize` flag on PathDecoded (R4.Q2) — optional polish; reference firmware doesn't expose one; deferred unless an integrator asks.
 - All contact-table, retry-policy, multipart-ACK-cadence, ADVERT-scheduling design (R4.Q4–Q7) — entirely future node-layer work, no codec impact.
-- Vendored Ed25519 fallback (R4.Q8) — will be added when ESP-IDF hardware verification begins; doesn't affect desktop OpenSSL/mbedTLS test suite.
+- Vendored Ed25519 fallback (R4.Q8): not yet added. Until it is, the mbedTLS backend has no Ed25519 at all; `ed25519_available()` returns false and the Ed25519 tests on that backend check the failure behaviour. Required before 1.0.0.
 
 ### Round 4 spec v1.2 polish queue (Agent A's items)
 
@@ -133,3 +141,77 @@ Round 4 surfaced a real spec gap that Round 3 had missed.
 3. §13 — non-normative subsection on typical role-based ADVERT intervals (R4.Q7).
 
 (These accumulate alongside the carryovers from Round 3: §11.12 explicit-drop sentence, §14 KEEP_ALIVE byte layout, §11.11 lenient-parse note, §7 cross-reference tidy.)
+
+## After Round 4: review, fixes and open questions (0.9.0)
+
+After Agent A's r4 code review, three independent reviews (specification
+compliance, memory safety, vector coverage) were run against the code and
+their findings fixed. No fix changes a byte of any frame in Agent A's
+packs. This section records the protocol-relevant outcomes and their
+sources. STATUS.md has the full list of defects.
+
+### Corrections to this implementation, with their sources
+
+| Area | Source | What changed |
+|---|---|---|
+| TXT_MSG attempt encoding | R2.5a | The encoder chooses the form from the attempt value: 0 to 3 in the flags byte, 4 to 255 in the trailing byte. It had required the caller to also set a flag, and otherwise sent `attempt & 3`. |
+| ACK dedup key | §7, §18 | ACKs are deduplicated on the 4-byte CRC in their own ring, not on the packet hash. The 4- and 5-byte forms of one ACK are one entry. |
+| ACK length on receive | R4.Q3 | `decode_ack_lenient` accepts 4 bytes or more and ignores everything after the fifth. Tail-ignore beyond 5 bytes is our reading; confirmation requested (Round 5). |
+| MULTIPART inner ACK | §11.13, R4.Q3 | Decoded with the same 4-or-more rule as a bare ACK (`decode_multipart_ack`). |
+| No-relay rules | §11.14, §11.15, R3.Q2 | CONTROL with the sub-type high bit set, RAW_CUSTOM and flood-routed TRACE are never forwarded. |
+| TRACE relay step | §11.12, R1.C1, R1.C2 | `prepare_trace_forward` appends one SNR byte to the path field and increments the cursor; the payload is untouched. It reproduces the pack's three-hop chain byte for byte. The bit-packed forwarders refuse TRACE. |
+| Flood forward at 63 hops | §6.4 | Not forwarded: the hop count is a 6-bit field. §8.1 and §15 state only the 64-byte test; clarification requested. |
+| PATH plaintext limit | §11.11, R4.Q2 | Encoder refuses more than 169 bytes; decoder parses what it is given. The 169 figure itself is questioned in Round 5. |
+| On-wire RNG positions | §17.6 | §17.6 lists four fields that carry RNG output (PATH `random4`, TRACE `tag`, TRACE `auth_code` when the application randomises it, DISCOVER_REQ `tag`); the R2.1b entry above lists three. The implementation treats all four as caller-supplied. |
+
+### Hardening beyond the specification
+
+None of these can affect an honest peer. Each is raised with Agent A in
+Round 5 so the specification can say so.
+
+| Behaviour | Reason |
+|---|---|
+| ECDH rejects a peer key that maps to a low-order Curve25519 point, and an all-zero shared secret | A peer key of Ed25519 `y = 1` otherwise aborted the process on both backends; the others give an attacker-known shared secret. |
+| `verify_advert` rejects the 14 encodings of the 8 small-order Ed25519 points | Under RFC 8032's permissive check, which OpenSSL implements, `R = identity, S = 0` verifies for every message under such a key. The table is derived from the curve equation by `tests/scripts/gen_small_order_table.py` and was checked against libsodium's point validation. |
+| Encoders refuse anything their decoder rejects or reads back differently | Otherwise the library could transmit frames it would itself drop. |
+| Base64 decoding is strict and canonical | One channel key has one spelling. |
+| ADVERT app-data: bytes after the fixed fields are ignored when `has_name` is clear | The specification does not say. Ignoring them keeps an otherwise valid advert. Question in Round 5. |
+
+### Open questions sent to Agent A (Round 5)
+
+PATH plaintext limit (166, 169 or 176); TRACE composition size budget;
+DISCOVER_REQ accepted lengths (specification: exactly 6 or 10; R1.D1: 10
+or more); flood append at 63 hops; ACK and MULTIPART-ACK tail handling;
+MULTIPART dedup key (packet hash, or the inner CRC); TRACE ragged forward
+path, reserved flag bits, full SNR log and bounce loops; TXT_MSG types 3
+to 63 on receive; wire public keys starting 0x00 or 0xFF; the 64-byte
+private-key layout; channel-key base64 variants; the PHY preset table;
+and the wording of the specification's own statement of sources (§24
+against its header and Appendix A). Until answered, the implementation
+keeps the conservative reading described in the code at each point.
+
+### Vector packs: counts as shipped
+
+| Pack | Entries | Vectors |
+|---|---|---|
+| Bootstrap | 27 | 21 vectors and 6 section markers |
+| Synthetic | 40 | 29 vectors and 11 section markers |
+| KEEP_ALIVE v1.1 | 5 | 5 |
+| Cross-check (ours, not authoritative) | 22 | generated from Agent A's `meshcore_synth.py` |
+
+Earlier documents called the bootstrap pack "27 vectors"; 21 is the
+number of vectors. Three items in Agent A's packs are not exercised by
+any test (the raw X25519 vector and two Curve25519 public-key fields),
+because the backend interface has no raw X25519 entry point. The test
+output lists them by name.
+
+### Sources consulted outside Agent A's documents
+
+Recorded so the cleanroom claim can be checked.
+
+| Date | Source | Purpose | Notes |
+|---|---|---|---|
+| 2026-11-29 | MeshCore public user documentation and community radio-preset listings | Which frequency, bandwidth, spreading factor and coding rate networks use in each region, for the SDR test tool | At the project owner's request. Web search with code-hosting sites excluded; no source code and no third-party implementation opened. Operating parameters only; no protocol behaviour was taken from these pages. Most regions were found to use 62.5 kHz, where specification §5 gives 250 kHz; raised in Round 5. |
+| 2026-11-29 | Public trademark registers and news coverage | Whether "MeshCore" is a registered trademark, for naming | No protocol content. |
+| 2026-11-29 | rfcensus (BSD-3, same owner) | LoRa demodulator and IQ-source code reused by the SDR test tool | Contains no MeshCore material. |
+| 2026-11-30 | meshy (BSD-3, same owner; Meshtastic-compatible) | Repository layout, naming and documentation conventions for this module | Searched for MeshCore references before reading; none found. |

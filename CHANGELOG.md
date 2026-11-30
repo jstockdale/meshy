@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to the meshy MeshCore module are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the module follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Its version is independent of meshy's.
+
+## [0.9.0] — 2026-11-30
+
+First tagged pre-release, for testing against real devices. The API may
+still change before 1.0.0, which will follow hardware verification.
+
+Developed under the working title **meshcore-lite**; renamed at this
+release to live in the meshy repository as its MeshCore module.
+
+### Added
+
+- Frame envelope encode and decode, packet hash, transport codes (§6,
+  §7, §10).
+- Identity generation with the first-byte rule; Ed25519 to X25519 key
+  agreement (§4).
+- The AES-128-ECB plus 2-byte HMAC composite and the pairwise, anonymous
+  and channel envelopes (§3, §11.1, §12).
+- Payload codecs: ADVERT with app-data, TXT_MSG (plain, CLI, signed;
+  inline and extended attempt), ACK (4- and 5-byte), KEEP_ALIVE request,
+  ANON_REQ room and repeater logins, GRP_TXT, GRP_DATA, PATH return,
+  TRACE, MULTIPART, CONTROL discovery (§11).
+- ACK CRC for text, signed text and KEEP_ALIVE (§14).
+- Receive pipeline: packet-hash and ACK-CRC dedup rings, ADVERT replay
+  guard, transport-scope filter, direct, flood and TRACE roles, and
+  in-place forwarders (§18).
+- Crypto backends: OpenSSL 3.x, mbedTLS 3.x (PSA), and a NULL backend
+  for building without a crypto library.
+- Strict hex and base64 for channel keys.
+- Conformance tests driven by the specification author's three vector
+  packs (55 vectors) and a non-authoritative cross-check pack (22
+  entries), with all expected values generated from the JSON.
+- A deterministic mutation fuzzer under ASan and UBSan (`tests/fuzz/`).
+- A runnable example, an ESP-IDF component wrapper, and this
+  documentation set.
+
+### Security
+
+Found by review before this release and fixed in it:
+
+- A degenerate peer public key in an ANON_REQ aborted the process.
+  Key agreement now fails with `KeyRejected`.
+- ADVERTs under a small-order Ed25519 public key verified for any
+  content on OpenSSL. `verify_advert` now rejects those keys.
+- The in-place forwarders could be driven to an out-of-bounds move by a
+  wrong caller flag or a hostile length. They now decode the frame first.
+- `path_pop_first` could read past a 64-byte path.
+- Base64 decoding was malleable and left partial output on error.
+- Shared secrets and derived keys were left on the stack.
+
+### Known limitations
+
+- Not yet tested against a real MeshCore device.
+- Stock mbedTLS 3.6 has no Ed25519: on that backend identities cannot be
+  created and ADVERTs cannot be signed or verified.
+- QR-code provisioning, 64-byte private-key import and any node layer
+  (radio, timers, contacts, retries) are not implemented.
+
+See [STATUS.md](STATUS.md) for the full account and [ROADMAP.md](ROADMAP.md)
+for what comes next.

@@ -152,9 +152,15 @@ endif()
 option(MESHY_MESHCORE_BUILD_TESTS
     "Build the meshy MeshCore module's tests" ${_meshy_meshcore_top_level})
 
+option(MESHY_MESHCORE_BUILD_EXAMPLES
+    "Build the meshy MeshCore module's examples" ${_meshy_meshcore_top_level})
+
 if(MESHY_MESHCORE_BUILD_TESTS)
     include(CTest)
     if(BUILD_TESTING)
         add_subdirectory(tests)
     endif()
+endif()
+if(MESHY_MESHCORE_BUILD_EXAMPLES)
+    add_subdirectory(examples)
 endif()
