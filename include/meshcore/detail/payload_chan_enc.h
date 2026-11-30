@@ -21,6 +21,7 @@
 #include "meshcore/detail/common.h"
 #include "meshcore/detail/composite.h"
 #include "meshcore/detail/crypto_backend.h"
+#include "meshcore/detail/wire.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,12 @@ inline constexpr std::size_t kChanEncChannelHashSize = 1;
 inline constexpr std::size_t kChanEncMacSize         = 2;
 inline constexpr std::size_t kChanEncHeaderSize      =
     kChanEncChannelHashSize + kChanEncMacSize;     // 3
+
+// Largest ciphertext, and therefore plaintext, a CHAN-ENC payload can
+// carry: the 184-byte payload field (§6.6) minus the 3-byte header,
+// rounded down to whole AES blocks.  176.
+inline constexpr std::size_t kChanEncMaxCiphertext =
+    ((kMaxPacketPayload - kChanEncHeaderSize) / 16u) * 16u;
 
 // Channel "secret" is always 32 bytes in storage; for 16-byte PSKs
 // the trailing 16 bytes are zero (§12.1).
@@ -45,22 +52,32 @@ struct ChanEncEnvelope {
     const_byte_span ciphertext;
 };
 
+// Decode the envelope.  Returns Status::MalformedFrame if the payload is
+// shorter than the 3-byte header or the ciphertext length isn't a
+// multiple of 16.  `out` is fully reinitialised on entry.
 inline Status decode_chan_enc_envelope(const_byte_span payload,
                                        ChanEncEnvelope& out) noexcept {
+    out = ChanEncEnvelope{};
     if (payload.size < kChanEncHeaderSize) return Status::MalformedFrame;
+    const std::size_t ct_len = payload.size - kChanEncHeaderSize;
+    if ((ct_len & 15u) != 0u) return Status::MalformedFrame;
     out.channel_hash = payload.data[0];
     out.mac[0]       = payload.data[1];
     out.mac[1]       = payload.data[2];
-    const std::size_t ct_len = payload.size - kChanEncHeaderSize;
-    if ((ct_len & 15u) != 0u) return Status::MalformedFrame;
     out.ciphertext = const_byte_span{ payload.data + kChanEncHeaderSize, ct_len };
     return Status::Ok;
 }
 
+// Encode the envelope into `out`.  Returns Status::InvalidArgument if
+// `env.ciphertext.size` is not a multiple of 16 (decode would refuse it),
+// Status::PayloadTooLong if the payload would exceed 184 bytes, and
+// Status::BufferTooSmall if `out` cannot hold it.
 inline Status encode_chan_enc_envelope(const ChanEncEnvelope& env,
                                        byte_span    out,
                                        std::size_t* out_len = nullptr) noexcept {
-    if ((env.ciphertext.size & 15u) != 0u) return Status::MalformedFrame;
+    if ((env.ciphertext.size & 15u) != 0u) return Status::InvalidArgument;
+    if (env.ciphertext.size > kChanEncMaxCiphertext) return Status::PayloadTooLong;
+    if (env.ciphertext.size > 0 && env.ciphertext.data == nullptr) return Status::InvalidArgument;
     const std::size_t need = kChanEncHeaderSize + env.ciphertext.size;
     if (out.size < need) return Status::BufferTooSmall;
     out.data[0] = env.channel_hash;
@@ -76,11 +93,13 @@ inline Status encode_chan_enc_envelope(const ChanEncEnvelope& env,
 
 // §12.2: derive the 1-byte channel hash from the PSK.  Hash the
 // original PSK bytes -- 16 or 32 -- not the zero-padded 32-byte
-// storage representation.
+// storage representation.  The rest of the digest is wiped.
 inline std::uint8_t channel_hash_from_psk(const_byte_span psk) noexcept {
     std::uint8_t digest[32];
     detail::current_backend()->sha256(psk.data, psk.size, digest);
-    return digest[0];
+    const std::uint8_t h = digest[0];
+    secure_zero(digest, sizeof digest);
+    return h;
 }
 
 // §12.1 helper: derive the 32-byte "secret" from a 16- or 32-byte PSK.
@@ -104,20 +123,24 @@ inline Status channel_secret_from_psk(const_byte_span psk,
 // plaintext, produce the CHAN-ENC wire payload bytes.  Caller passes
 // `channel_hash` explicitly; conventionally that's the cached
 // SHA-256(PSK)[0] value.
+//
+// Returns Status::PayloadTooLong if the payload would exceed 184 bytes
+// (a plaintext over 176 bytes), Status::BufferTooSmall if `out_wire`
+// cannot hold it.
 inline Status chan_enc_encrypt(const std::uint8_t channel_secret[32],
                                std::uint8_t       channel_hash,
                                const_byte_span    plaintext,
                                byte_span          out_wire,
                                std::size_t*       out_len = nullptr) noexcept {
+    // Bound the caller's length on its own before any arithmetic on it.
+    if (plaintext.size > kChanEncMaxCiphertext) return Status::PayloadTooLong;
     const std::size_t ct_len = composite_ciphertext_size(plaintext.size);
     const std::size_t need   = kChanEncHeaderSize + ct_len;
     if (out_wire.size < need) return Status::BufferTooSmall;
 
-    out_wire.data[0] = channel_hash;
-
     std::uint8_t mac[2] = {};
     std::size_t  written = 0;
-    Status s = composite_encrypt(
+    const Status s = composite_encrypt(
         channel_secret,
         plaintext,
         byte_span{ out_wire.data + kChanEncHeaderSize, ct_len },
@@ -125,6 +148,7 @@ inline Status chan_enc_encrypt(const std::uint8_t channel_secret[32],
         &written);
     if (s != Status::Ok) return s;
 
+    out_wire.data[0] = channel_hash;
     out_wire.data[1] = mac[0];
     out_wire.data[2] = mac[1];
     if (out_len) *out_len = need;

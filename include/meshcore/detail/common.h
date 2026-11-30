@@ -105,7 +105,7 @@ enum class Status : int {
     UnsupportedVersion  = 3,   // payload_version != 0
     PathTooLong         = 4,   // path_field would exceed MAX_PATH (64) bytes
     PayloadTooLong      = 5,   // payload_field exceeds MAX_PACKET_PAYLOAD (184)
-    ReservedSizeCode    = 6,   // path-hash size code 0b11 in a non-TRACE frame
+    ReservedSizeCode    = 6,   // reserved hash-size code 3 (path byte, PATH plaintext, or TRACE flags)
     HopCountOverflow    = 7,   // appending a hop would exceed the 6-bit field
     InvalidArgument     = 8,   // caller-supplied fields are out of range or
                                // disagree with each other; nothing was written

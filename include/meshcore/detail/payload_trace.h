@@ -52,11 +52,19 @@ namespace meshcore_lite {
 
 inline constexpr std::size_t kTracePayloadHeaderSize = 9;  // tag(4) + auth(4) + flags(1)
 inline constexpr std::uint8_t kTraceFlagsHashSizeMask = 0x03u;
+inline constexpr std::uint8_t kTraceFlagsReservedMask = 0xFCu;   // bits 2..7, "must be 0"
+
+// §11.12: "The originator must therefore choose a forward path with at
+// most 63 hops worth of forward-path entries".
+inline constexpr std::size_t kTraceMaxForwardEntries = 63;
 
 // Decoded view of a TRACE payload.  forward_path is a span into the
 // original payload bytes.  hash_size_bytes is derived from the flags
 // byte: code 0 -> 1, 1 -> 2, 2 -> 4 (note: NOT 3, that's §6.4's
 // scheme).
+//
+// For encode_trace_payload the caller fills every field, and `flags`,
+// `hash_size_code` and `hash_size_bytes` must agree with each other.
 struct TracePayload {
     std::uint32_t   tag        = 0;
     std::uint32_t   auth_code  = 0;
@@ -76,31 +84,78 @@ constexpr std::uint8_t trace_hash_size_for_code(std::uint8_t code) noexcept {
     }
 }
 
+// Decode a TRACE payload (bytes off the wire).
+//
+// Lenient about the reserved flag bits 2..7: they are reported in `flags`
+// but not checked, so a future use of those bits does not make today's
+// receivers drop the trace (forward compatibility).  Strict about
+// everything that decides how the payload is read:
+//
+//   Status::MalformedFrame    shorter than the 9-byte tag/auth/flags
+//                             header, or a forward path that is not a
+//                             whole number of entries;
+//   Status::ReservedSizeCode  hash-size code 3 (§11.12 "reserved and
+//                             must not be used").
+//
+// The 63-entry limit is an originator rule (§11.12 "The originator must
+// therefore choose ...") and is not applied here.  `out` is fully
+// reinitialised on entry.
 inline Status decode_trace_payload(const_byte_span payload,
                                    TracePayload& out) noexcept {
+    out = TracePayload{};
     if (payload.size < kTracePayloadHeaderSize) return Status::MalformedFrame;
-    out.tag       = load_le_u32(payload.data);
-    out.auth_code = load_le_u32(payload.data + 4);
-    out.flags     = payload.data[8];
-    out.hash_size_code  = static_cast<std::uint8_t>(out.flags & kTraceFlagsHashSizeMask);
-    out.hash_size_bytes = trace_hash_size_for_code(out.hash_size_code);
-    if (out.hash_size_bytes == 0) return Status::ReservedSizeCode;
 
+    const std::uint8_t flags = payload.data[8];
+    const std::uint8_t code  = static_cast<std::uint8_t>(flags & kTraceFlagsHashSizeMask);
+    const std::uint8_t hsb   = trace_hash_size_for_code(code);
+    if (hsb == 0) return Status::ReservedSizeCode;
     const std::size_t fp_len = payload.size - kTracePayloadHeaderSize;
-    if ((fp_len % out.hash_size_bytes) != 0) return Status::MalformedFrame;
-    out.forward_path = const_byte_span{
-        payload.data + kTracePayloadHeaderSize, fp_len };
+    if ((fp_len % hsb) != 0) return Status::MalformedFrame;
+
+    out.tag             = load_le_u32(payload.data);
+    out.auth_code       = load_le_u32(payload.data + 4);
+    out.flags           = flags;
+    out.hash_size_code  = code;
+    out.hash_size_bytes = hsb;
+    out.forward_path    = const_byte_span{ payload.data + kTracePayloadHeaderSize, fp_len };
     return Status::Ok;
 }
 
+// Encode a TRACE payload in its originator form (§11.12).  Refuses
+// anything a decoder would reject or read back differently, and anything
+// §11.12 forbids an originator to send:
+//
+//   Status::InvalidArgument  reserved flag bits 2..7 set ("reserved, must
+//                            be 0"); `flags & 3` != hash_size_code;
+//                            hash_size_bytes != 1 << hash_size_code; a
+//                            forward path that is not a whole number of
+//                            entries; more than 63 entries ("at most 63
+//                            hops").
+//   Status::ReservedSizeCode hash_size_code 3 ("reserved and must not be
+//                            used"), the same status decode gives it.
+//   Status::PayloadTooLong   9 + forward path > 184 bytes (§6.6).
+//   Status::BufferTooSmall   `out` cannot hold the payload.
+//
+// Not enforced: the tighter budget that the forward path plus the SNR
+// log the trace will accumulate must fit in 64 bytes.  The spec states
+// that budget inconsistently (the §11.12 hop figures and changelog item
+// 14 do not agree with each other); the question is with the spec author.
 inline Status encode_trace_payload(const TracePayload& tp,
                                    byte_span    out,
                                    std::size_t* out_len = nullptr) noexcept {
-    if (tp.hash_size_bytes != trace_hash_size_for_code(tp.hash_size_code)) {
-        return Status::MalformedFrame;
+    if ((tp.flags & kTraceFlagsReservedMask) != 0u) return Status::InvalidArgument;
+    if ((tp.flags & kTraceFlagsHashSizeMask) != tp.hash_size_code) return Status::InvalidArgument;
+    const std::uint8_t hsb = trace_hash_size_for_code(tp.hash_size_code);
+    if (hsb == 0) return Status::ReservedSizeCode;  // code 3, as decode reports it
+    if (tp.hash_size_bytes != hsb) return Status::InvalidArgument;
+    if ((tp.forward_path.size % hsb) != 0) return Status::InvalidArgument;
+    if (tp.forward_path.size / hsb > kTraceMaxForwardEntries) return Status::InvalidArgument;
+    if (tp.forward_path.size > kMaxPacketPayload - kTracePayloadHeaderSize) {
+        return Status::PayloadTooLong;
     }
-    if (tp.hash_size_bytes == 0) return Status::ReservedSizeCode;
-    if ((tp.forward_path.size % tp.hash_size_bytes) != 0) return Status::MalformedFrame;
+    if (tp.forward_path.size > 0 && tp.forward_path.data == nullptr) {
+        return Status::InvalidArgument;
+    }
 
     const std::size_t need = kTracePayloadHeaderSize + tp.forward_path.size;
     if (out.size < need) return Status::BufferTooSmall;
@@ -142,9 +197,17 @@ inline bool trace_match_next(std::uint8_t        path_length_byte_raw,
                        tp.hash_size_bytes) == 0;
 }
 
-// Append a signed SNR×4 byte to the path field and increment the
-// path_length_byte (raw cursor).  Used at a relay that has matched
-// the next forward-path entry and is forwarding the trace.
+// Append a signed SNR×4 byte to a STANDALONE path buffer and increment
+// the path_length_byte (raw cursor).
+//
+// WARNING: do not point `path_buf` into an on-air frame buffer.  In a
+// serialized TRACE frame the payload sits directly after the path field
+// (§11.12), so writing path[K] there overwrites the first payload byte
+// (the tag) instead of growing the frame.  To forward a received TRACE
+// frame, use prepare_trace_forward() in pipeline.h, which performs the
+// §11.12 relay step on a whole frame buffer.  This helper is for
+// callers that keep the path in its own buffer and re-serialize the
+// frame with encode_frame afterwards.
 //
 // `snr_x4_byte` is the relay's measured SNR multiplied by 4, clamped
 // to int8 (caller responsibility; we just write the byte).

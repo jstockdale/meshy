@@ -87,6 +87,8 @@ inline void ecb_blocks(const CryptoBackend* be,
             // Should never run; guarded by the caller's size check.
             be->aes128_ecb_decrypt(key, padded, out.data + off);
         }
+        // The tail block held the last plaintext bytes.
+        secure_zero(padded, sizeof padded);
     }
 }
 
@@ -105,10 +107,11 @@ inline void ecb_blocks(const CryptoBackend* be,
 //   out_ct_len      -- optional: receives the actual ciphertext length.
 //
 // Returns Status::BufferTooSmall if `out_ciphertext` is too short;
-// Status::BackendNotAvailable if no backend is wired up; Status::Ok on
-// success.  Never aborts on bad inputs.  The underlying primitives
-// (`aes128_ecb_encrypt`, `hmac_sha256`) DO call `ossl_panic` /
-// `mbedtls_panic` on internal library failures, but those primitives
+// Status::InvalidArgument for a plaintext so long its padded size would
+// not fit in a size_t; Status::BackendNotAvailable if no backend is
+// wired up; Status::Ok on success.  Never aborts on bad inputs.  The
+// underlying primitives (`aes128_ecb_encrypt`, `hmac_sha256`) DO call
+// `ossl_panic` / `mbed_panic` on internal library failures, but those primitives
 // have a no-fail contract for valid inputs (correct key/block sizes,
 // non-null output buffers) -- conditions this function guarantees by
 // construction.  In practice the panic paths are unreachable here.
@@ -117,6 +120,8 @@ inline Status composite_encrypt(const std::uint8_t  secret_32[32],
                                 byte_span           out_ciphertext,
                                 std::uint8_t        out_mac[2],
                                 std::size_t*        out_ct_len = nullptr) noexcept {
+    // composite_ciphertext_size(n) wraps for n within 15 of SIZE_MAX.
+    if (plaintext.size > static_cast<std::size_t>(-1) - 15u) return Status::InvalidArgument;
     const std::size_t need = composite_ciphertext_size(plaintext.size);
     if (out_ciphertext.size < need) return Status::BufferTooSmall;
 
@@ -134,6 +139,7 @@ inline Status composite_encrypt(const std::uint8_t  secret_32[32],
     be->hmac_sha256(secret_32, 32, out_ciphertext.data, need, full_mac);
     out_mac[0] = full_mac[0];
     out_mac[1] = full_mac[1];
+    secure_zero(full_mac, sizeof full_mac);
 
     if (out_ct_len) *out_ct_len = need;
     return Status::Ok;
@@ -171,9 +177,9 @@ inline Status composite_decrypt(const std::uint8_t  secret_32[32],
     // compare so a per-byte timing oracle cannot be built up.
     std::uint8_t full_mac[32];
     be->hmac_sha256(secret_32, 32, ciphertext.data, ciphertext.size, full_mac);
-    if (!detail::constant_time_eq(full_mac, mac, 2)) {
-        return Status::MacMismatch;
-    }
+    const bool mac_ok = detail::constant_time_eq(full_mac, mac, 2);
+    secure_zero(full_mac, sizeof full_mac);
+    if (!mac_ok) return Status::MacMismatch;
 
     detail::ecb_blocks(be, secret_32,
                        ciphertext,

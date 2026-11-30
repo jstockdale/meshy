@@ -34,18 +34,6 @@ if(MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS" OR
         MESHCORE_TEST_SKIP_ED25519_SIGN=1)
 endif()
 
-# ---- ADVERT payload tests (Stage 6) -------------------------------------
-#
-# Decoder / app-data parser sections always run.  Sign+verify sections
-# are gated on MESHCORE_TEST_SKIP_ED25519_SIGN for the same reasons as
-# test_identity.
-meshcore_lite_add_unit_test(test_payload_advert test_payload_advert.cpp)
-if(MESHCORE_CRYPTO_BACKEND STREQUAL "MBEDTLS" OR
-   MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
-    target_compile_definitions(test_payload_advert PRIVATE
-        MESHCORE_TEST_SKIP_ED25519_SIGN=1)
-endif()
-
 # ---- Bootstrap-vector-driven crypto primitives test ----------------------
 #
 # Generates `bootstrap_vectors.inc` from the JSON shipped under
@@ -116,45 +104,6 @@ if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     add_dependencies(test_wire meshcore_lite_synthetic_envelope_inc)
     add_test(NAME test_wire COMMAND test_wire)
 
-    # ---- TXT_MSG / PAIR-ENC / ACK / §14 CRC test (Stage 6) ---------------
-    # Needs SHA-256 / HMAC / AES at runtime; not linked into NULL builds
-    # since every primitive there panics.  Runs unconditionally on
-    # OPENSSL and MBEDTLS -- it does NOT touch Ed25519, so the
-    # MESHCORE_TEST_SKIP_ED25519_SIGN gate isn't needed.
-    add_executable(test_payload_txt_msg test_payload_txt_msg.cpp)
-    target_link_libraries(test_payload_txt_msg
-        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
-    target_include_directories(test_payload_txt_msg PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME test_payload_txt_msg COMMAND test_payload_txt_msg)
-
-    # ---- GRP_TXT / GRP_DATA / CHAN-ENC test (Stage 7) -------------------
-    # Same gating as test_payload_txt_msg: needs SHA/HMAC/AES; no Ed25519.
-    add_executable(test_payload_grp test_payload_grp.cpp)
-    target_link_libraries(test_payload_grp
-        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
-    target_include_directories(test_payload_grp PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME test_payload_grp COMMAND test_payload_grp)
-
-    # ---- ANON_REQ + ANON-ENC test (Stage 7) -----------------------------
-    # Uses pinned shared_secret_hex from the JSON, no Ed25519/X25519 needed.
-    add_executable(test_payload_anon_req test_payload_anon_req.cpp)
-    target_link_libraries(test_payload_anon_req
-        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
-    target_include_directories(test_payload_anon_req PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME test_payload_anon_req COMMAND test_payload_anon_req)
-
-    # ---- PATH plaintext via PAIR-ENC test (Stage 7) ---------------------
-    # Needs SHA/HMAC/AES (decrypt + re-encrypt round-trip).
-    add_executable(test_payload_path test_payload_path.cpp)
-    target_link_libraries(test_payload_path
-        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
-    target_include_directories(test_payload_path PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME test_payload_path COMMAND test_payload_path)
-
     # ---- KEEP_ALIVE §14 ACK-CRC test (Round 3 / Q6) ---------------------
     # Drives the meshcore_lite_keepalive_vectors.json pair attached to
     # Agent A's Round-3 answers.  Uses the §3 composite (SHA/HMAC/AES);
@@ -214,9 +163,82 @@ endif()
 # These payloads are entirely structural -- no crypto, no Ed25519 --
 # so they run on every backend INCLUDING NULL.  Add them outside the
 # crypto-backend conditional.
-meshcore_lite_add_unit_test(test_payload_trace      test_payload_trace.cpp)
 meshcore_lite_add_unit_test(test_payload_control    test_payload_control.cpp)
 meshcore_lite_add_unit_test(test_payload_multipart  test_payload_multipart.cpp)
+
+# ==== BEGIN package B block 1: generator-driven payload tests ==============
+#
+# The TXT_MSG / ACK, ADVERT, GRP, ANON_REQ, PATH and TRACE tests take every
+# expected value from two generated includes, never from hex typed into
+# the C++ (shared brief, "House rules for tests"):
+#
+#   payload_vectors.inc     <- vectors/meshcore_lite_synthetic_vectors.json
+#                              by scripts/gen_payload_vectors_inc.py
+#   crosscheck_vectors.inc  <- vectors/meshcore_lite_crosscheck_vectors.json
+#                              by scripts/gen_crosscheck_inc.py
+#
+# Both generators use only the Python standard library, and both refuse a
+# vector field they do not know how to assert.  The includes are needed on
+# every backend (the ADVERT and TRACE tests also run under NULL), so Python
+# is required here regardless of the backend.
+if(NOT Python3_Interpreter_FOUND)
+    message(FATAL_ERROR
+        "Python3 interpreter not found; needed to generate payload_vectors.inc "
+        "and crosscheck_vectors.inc for the payload tests.")
+endif()
+
+set(_pv_json   "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_synthetic_vectors.json")
+set(_pv_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_payload_vectors_inc.py")
+set(_pv_inc    "${CMAKE_CURRENT_BINARY_DIR}/payload_vectors.inc")
+add_custom_command(
+    OUTPUT  "${_pv_inc}"
+    COMMAND "${Python3_EXECUTABLE}" "${_pv_script}" "${_pv_json}" "${_pv_inc}"
+    DEPENDS "${_pv_json}" "${_pv_script}"
+    COMMENT "Generating payload_vectors.inc from ${_pv_json}"
+    VERBATIM)
+
+set(_xc_json   "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_crosscheck_vectors.json")
+set(_xc_script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_crosscheck_inc.py")
+set(_xc_inc    "${CMAKE_CURRENT_BINARY_DIR}/crosscheck_vectors.inc")
+add_custom_command(
+    OUTPUT  "${_xc_inc}"
+    COMMAND "${Python3_EXECUTABLE}" "${_xc_script}" "${_xc_json}" "${_xc_inc}"
+    DEPENDS "${_xc_json}" "${_xc_script}"
+    COMMENT "Generating crosscheck_vectors.inc from ${_xc_json}"
+    VERBATIM)
+add_custom_target(meshcore_lite_payload_vector_incs
+    DEPENDS "${_pv_inc}" "${_xc_inc}")
+
+function(meshcore_lite_add_vector_test target source)
+    add_executable(${target} ${source} "${_pv_inc}" "${_xc_inc}")
+    target_link_libraries(${target}
+        PRIVATE meshcore_lite::lib meshcore_lite_warnings)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(${target} meshcore_lite_payload_vector_incs)
+    add_test(NAME ${target} COMMAND ${target})
+    # Every crypto primitive aborts under NULL; these two tests skip the
+    # sections that need one when this is set.
+    if(MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
+        target_compile_definitions(${target} PRIVATE MESHCORE_TEST_NULL_BACKEND=1)
+    endif()
+endfunction()
+
+# Structural codecs: run on every backend, NULL included.  The ADVERT
+# test decides at run time, with ed25519_available(), whether the active
+# backend can sign and verify; only NULL skips that at compile time.
+meshcore_lite_add_vector_test(test_payload_trace  test_payload_trace.cpp)
+meshcore_lite_add_vector_test(test_payload_advert test_payload_advert.cpp)
+
+# Envelope codecs: need SHA-256 / HMAC / AES / X25519, not Ed25519.
+if(NOT MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
+    meshcore_lite_add_vector_test(test_payload_txt_msg  test_payload_txt_msg.cpp)
+    meshcore_lite_add_vector_test(test_payload_grp      test_payload_grp.cpp)
+    meshcore_lite_add_vector_test(test_payload_anon_req test_payload_anon_req.cpp)
+    meshcore_lite_add_vector_test(test_payload_path     test_payload_path.cpp)
+endif()
+# ==== END package B block 1 ==================================================
 
 # Death tests for the null backend: one CTest entry per primitive,
 # each invoking the same driver binary with a different argv[1].
@@ -291,6 +313,31 @@ if(Python3_Interpreter_FOUND)
     _meshcore_lite_need_py_module(py_bootstrap_vectors cryptography cryptography)
     _meshcore_lite_need_py_module(py_synthetic_vectors cryptography cryptography)
     _meshcore_lite_need_py_module(py_synthetic_vectors nacl         pynacl)
+
+    # ==== BEGIN package B block 2: Python regeneration checks ===============
+    #
+    # py_crosscheck_regen: regenerate the cross-check pack from the spec
+    # author's reference (meshcore_synth.py) into a temporary file and fail
+    # if it differs from the committed JSON.  Needs the same two packages as
+    # py_synthetic_vectors.
+    add_test(NAME py_crosscheck_regen
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_crosscheck_vectors.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_synthetic_vectors.json"
+                --check
+                "${CMAKE_CURRENT_SOURCE_DIR}/vectors/meshcore_lite_crosscheck_vectors.json")
+    _meshcore_lite_need_py_module(py_crosscheck_regen cryptography cryptography)
+    _meshcore_lite_need_py_module(py_crosscheck_regen nacl         pynacl)
+
+    # py_small_order_table: re-derive the small-order Ed25519 encodings from
+    # the curve equation and compare with the table pasted into identity.h.
+    # Standard library only.
+    add_test(NAME py_small_order_table
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_small_order_table.py"
+                --check
+                "${CMAKE_CURRENT_SOURCE_DIR}/../include/meshcore/detail/identity.h")
+    # ==== END package B block 2 ==============================================
 else()
     message(STATUS "tests: python3 interpreter not found; skipping Python CI gates")
 endif()

@@ -255,7 +255,8 @@ int main() {
         set_test_backend(&mb);
 
         Identity id;
-        std::memset(&id, 0x5A, sizeof id);
+        std::memset(id.seed,   0x5A, sizeof id.seed);
+        std::memset(id.pubkey, 0x5A, sizeof id.pubkey);
         Status s = generate_identity(id, 8);
         MCT_CHECK(s == Status::BackendNotAvailable);
         MCT_CHECK_EQ(g_mock.pubkey_calls, std::size_t{1});
@@ -264,7 +265,8 @@ int main() {
         for (std::uint8_t b : id.pubkey) MCT_CHECK_EQ(static_cast<int>(b), 0);
 
         const std::uint8_t seed[32] = { 0xAA };
-        std::memset(&id, 0x5A, sizeof id);
+        std::memset(id.seed,   0x5A, sizeof id.seed);
+        std::memset(id.pubkey, 0x5A, sizeof id.pubkey);
         s = identity_from_seed(seed, id);
         MCT_CHECK(s == Status::BackendNotAvailable);
         for (std::uint8_t b : id.pubkey) MCT_CHECK_EQ(static_cast<int>(b), 0);

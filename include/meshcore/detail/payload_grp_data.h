@@ -25,6 +25,7 @@
 
 #include "meshcore/detail/common.h"
 #include "meshcore/detail/endian.h"
+#include "meshcore/detail/payload_chan_enc.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,28 +35,43 @@ namespace meshcore_lite {
 
 inline constexpr std::size_t kGrpDataHeaderSize = 3;   // type(2) + len(1)
 
+// Largest `data` a GRP_DATA can carry: the CHAN-ENC ciphertext limit
+// (184 - 3 header bytes, rounded down to a multiple of 16 = 176) minus
+// the 3-byte plaintext header.  173, well under the 255 that the 1-byte
+// data_len field could express.
+inline constexpr std::size_t kGrpDataMaxData = kChanEncMaxCiphertext - kGrpDataHeaderSize;
+
 struct GrpDataPlaintext {
     std::uint16_t   data_type = 0;
     const_byte_span data;     // logical length comes from `data_len` on the wire
 };
 
+// Decode; Status::MalformedFrame if the plaintext is shorter than the
+// 3-byte header or than the header plus data_len.  `out` is fully
+// reinitialised on entry.
 inline Status decode_grp_data_plaintext(const_byte_span padded_pt,
                                         GrpDataPlaintext& out) noexcept {
+    out = GrpDataPlaintext{};
     if (padded_pt.size < kGrpDataHeaderSize) return Status::MalformedFrame;
 
-    out.data_type = load_le_u16(padded_pt.data);
     const std::uint8_t data_len = padded_pt.data[2];
-    if (kGrpDataHeaderSize + data_len > padded_pt.size) return Status::MalformedFrame;
+    if (padded_pt.size - kGrpDataHeaderSize < data_len) return Status::MalformedFrame;
+    out.data_type = load_le_u16(padded_pt.data);
     out.data = const_byte_span{ padded_pt.data + kGrpDataHeaderSize, data_len };
     return Status::Ok;
 }
 
 // Encode the plaintext (NOT yet encrypted).  Writes type(2 LE) | len(1)
 // | data bytes; returns the unpadded length in `out_len`.
+//
+// Returns Status::PayloadTooLong for more than kGrpDataMaxData (173)
+// bytes of data, which could not be sent in one CHAN-ENC payload, and
+// Status::BufferTooSmall if `out` cannot hold the plaintext.
 inline Status encode_grp_data_plaintext(const GrpDataPlaintext& pt,
                                         byte_span    out,
                                         std::size_t* out_len = nullptr) noexcept {
-    if (pt.data.size > 0xFFu) return Status::PayloadTooLong;
+    if (pt.data.size > kGrpDataMaxData) return Status::PayloadTooLong;
+    if (pt.data.size > 0 && pt.data.data == nullptr) return Status::InvalidArgument;
     const std::size_t need = kGrpDataHeaderSize + pt.data.size;
     if (out.size < need) return Status::BufferTooSmall;
     store_le_u16(out.data, pt.data_type);

@@ -2,347 +2,605 @@
 //
 // tests/test_payload_txt_msg.cpp
 //
-// Stage 6: §11.1 PAIR-ENC envelope, §11.5 TXT_MSG plaintext, §14
-// ACK-CRC formulas, §11.6 ACK payload codec.
+// §11.1 PAIR-ENC envelope, §11.5 TXT_MSG plaintext, §14 ACK-CRC
+// formulas, §11.6 ACK payload codec.
 //
-// Drives the synthetic-vector TXT_MSG and ACK frames end to end:
+// Expected values come from two generated includes, never from hex typed
+// in here:
 //
-//   * Decode the §6 envelope.
-//   * Decode the PAIR-ENC envelope (dest/src hash, mac, ciphertext).
-//   * Decrypt via composite_decrypt + the JSON's pinned shared_secret.
-//   * Parse the recovered TXT_MSG plaintext and compare against the
-//     ground-truth fields.
-//   * Re-encode the plaintext and re-encrypt; the wire payload must
-//     match byte-for-byte.
-//   * Compute the §14 ACK CRC and compare against expected_ack_crc_hex.
-//   * For the two ACK frames, decode/encode the 4-byte payload.
+//   payload_vectors.inc     the spec author's synthetic pack: all eight
+//                           TXT_MSG frames and both ACK frames;
+//   crosscheck_vectors.inc  the implementation team's cross-check pack,
+//                           generated from the spec author's reference
+//                           meshcore_synth.py (NOT authoritative):
+//                           SIGNED_PLAIN and CLI_DATA frames with their
+//                           ACK CRCs, reference plaintext bytes for the
+//                           attempt matrix, and the ACK CRC of the three
+//                           synthetic TXT_MSG frames that state none.
 //
-// Encryption + decryption ride on the §3 composite, which only needs
-// SHA-256 / HMAC / AES (no Ed25519); test runs unconditionally on
-// OPENSSL and MBEDTLS.  Skipped on NULL since SHA / HMAC / AES would
-// panic.
+// For every TXT_MSG frame: decode the frame and check its ground truth,
+// decrypt with the pinned shared secret, check every plaintext field the
+// JSON states, compute the §14 ACK CRC from the RAW flags byte and
+// compare all four bytes, then re-encode the plaintext and re-encrypt it
+// (with the pinned secret and from the fixture seeds) to the exact
+// on-air payload.
+//
+// The micro-vectors at the end (limits, malformed plaintexts) are built
+// by hand from the rules they test; each says how.
+//
+// Needs SHA-256 / HMAC / AES / X25519 (not Ed25519): runs on OPENSSL and
+// MBEDTLS, not on NULL.
 
 #include "test_main.h"
+#include "vector_util.h"
 #include "meshcore/meshcore.h"
+#include "payload_vectors.inc"
+#include "crosscheck_vectors.inc"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
 
-using meshcore_lite::Ack;
-using meshcore_lite::byte_span;
-using meshcore_lite::compute_ack_crc_txt_plain;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::decode_ack;
-using meshcore_lite::decode_frame;
-using meshcore_lite::decode_pair_enc_envelope;
-using meshcore_lite::decode_txt_msg_plaintext;
-using meshcore_lite::encode_ack;
-using meshcore_lite::encode_pair_enc_envelope;
-using meshcore_lite::encode_txt_msg_plaintext;
-using meshcore_lite::Frame;
-using meshcore_lite::pack_txt_flags;
-using meshcore_lite::PairEncEnvelope;
-using meshcore_lite::PayloadType;
-using meshcore_lite::Status;
-using meshcore_lite::TxtMsgPlaintext;
-using meshcore_lite::TxtType;
-using meshcore_lite::composite_decrypt;
-using meshcore_lite::composite_encrypt;
+using namespace meshcore_lite;
+using vu::Buf;
+using vu::hex;
+using vu::u8;
 
-struct Buf { std::uint8_t data[256]; std::size_t size = 0; };
-
-Buf hex(const char* h) {
-    Buf b;
-    const std::size_t hlen = std::strlen(h);
-    if (hlen > 2 * sizeof b.data) {
-        std::fprintf(stderr, "hex too long\n"); std::abort();
+const char* find_pack_crc(const char* label) {
+    for (std::size_t i = 0; i < crosscheck_vectors::kPackAckCrcs_count; ++i) {
+        if (std::strcmp(crosscheck_vectors::kPackAckCrcs[i].label, label) == 0) {
+            return crosscheck_vectors::kPackAckCrcs[i].ack_crc_hex;
+        }
     }
-    Status s = meshcore_lite::hex_decode(
-        const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
-        byte_span      { b.data, sizeof b.data }, &b.size);
-    if (s != Status::Ok) { std::fprintf(stderr, "hex_decode fail: %s\n", h); std::abort(); }
-    return b;
+    return nullptr;
+}
+
+// SHA-256(parts...)[0..4] assembled here, independently of the helper
+// under test, from the §14 formula.
+void sha_first4(const std::uint8_t* buf, std::size_t n, std::uint8_t out[4]) {
+    std::uint8_t d[32];
+    detail::current_backend()->sha256(buf, n, d);
+    std::memcpy(out, d, 4);
 }
 
 }  // namespace
 
 int main() {
-    // ---- TXT flags helpers --------------------------------------------------
-    {
-        // type=0 (PLAIN), attempt=0 -> 0x00
-        MCT_CHECK_EQ(static_cast<int>(pack_txt_flags(0, 0)), 0x00);
-        // type=2 (SIGNED_PLAIN), attempt=1 -> (2 << 2) | 1 = 0x09
-        MCT_CHECK_EQ(static_cast<int>(pack_txt_flags(2, 1)), 0x09);
-        // type=1 (CLI_DATA), attempt=3 -> (1 << 2) | 3 = 0x07
-        MCT_CHECK_EQ(static_cast<int>(pack_txt_flags(1, 3)), 0x07);
-    }
+    // The generated tables must hold what this test was written against;
+    // a changed pack must be looked at, not silently iterated over.
+    MCT_CHECK_EQ(payload_vectors::kTxtVecs_count,            std::size_t{8});
+    MCT_CHECK_EQ(payload_vectors::kAckVecs_count,            std::size_t{2});
+    MCT_CHECK_EQ(crosscheck_vectors::kTxtVecs_count,         std::size_t{5});
+    MCT_CHECK_EQ(crosscheck_vectors::kAttemptVecs_count,     std::size_t{6});
+    MCT_CHECK_EQ(crosscheck_vectors::kPackAckCrcs_count,     std::size_t{3});
 
-    // ---- ACK 4-byte codec ---------------------------------------------------
-    {
-        // ack_flood vector: 0x49f6cf60
-        std::uint8_t bytes[4] = { 0x49, 0xf6, 0xcf, 0x60 };
+    // ---- ACK frames: the full 4-byte CRC, and the strict 4-byte codec -----
+    for (std::size_t i = 0; i < payload_vectors::kAckVecs_count; ++i) {
+        const auto& v = payload_vectors::kAckVecs[i];
+        std::printf("[ack]   %s\n", v.frame.label);
+        const Buf raw = hex(v.frame.raw_frame_hex);
+        Frame f;
+        MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+        vu::check_frame(v.frame, raw, f, /*with_crypto=*/true);
+
+        const Buf want = hex(v.ack_crc_hex);
         Ack ack;
-        Status s = decode_ack(const_byte_span{ bytes, 4 }, ack);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(ack.crc[0]), 0x49);
-        MCT_CHECK_EQ(static_cast<int>(ack.crc[3]), 0x60);
+        MCT_CHECK_STATUS(decode_ack(f.payload, ack), Status::Ok);
+        MCT_CHECK_BYTES_EQ(ack.crc, 4, want.data, want.size);
 
         std::uint8_t out[8];
-        std::size_t out_len = 0;
-        s = encode_ack(ack, byte_span{ out, sizeof out }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(out_len, std::size_t{4});
-        MCT_CHECK_BYTES_EQ(out, 4, bytes, 4);
+        std::size_t  n = 0;
+        MCT_CHECK_STATUS(encode_ack(ack, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_BYTES_EQ(out, n, f.payload.data, f.payload.size);
 
-        // Wrong size -> MalformedFrame
-        s = decode_ack(const_byte_span{ bytes, 3 }, ack);
-        MCT_CHECK(s == Status::MalformedFrame);
-        s = decode_ack(const_byte_span{ bytes, 5 }, ack);
-        MCT_CHECK(s == Status::MalformedFrame);
+        // decode_ack is the strict exactly-4-bytes form.
+        MCT_CHECK_STATUS(decode_ack(const_byte_span{ f.payload.data, 3 }, ack),
+                         Status::MalformedFrame);
     }
 
-    // ---- ACK envelope round-trip via the §6 frame ---------------------------
-    {
-        // ack_flood: route_type=1, payload_type=3, plb=0x00, payload=0x49f6cf60
-        const char* raw_hex = "0d0049f6cf60";
-        Buf raw = hex(raw_hex);
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.payload_type),
-                     static_cast<int>(PayloadType::Ack));
-        Ack ack;
-        s = decode_ack(f.payload, ack);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(ack.crc[0]), 0x49);
-
-        // ack_direct_via_relay_to_alice: route=2, plb=0x02, path=68e7
-        const char* raw_hex_direct = "0e0268e749f6cf60";
-        Buf raw_d = hex(raw_hex_direct);
-        s = decode_frame(const_byte_span{ raw_d.data, raw_d.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.path.size), 2);
-        // Path bytes = 0x68 (relay first byte), 0xe7 (alice first byte).
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[0]), 0x68);
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[1]), 0xe7);
-        s = decode_ack(f.payload, ack);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(ack.crc[0]), 0x49);
-    }
-
-    // ---- TXT_MSG plaintext round-trip (no encryption, just bytes) ----------
+    // ---- txt_wire_flags: the byte the encoder writes ------------------------
     //
-    // Build a TXT_MSG plaintext for "Hello, Bob!" with timestamp
-    // 1730000100, txt_type=PLAIN, attempt=0; encode_txt_msg_plaintext
-    // writes a 5-byte header + 11-byte text + 1-byte NULL = 17 bytes.
-    {
-        TxtMsgPlaintext pt;
-        pt.timestamp = 1730000100u;
-        pt.txt_type  = static_cast<std::uint8_t>(TxtType::Plain);
-        pt.attempt   = 0;
-        const char* msg = "Hello, Bob!";
-        pt.body = const_byte_span{
-            reinterpret_cast<const std::uint8_t*>(msg), std::strlen(msg) };
+    // Expected values follow from the §11.5 layout and R2.5a by hand:
+    // (txt_type << 2) | attempt for attempt 0..3, attempt bits 0 above.
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(0, 0)),   0x00);
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(1, 3)),   0x07);
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(2, 1)),   0x09);
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(2, 4)),   0x08);
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(0, 255)), 0x00);
+    MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(63, 3)),  0xFF);
 
-        std::uint8_t out[64];
-        std::size_t  out_len = 0;
-        Status s = encode_txt_msg_plaintext(pt, byte_span{ out, sizeof out }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(out_len, std::size_t{17});
+    // ---- The eight synthetic-pack TXT_MSG frames ----------------------------
+    std::size_t crc_from_pack = 0, crc_from_crosscheck = 0;
+    for (std::size_t i = 0; i < payload_vectors::kTxtVecs_count; ++i) {
+        const auto& v = payload_vectors::kTxtVecs[i];
+        std::printf("[txt]   %s\n", v.frame.label);
+        const Buf raw    = hex(v.frame.raw_frame_hex);
+        const Buf secret = hex(v.shared_secret_hex);
+        const auto& snd  = payload_vectors::kIdentities[v.sender];
+        const auto& rcp  = payload_vectors::kIdentities[v.recipient];
+        const Buf snd_pk = hex(snd.pubkey_hex), snd_seed = hex(snd.seed_hex);
+        const Buf rcp_pk = hex(rcp.pubkey_hex);
 
-        // Round-trip: simulate the §3 composite's zero-pad to 32 bytes.
-        std::uint8_t padded[32] = {};
-        std::memcpy(padded, out, out_len);
-
-        TxtMsgPlaintext rt;
-        s = decode_txt_msg_plaintext(const_byte_span{ padded, 32 }, rt);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(rt.timestamp, std::uint32_t{1730000100u});
-        MCT_CHECK_EQ(static_cast<int>(rt.txt_type), 0);
-        MCT_CHECK_EQ(static_cast<int>(rt.attempt), 0);
-        MCT_CHECK(!rt.extended_attempt);
-        MCT_CHECK_EQ(rt.body.size, std::size_t{11});
-        MCT_CHECK_BYTES_EQ(rt.body.data, rt.body.size,
-                           reinterpret_cast<const std::uint8_t*>(msg), 11);
-    }
-
-    // ---- Extended-attempt round-trip ---------------------------------------
-    {
-        TxtMsgPlaintext pt;
-        pt.timestamp = 1730000100u;
-        pt.txt_type  = static_cast<std::uint8_t>(TxtType::Plain);
-        pt.attempt   = 5;
-        pt.extended_attempt = true;
-        const char* msg = "Hello";
-        pt.body = const_byte_span{
-            reinterpret_cast<const std::uint8_t*>(msg), 5 };
-
-        std::uint8_t out[64];
-        std::size_t  out_len = 0;
-        Status s = encode_txt_msg_plaintext(pt, byte_span{ out, sizeof out }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        // 5 (header) + 5 (body) + 1 (NULL) + 1 (extended) = 12 bytes
-        MCT_CHECK_EQ(out_len, std::size_t{12});
-        // Inline attempt bits in flags byte must be zero.
-        MCT_CHECK_EQ(static_cast<int>(out[4]), 0x00);
-        // Extended byte at offset 11.
-        MCT_CHECK_EQ(static_cast<int>(out[11]), 0x05);
-
-        // Round-trip through padded 16-byte plaintext.
-        std::uint8_t padded[16] = {};
-        std::memcpy(padded, out, out_len);
-        TxtMsgPlaintext rt;
-        s = decode_txt_msg_plaintext(const_byte_span{ padded, 16 }, rt);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK(rt.extended_attempt);
-        MCT_CHECK_EQ(static_cast<int>(rt.attempt), 0x05);
-        MCT_CHECK_EQ(rt.body.size, std::size_t{5});
-        MCT_CHECK_BYTES_EQ(rt.body.data, 5,
-                           reinterpret_cast<const std::uint8_t*>(msg), 5);
-    }
-
-    // ---- Synthetic TXT_MSG vectors: full decrypt + parse + CRC -------------
-    //
-    // shared_secret is the X25519 ECDH between alice (seed 0xAA*32)
-    // and bob (seed 0xBB*32), pinned in the JSON.  The §3 composite
-    // works regardless of how the secret was derived, so the test
-    // doesn't actually need to call the Ed25519/X25519 backend.
-
-    constexpr const char* kAliceBobSharedSecret =
-        "dc10065ba65914f0acc1a52964511ac3a72b659449140e3a82d0574f62dc423d";
-
-    // Alice's 32-byte pubkey (e7…) — used in the PLAIN ACK CRC formula
-    // as `sender_pubkey`.
-    constexpr const char* kAlicePubkeyHex =
-        "e734ea6c2b6257de72355e472aa05a4c487e6b463c029ed306df2f01b5636b58";
-
-    struct TxtMsgFixture {
-        const char*  label;
-        const char*  raw_frame_hex;
-        const char*  text;
-        bool         extended_attempt;
-        std::uint8_t attempt_value;
-        const char*  expected_ack_crc_hex;
-    };
-    constexpr TxtMsgFixture kFixtures[] = {
-        { "txt_msg_flood_alice_to_bob_short",
-          "09007de7e936a70016b5dc91309091fb09f5c8f8ef5d0f13fa57afa0d62a4ff388d3814496c1",
-          "Hello, Bob!", false, 0, "d94d80a1" },
-        { "txt_msg_flood_block_aligned_plaintext",
-          "09007de754c0041247a3c29bad00517243e38f078ac4",
-          "0123456789", false, 0, "0bdabe65" },
-        { "txt_msg_flood_long_multiblock",
-          "09007de76bf4e1db29823ba03c4d2147954c137f6241737618b88807b88840733dcde3c5ddc3391f0e79fde96dfff1783c9ce5b70d40658ddf5193a0e3bbe1ad4bef3f04b154003e3da4d40cc16909391a75d77a3e2b",
-          "This is a longer message that crosses multiple AES blocks for testing",
-          false, 0, "b1c3b930" },
-        { "txt_msg_flood_extended_attempt_5",
-          "09007de7aa4e0c12d99cdb7c79c26eca516cc7946fd3",
-          "Hello", true, 5, "65b6f51e" },
-        { "txt_msg_direct_alice_to_bob_via_relay",
-          "0a02687d7de7d27767d9b60d1460da1083108c7c28ebb175",
-          "Direct hi", false, 0, "b25a6b73" },
-    };
-
-    Buf shared_buf  = hex(kAliceBobSharedSecret);
-    MCT_CHECK_EQ(shared_buf.size, std::size_t{32});
-    Buf alice_pk    = hex(kAlicePubkeyHex);
-    MCT_CHECK_EQ(alice_pk.size, std::size_t{32});
-
-    for (const TxtMsgFixture& fx : kFixtures) {
-        std::printf("[txt]   %s\n", fx.label);
-        Buf raw = hex(fx.raw_frame_hex);
-
-        // --- decode envelope ---
         Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.payload_type),
-                     static_cast<int>(PayloadType::TxtMsg));
+        MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::TxtMsg));
+        vu::check_frame(v.frame, raw, f, /*with_crypto=*/true);
 
-        // --- decode PAIR-ENC envelope ---
         PairEncEnvelope env;
-        s = decode_pair_enc_envelope(f.payload, env);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), 0x7d);   // bob
-        MCT_CHECK_EQ(static_cast<int>(env.src_hash),  0xe7);   // alice
+        MCT_CHECK_STATUS(decode_pair_enc_envelope(f.payload, env), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), v.dest_hash);
+        MCT_CHECK_EQ(static_cast<int>(env.src_hash),  v.src_hash);
+        MCT_CHECK_EQ(static_cast<int>(snd_pk.data[0]), v.src_hash);
+        MCT_CHECK_EQ(static_cast<int>(rcp_pk.data[0]), v.dest_hash);
+        if (v.from_pubkey_hex) {
+            const Buf pk = hex(v.from_pubkey_hex);
+            MCT_CHECK_BYTES_EQ(pk.data, pk.size, snd_pk.data, snd_pk.size);
+        }
+        if (v.to_pubkey_hex) {
+            const Buf pk = hex(v.to_pubkey_hex);
+            MCT_CHECK_BYTES_EQ(pk.data, pk.size, rcp_pk.data, rcp_pk.size);
+        }
+        if (v.ciphertext_len >= 0) {
+            MCT_CHECK_EQ(env.ciphertext.size, static_cast<std::size_t>(v.ciphertext_len));
+        }
 
-        // --- decrypt ciphertext via composite_decrypt + pinned secret ---
-        std::uint8_t padded_pt[256];
-        std::size_t  padded_pt_len = 0;
-        s = composite_decrypt(
-            shared_buf.data,
-            env.ciphertext,
-            env.mac,
-            byte_span{ padded_pt, sizeof padded_pt },
-            &padded_pt_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(padded_pt_len, env.ciphertext.size);
+        std::uint8_t padded[256];
+        std::size_t  padded_len = 0;
+        MCT_CHECK_STATUS(composite_decrypt(secret.data, env.ciphertext, env.mac,
+                                           byte_span{ padded, sizeof padded }, &padded_len),
+                         Status::Ok);
 
-        // --- parse plaintext ---
         TxtMsgPlaintext pt;
-        s = decode_txt_msg_plaintext(
-            const_byte_span{ padded_pt, padded_pt_len }, pt);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(pt.timestamp, std::uint32_t{1730000100u});
-        MCT_CHECK_EQ(static_cast<int>(pt.txt_type), 0);
-        MCT_CHECK_EQ(pt.extended_attempt, fx.extended_attempt);
-        MCT_CHECK_EQ(static_cast<int>(pt.attempt),
-                     static_cast<int>(fx.attempt_value));
-        MCT_CHECK_EQ(pt.body.size, std::strlen(fx.text));
-        MCT_CHECK_BYTES_EQ(pt.body.data, pt.body.size,
-                           reinterpret_cast<const std::uint8_t*>(fx.text),
-                           std::strlen(fx.text));
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ padded, padded_len }, pt),
+                         Status::Ok);
+        MCT_CHECK_EQ(pt.timestamp, v.timestamp);
+        if (v.txt_type >= 0)    MCT_CHECK_EQ(static_cast<int>(pt.txt_type), v.txt_type);
+        if (v.attempt_low >= 0) MCT_CHECK_EQ(static_cast<int>(txt_flags_attempt(pt.flags)), v.attempt_low);
+        if (v.txt_type >= 0 && v.attempt_low >= 0) {
+            MCT_CHECK_EQ(static_cast<int>(pt.flags), (v.txt_type << 2) | v.attempt_low);
+        }
+        if (v.extended_state == 0) {
+            MCT_CHECK(!pt.extended_attempt);
+        } else if (v.extended_state == 1) {
+            MCT_CHECK(pt.extended_attempt);
+            MCT_CHECK_EQ(static_cast<int>(pt.attempt), v.extended_attempt);
+        }
+        MCT_CHECK_EQ(pt.body.size, std::strlen(v.text));
+        MCT_CHECK_BYTES_EQ(pt.body.data, pt.body.size, u8(v.text), std::strlen(v.text));
 
-        // --- §14 ACK CRC ---
-        const std::uint8_t flags = pack_txt_flags(
-            pt.txt_type,
-            pt.extended_attempt ? 0u : pt.attempt);
-        std::uint8_t crc[4];
-        compute_ack_crc_txt_plain(pt.timestamp, flags, pt.body, alice_pk.data, crc);
-        Buf expected_crc = hex(fx.expected_ack_crc_hex);
-        MCT_CHECK_EQ(expected_crc.size, std::size_t{4});
-        MCT_CHECK_BYTES_EQ(crc, 4, expected_crc.data, 4);
+        // §14 ACK CRC from the raw flags byte, against the pack's stated
+        // CRC or (where the pack states none) the cross-check pack's.
+        const char* crc_hex = v.expected_ack_crc_hex;
+        if (crc_hex) {
+            ++crc_from_pack;
+        } else {
+            crc_hex = find_pack_crc(v.frame.label);
+            if (crc_hex) ++crc_from_crosscheck;
+        }
+        MCT_CHECK(crc_hex != nullptr);
+        if (crc_hex) {
+            const Buf want = hex(crc_hex);
+            std::uint8_t crc[4];
+            MCT_CHECK_STATUS(compute_ack_crc_txt_plain(pt.timestamp, pt.flags, pt.body,
+                                                       snd_pk.data, crc), Status::Ok);
+            MCT_CHECK_BYTES_EQ(crc, 4, want.data, want.size);
+            // The flags byte a sender computes up front gives the same CRC.
+            MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(pt.txt_type, pt.attempt)),
+                         static_cast<int>(pt.flags));
+        }
 
-        // --- re-encode plaintext, re-encrypt, must match wire bytes ---
+        // Re-encode, then re-encrypt two ways: with the pinned secret, and
+        // one-shot from the fixture seed.  Both must give the exact payload.
         std::uint8_t pt_buf[256];
         std::size_t  pt_len = 0;
-        s = encode_txt_msg_plaintext(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len);
-        MCT_CHECK(s == Status::Ok);
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len),
+                         Status::Ok);
+        MCT_CHECK_EQ(composite_ciphertext_size(pt_len), env.ciphertext.size);
+        MCT_CHECK_BYTES_EQ(pt_buf, pt_len, padded, pt_len);   // the rest is zero pad
+        for (std::size_t k = pt_len; k < padded_len; ++k) MCT_CHECK_EQ(static_cast<int>(padded[k]), 0);
 
-        std::uint8_t ct_buf[256];
-        std::uint8_t mac_buf[2] = {};
+        std::uint8_t ct[256], mac[2];
         std::size_t  ct_len = 0;
-        s = composite_encrypt(
-            shared_buf.data,
-            const_byte_span{ pt_buf, pt_len },
-            byte_span      { ct_buf, sizeof ct_buf },
-            mac_buf,
-            &ct_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(ct_len, env.ciphertext.size);
-        MCT_CHECK_BYTES_EQ(ct_buf, ct_len, env.ciphertext.data, env.ciphertext.size);
-        MCT_CHECK_BYTES_EQ(mac_buf, 2, env.mac, 2);
-
-        // --- re-encode the full PAIR-ENC envelope ---
+        MCT_CHECK_STATUS(composite_encrypt(secret.data, const_byte_span{ pt_buf, pt_len },
+                                           byte_span{ ct, sizeof ct }, mac, &ct_len), Status::Ok);
         PairEncEnvelope re;
         re.dest_hash = env.dest_hash;
         re.src_hash  = env.src_hash;
-        re.mac[0] = mac_buf[0];
-        re.mac[1] = mac_buf[1];
-        re.ciphertext = const_byte_span{ ct_buf, ct_len };
+        re.mac[0] = mac[0];
+        re.mac[1] = mac[1];
+        re.ciphertext = const_byte_span{ ct, ct_len };
+        std::uint8_t wire[256];
+        std::size_t  wire_len = 0;
+        MCT_CHECK_STATUS(encode_pair_enc_envelope(re, byte_span{ wire, sizeof wire }, &wire_len),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
 
-        std::uint8_t out_payload[256];
-        std::size_t  out_payload_len = 0;
-        s = encode_pair_enc_envelope(re,
-                                     byte_span{ out_payload, sizeof out_payload },
-                                     &out_payload_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(out_payload, out_payload_len,
-                           f.payload.data, f.payload.size);
+        MCT_CHECK_STATUS(pair_enc_encrypt(snd_seed.data, rcp_pk.data, rcp_pk.data[0], snd_pk.data[0],
+                                          const_byte_span{ pt_buf, pt_len },
+                                          byte_span{ wire, sizeof wire }, &wire_len), Status::Ok);
+        MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
+    }
+    // Every frame got a CRC from exactly one source.
+    MCT_CHECK_EQ(crc_from_pack + crc_from_crosscheck, payload_vectors::kTxtVecs_count);
+    MCT_CHECK_EQ(crc_from_crosscheck, crosscheck_vectors::kPackAckCrcs_count);
+
+    // ---- Cross-check pack: SIGNED_PLAIN and CLI_DATA ------------------------
+    std::size_t signed_seen = 0, cli_seen = 0;
+    for (std::size_t i = 0; i < crosscheck_vectors::kTxtVecs_count; ++i) {
+        const auto& v = crosscheck_vectors::kTxtVecs[i];
+        std::printf("[xc]    %s\n", v.label);
+        const auto& snd = crosscheck_vectors::kIdentities[v.sender];
+        const auto& rcp = crosscheck_vectors::kIdentities[v.recipient];
+        const Buf snd_pk = hex(snd.pubkey_hex), snd_seed = hex(snd.seed_hex);
+        const Buf rcp_pk = hex(rcp.pubkey_hex), rcp_seed = hex(rcp.seed_hex);
+        const Buf raw = hex(v.raw_frame_hex);
+        const Buf secret = hex(v.shared_secret_hex);
+        const Buf unpadded = hex(v.unpadded_plaintext_hex);
+        const Buf want_crc = hex(v.ack_crc_hex);
+
+        Frame f;
+        MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::TxtMsg));
+
+        // Decrypt from the recipient's seed alone, and compare with the
+        // pinned secret's result.
+        std::uint8_t padded[256];
+        std::size_t  padded_len = 0;
+        MCT_CHECK_STATUS(pair_enc_decrypt(rcp_seed.data, snd_pk.data, f.payload,
+                                          byte_span{ padded, sizeof padded }, &padded_len),
+                         Status::Ok);
+        PairEncEnvelope env;
+        MCT_CHECK_STATUS(decode_pair_enc_envelope(f.payload, env), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), static_cast<int>(rcp_pk.data[0]));
+        MCT_CHECK_EQ(static_cast<int>(env.src_hash),  static_cast<int>(snd_pk.data[0]));
+        std::uint8_t ref[256];
+        std::size_t  ref_len = 0;
+        MCT_CHECK_STATUS(composite_decrypt(secret.data, env.ciphertext, env.mac,
+                                           byte_span{ ref, sizeof ref }, &ref_len), Status::Ok);
+        MCT_CHECK_BYTES_EQ(padded, padded_len, ref, ref_len);
+
+        TxtMsgPlaintext pt;
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ padded, padded_len }, pt),
+                         Status::Ok);
+        MCT_CHECK_EQ(pt.timestamp, v.timestamp);
+        MCT_CHECK_EQ(static_cast<int>(pt.txt_type), v.txt_type);
+        MCT_CHECK_EQ(static_cast<int>(pt.flags),    v.flags_byte);
+        MCT_CHECK_EQ(static_cast<int>(pt.attempt),  v.attempt);
+        MCT_CHECK_EQ(pt.extended_attempt, v.attempt > 3);
+        MCT_CHECK_EQ(pt.body.size, std::strlen(v.text));
+        MCT_CHECK_BYTES_EQ(pt.body.data, pt.body.size, u8(v.text), std::strlen(v.text));
+
+        std::uint8_t crc[4], other[4];
+        if (v.txt_type == static_cast<int>(TxtType::SignedPlain)) {
+            ++signed_seen;
+            MCT_CHECK(v.ack_crc_uses_receiver_pubkey);
+            const Buf prefix = hex(v.sender_prefix_hex);
+            MCT_CHECK_BYTES_EQ(pt.sender_prefix, 4, prefix.data, prefix.size);
+            MCT_CHECK_BYTES_EQ(pt.sender_prefix, 4, snd_pk.data, 4);
+            // §14: SIGNED_PLAIN hashes the receiver's pubkey ...
+            MCT_CHECK_STATUS(compute_ack_crc_txt_signed(pt.timestamp, pt.flags, pt.sender_prefix,
+                                                        pt.body, rcp_pk.data, crc), Status::Ok);
+            MCT_CHECK_BYTES_EQ(crc, 4, want_crc.data, want_crc.size);
+            // ... and the sender's would give a different value.
+            MCT_CHECK_STATUS(compute_ack_crc_txt_signed(pt.timestamp, pt.flags, pt.sender_prefix,
+                                                        pt.body, snd_pk.data, other), Status::Ok);
+            MCT_CHECK(std::memcmp(other, want_crc.data, 4) != 0);
+        } else {
+            ++cli_seen;
+            MCT_CHECK(!v.ack_crc_uses_receiver_pubkey);
+            MCT_CHECK_EQ(v.txt_type, static_cast<int>(TxtType::CliData));
+            MCT_CHECK_STATUS(compute_ack_crc_txt_plain(pt.timestamp, pt.flags, pt.body,
+                                                       snd_pk.data, crc), Status::Ok);
+            MCT_CHECK_BYTES_EQ(crc, 4, want_crc.data, want_crc.size);
+            MCT_CHECK_STATUS(compute_ack_crc_txt_plain(pt.timestamp, pt.flags, pt.body,
+                                                       rcp_pk.data, other), Status::Ok);
+            MCT_CHECK(std::memcmp(other, want_crc.data, 4) != 0);
+        }
+
+        // Encoding the same fields gives the reference's exact plaintext,
+        // and seed-to-wire encryption gives the reference's exact payload.
+        TxtMsgPlaintext in;
+        in.timestamp = v.timestamp;
+        in.txt_type  = static_cast<std::uint8_t>(v.txt_type);
+        in.attempt   = static_cast<std::uint8_t>(v.attempt);
+        std::memcpy(in.sender_prefix, snd_pk.data, 4);
+        in.body = const_byte_span{ u8(v.text), std::strlen(v.text) };
+        std::uint8_t pt_buf[256];
+        std::size_t  pt_len = 0;
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ pt_buf, sizeof pt_buf }, &pt_len),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(pt_buf, pt_len, unpadded.data, unpadded.size);
+        MCT_CHECK_EQ(static_cast<int>(txt_wire_flags(in.txt_type, in.attempt)), v.flags_byte);
+
+        std::uint8_t wire[256];
+        std::size_t  wire_len = 0;
+        MCT_CHECK_STATUS(pair_enc_encrypt(snd_seed.data, rcp_pk.data, rcp_pk.data[0], snd_pk.data[0],
+                                          const_byte_span{ pt_buf, pt_len },
+                                          byte_span{ wire, sizeof wire }, &wire_len), Status::Ok);
+        MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
+    }
+    MCT_CHECK(signed_seen >= 2);
+    MCT_CHECK(cli_seen >= 2);
+
+    // ---- Attempt matrix 0, 1, 3, 4, 5, 255 ----------------------------------
+    //
+    // Expected bytes: the reference's build_txt_msg_plaintext, via the
+    // cross-check pack.  Then inspect the attempt bits and the tail, and
+    // decode the zero-padded form back.
+    {
+        bool seen[256] = {};
+        for (std::size_t i = 0; i < crosscheck_vectors::kAttemptVecs_count; ++i) {
+            const auto& v = crosscheck_vectors::kAttemptVecs[i];
+            std::printf("[att]   attempt %d\n", v.attempt);
+            seen[v.attempt] = true;
+            const Buf want = hex(v.plaintext_hex);
+            const std::size_t tlen = std::strlen(v.text);
+
+            TxtMsgPlaintext in;
+            in.timestamp = v.timestamp;
+            in.txt_type  = static_cast<std::uint8_t>(v.txt_type);
+            in.attempt   = static_cast<std::uint8_t>(v.attempt);
+            // The decode-only fields must not steer the encoder.
+            in.extended_attempt = (v.attempt % 2) == 0;
+            in.flags = 0xEE;
+            in.body = const_byte_span{ u8(v.text), tlen };
+
+            std::uint8_t out[32];
+            std::size_t  n = 0;
+            MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                             Status::Ok);
+            MCT_CHECK_BYTES_EQ(out, n, want.data, want.size);
+
+            const bool ext = v.attempt > 3;
+            MCT_CHECK_EQ(n, 5 + tlen + 1 + (ext ? 1u : 0u));
+            MCT_CHECK_EQ(static_cast<int>(out[4] & 3u), ext ? 0 : v.attempt);
+            MCT_CHECK_EQ(static_cast<int>(out[4]), static_cast<int>(txt_wire_flags(in.txt_type, in.attempt)));
+            MCT_CHECK_EQ(static_cast<int>(out[5 + tlen]), 0);
+            if (ext) MCT_CHECK_EQ(static_cast<int>(out[n - 1]), v.attempt);
+
+            std::uint8_t padded[16] = {};
+            std::memcpy(padded, out, n);
+            TxtMsgPlaintext rt;
+            MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ padded, sizeof padded }, rt),
+                             Status::Ok);
+            MCT_CHECK_EQ(static_cast<int>(rt.attempt), v.attempt);
+            MCT_CHECK_EQ(rt.extended_attempt, ext);
+            MCT_CHECK_EQ(static_cast<int>(rt.flags), static_cast<int>(out[4]));
+            MCT_CHECK_EQ(rt.body.size, tlen);
+        }
+        MCT_CHECK(seen[0] && seen[1] && seen[3] && seen[4] && seen[5] && seen[255]);
     }
 
+    // ---- Encoder rejections (hand-built from the rules) ---------------------
+    {
+        std::uint8_t out[256];
+        std::size_t  n = 0;
+        TxtMsgPlaintext in;
+        in.timestamp = 1;
+        const char* t = "x";
+        in.body = const_byte_span{ u8(t), 1 };
+
+        // txt_type is 6 bits: 63 is the largest that fits, 64 is refused.
+        in.txt_type = 63;
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(out[4]), 0xFC);
+        in.txt_type = 64;
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                         Status::InvalidArgument);
+        in.txt_type = 0;
+
+        // A 0x00 inside the body would end the receiver's strlen walk.
+        const std::uint8_t with_nul[3] = { 'a', 0x00, 0x05 };
+        in.body = const_byte_span{ with_nul, sizeof with_nul };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                         Status::InvalidArgument);
+
+        // Size: 5 + body + 1 (+1 extended) must stay within the 176-byte
+        // plaintext that still fits the payload field after encryption.
+        std::uint8_t body[200];
+        std::memset(body, 'b', sizeof body);
+        const std::size_t max_body = kTxtMsgMaxPlaintext - 6;   // 170
+        in.body = const_byte_span{ body, max_body };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, kTxtMsgMaxPlaintext);
+        in.body = const_byte_span{ body, max_body + 1 };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        in.body = const_byte_span{ body, max_body };
+        in.attempt = 4;                                          // + extended byte
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        in.attempt = 0;
+        // A caller length that would wrap a size computation.
+        in.body = const_byte_span{ body, static_cast<std::size_t>(-1) };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        // Output one byte short.
+        in.body = const_byte_span{ u8(t), 1 };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, 6 }, &n), Status::BufferTooSmall);
+
+        // The largest plaintext encrypts into the largest legal payload.
+        in.body = const_byte_span{ body, max_body };
+        MCT_CHECK_STATUS(encode_txt_msg_plaintext(in, byte_span{ out, sizeof out }, &n), Status::Ok);
+        const Buf seed = hex(payload_vectors::kIdentities[0].seed_hex);
+        const Buf pk   = hex(payload_vectors::kIdentities[1].pubkey_hex);
+        std::uint8_t wire[256];
+        std::size_t  wire_len = 0;
+        MCT_CHECK_STATUS(pair_enc_encrypt(seed.data, pk.data, pk.data[0], 0xe7,
+                                          const_byte_span{ out, n },
+                                          byte_span{ wire, sizeof wire }, &wire_len), Status::Ok);
+        MCT_CHECK_EQ(wire_len, std::size_t{4 + 176});
+    }
+
+    // ---- Decoder: bytes after the NUL, framing errors, stale fields --------
+    //
+    // Micro-vectors: ts 01 00 00 00, a flags byte, body "A", NUL, then
+    // the byte under test, zero-padded to 16 as composite_decrypt yields.
+    {
+        std::uint8_t p[16] = { 0x01, 0, 0, 0, 0x00, 'A', 0x00, 0x07 };
+        TxtMsgPlaintext rt;
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ p, sizeof p }, rt), Status::Ok);
+        // Inline attempt bits 0 and a non-zero byte after the NUL: read as
+        // the (extended) attempt, best-effort per R2.5b.
+        MCT_CHECK(rt.extended_attempt);
+        MCT_CHECK_EQ(static_cast<int>(rt.attempt), 7);
+        MCT_CHECK_EQ(static_cast<int>(rt.flags), 0x00);
+        MCT_CHECK_EQ(rt.body.size, std::size_t{1});
+
+        // Inline attempt bits set: the inline value wins, the byte after
+        // the NUL is not an attempt.
+        p[4] = 0x02;
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ p, sizeof p }, rt), Status::Ok);
+        MCT_CHECK(!rt.extended_attempt);
+        MCT_CHECK_EQ(static_cast<int>(rt.attempt), 2);
+        MCT_CHECK_EQ(static_cast<int>(rt.flags), 0x02);
+
+        // No NUL anywhere: malformed.
+        std::uint8_t nonul[8] = { 1, 0, 0, 0, 0x00, 'a', 'b', 'c' };
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ nonul, sizeof nonul }, rt),
+                         Status::MalformedFrame);
+        // Shorter than the 5-byte header, and an empty span.
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ p, 4 }, rt), Status::MalformedFrame);
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{}, rt), Status::MalformedFrame);
+        // SIGNED_PLAIN (flags 0x08) needs 4 prefix bytes after the header.
+        std::uint8_t sp[16] = { 1, 0, 0, 0, 0x08, 0xAA, 0xBB, 0xCC, 0xDD, 'z', 0x00 };
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ sp, 8 }, rt), Status::MalformedFrame);
+
+        // A reused struct carries nothing over: decode SIGNED, then PLAIN.
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ sp, sizeof sp }, rt), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(rt.sender_prefix[0]), 0xAA);
+        MCT_CHECK_EQ(rt.body.size, std::size_t{1});
+        p[4] = 0x00;
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ p, sizeof p }, rt), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(rt.sender_prefix[0]), 0);
+        // ... and a failed decode leaves a default struct, not the last one.
+        MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ nonul, sizeof nonul }, rt),
+                         Status::MalformedFrame);
+        MCT_CHECK_EQ(static_cast<int>(rt.attempt), 0);
+        MCT_CHECK(!rt.extended_attempt);
+        MCT_CHECK_EQ(rt.timestamp, std::uint32_t{0});
+        MCT_CHECK(rt.body.data == nullptr);
+    }
+
+    // ---- PAIR-ENC size limits ------------------------------------------------
+    //
+    // 184 - 4 header bytes = 180, rounded down to whole blocks = 176.
+    {
+        const Buf seed = hex(payload_vectors::kIdentities[0].seed_hex);
+        const Buf peer = hex(payload_vectors::kIdentities[1].pubkey_hex);
+        std::uint8_t pt[256] = {};
+        std::uint8_t wire[256];
+        std::size_t  n = 0;
+        MCT_CHECK_EQ(kPairEncMaxCiphertext, std::size_t{176});
+        MCT_CHECK_STATUS(pair_enc_encrypt(seed.data, peer.data, peer.data[0], 0xe7,
+                                          const_byte_span{ pt, 176 }, byte_span{ wire, sizeof wire }, &n),
+                         Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{180});
+        MCT_CHECK_STATUS(pair_enc_encrypt(seed.data, peer.data, peer.data[0], 0xe7,
+                                          const_byte_span{ pt, 177 }, byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        MCT_CHECK_STATUS(pair_enc_encrypt(seed.data, peer.data, peer.data[0], 0xe7,
+                                          const_byte_span{ pt, static_cast<std::size_t>(-1) },
+                                          byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        MCT_CHECK_STATUS(pair_enc_encrypt(seed.data, peer.data, peer.data[0], 0xe7,
+                                          const_byte_span{ pt, 16 }, byte_span{ wire, 19 }, &n),
+                         Status::BufferTooSmall);
+
+        PairEncEnvelope env;
+        env.ciphertext = const_byte_span{ pt, 176 };
+        MCT_CHECK_STATUS(encode_pair_enc_envelope(env, byte_span{ wire, sizeof wire }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{180});
+        env.ciphertext = const_byte_span{ pt, 192 };
+        MCT_CHECK_STATUS(encode_pair_enc_envelope(env, byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        env.ciphertext = const_byte_span{ pt, 20 };
+        MCT_CHECK_STATUS(encode_pair_enc_envelope(env, byte_span{ wire, sizeof wire }, &n),
+                         Status::InvalidArgument);
+
+        // Decoder: short and ragged payloads; full re-init on failure.
+        const std::uint8_t p[20] = { 0x7d, 0xe7, 0xAA, 0xBB };
+        MCT_CHECK_STATUS(decode_pair_enc_envelope(const_byte_span{ p, 20 }, env), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(env.mac[1]), 0xBB);
+        MCT_CHECK_STATUS(decode_pair_enc_envelope(const_byte_span{ p, 19 }, env), Status::MalformedFrame);
+        MCT_CHECK_EQ(static_cast<int>(env.mac[1]), 0);
+        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), 0);
+        MCT_CHECK_STATUS(decode_pair_enc_envelope(const_byte_span{ p, 3 }, env), Status::MalformedFrame);
+    }
+
+    // ---- ACK-CRC helper limits ----------------------------------------------
+    //
+    // Expected digests are assembled here from the §14 formula and hashed
+    // through the backend directly, independently of the helpers.
+    {
+        std::uint8_t body[200];
+        for (std::size_t i = 0; i < sizeof body; ++i) body[i] = static_cast<std::uint8_t>(0x20 + i % 90);
+        std::uint8_t pk[32];
+        for (std::size_t i = 0; i < 32; ++i) pk[i] = static_cast<std::uint8_t>(0xA0 + i);
+        const std::uint8_t prefix[4] = { 1, 2, 3, 4 };
+        std::uint8_t crc[4], want[4];
+        std::uint8_t buf[4 + 1 + 4 + 200 + 32];
+
+        // plain: 184 bytes of body is the most a payload field can hold.
+        std::memcpy(buf, "\x10\x20\x30\x40\x05", 5);
+        std::memcpy(buf + 5, body, kMaxPacketPayload);
+        std::memcpy(buf + 5 + kMaxPacketPayload, pk, 32);
+        sha_first4(buf, 5 + kMaxPacketPayload + 32, want);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_plain(0x40302010u, 0x05,
+                                                   const_byte_span{ body, kMaxPacketPayload }, pk, crc),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(crc, 4, want, 4);
+        std::memset(crc, 0xAA, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_plain(0x40302010u, 0x05,
+                                                   const_byte_span{ body, kMaxPacketPayload + 1 }, pk, crc),
+                         Status::PayloadTooLong);
+        const std::uint8_t zero4[4] = {};
+        MCT_CHECK_BYTES_EQ(crc, 4, zero4, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_plain(1, 0, const_byte_span{ nullptr, 3 }, pk, crc),
+                         Status::InvalidArgument);
+        // An empty body is a legal (empty) message.
+        std::memcpy(buf + 5, pk, 32);
+        sha_first4(buf, 5 + 32, want);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_plain(0x40302010u, 0x05, const_byte_span{}, pk, crc),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(crc, 4, want, 4);
+
+        // signed: prefix(4) between flags and body, same body limit.
+        std::memcpy(buf, "\x10\x20\x30\x40\x09", 5);
+        std::memcpy(buf + 5, prefix, 4);
+        std::memcpy(buf + 9, body, kMaxPacketPayload);
+        std::memcpy(buf + 9 + kMaxPacketPayload, pk, 32);
+        sha_first4(buf, 9 + kMaxPacketPayload + 32, want);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_signed(0x40302010u, 0x09, prefix,
+                                                    const_byte_span{ body, kMaxPacketPayload }, pk, crc),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(crc, 4, want, 4);
+        std::memset(crc, 0xAA, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_txt_signed(0x40302010u, 0x09, prefix,
+                                                    const_byte_span{ body, kMaxPacketPayload + 1 }, pk, crc),
+                         Status::PayloadTooLong);
+        MCT_CHECK_BYTES_EQ(crc, 4, zero4, 4);
+
+        // keepalive: needs 9 bytes, hashes exactly the first 9.
+        std::memcpy(buf, body, 9);
+        std::memcpy(buf + 9, pk, 32);
+        sha_first4(buf, 9 + 32, want);
+        std::memset(crc, 0xAA, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_keepalive(const_byte_span{ body, 8 }, pk, crc),
+                         Status::InvalidArgument);
+        MCT_CHECK_BYTES_EQ(crc, 4, zero4, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_keepalive(const_byte_span{}, pk, crc),
+                         Status::InvalidArgument);
+        MCT_CHECK_STATUS(compute_ack_crc_keepalive(const_byte_span{ body, 9 }, pk, crc), Status::Ok);
+        MCT_CHECK_BYTES_EQ(crc, 4, want, 4);
+        MCT_CHECK_STATUS(compute_ack_crc_keepalive(const_byte_span{ body, 16 }, pk, crc), Status::Ok);
+        MCT_CHECK_BYTES_EQ(crc, 4, want, 4);
+        // Hashing 16 bytes instead of 9 would give a different value.
+        std::memcpy(buf, body, 16);
+        std::memcpy(buf + 16, pk, 32);
+        sha_first4(buf, 16 + 32, want);
+        MCT_CHECK(std::memcmp(crc, want, 4) != 0);
+    }
     return mctest::report();
 }

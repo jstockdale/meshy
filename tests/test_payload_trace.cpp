@@ -2,265 +2,297 @@
 //
 // tests/test_payload_trace.cpp
 //
-// Stage 7: §11.12 TRACE codec.  Drives the four synthetic-vector
-// TRACE frames through:
+// §11.12 TRACE codec.  Drives the four synthetic-pack TRACE frames, taken
+// from payload_vectors.inc (generated from the JSON; no hex typed here),
+// and asserts every field the JSON states:
 //
-//   * §6 envelope decode (which in TRACE's case interprets the
-//     path-length byte as a raw cursor and slices K SNR bytes)
-//   * payload decode (tag, auth_code, flags, forward_path)
-//   * trace_at_destination / trace_match_next checks
-//   * trace_path_append for in-flight relay simulation
-//   * payload re-encode -> bytes match
-//   * frame re-encode -> bytes match
+//   * the raw path-length cursor and the SNR log in the path field,
+//     against path_field_hex, snr_log_hex, snr_log_db_x4 and
+//     snr_log_db (times four), and hops_processed;
+//   * tag, auth_code, flags, hash_size_code, hash_size_bytes and the full
+//     forward_path bytes from the payload;
+//   * is_at_destination, and which fixture matches the next entry;
+//   * the §7 packet hash (it covers the cursor byte for TRACE), where a
+//     crypto backend is available;
+//   * payload and frame re-encode to the exact bytes.
 //
-// All four TRACE vectors share tag = 0x12345678 and
-// auth_code = 0xDEADBEEF (originator-pinned in the synth generator).
-// Forward path is `relay -> carl -> bob`.
+// Then the encoder's rejections, the decoder's negatives, and the
+// standalone-path append helper, with hand-built micro-vectors.
 //
-// No crypto needed for TRACE -- it's entirely structural.  Test runs
-// on every backend including NULL.
+// Structural only, so it runs on every backend; the packet hash is
+// skipped under NULL (MESHCORE_TEST_NULL_BACKEND), where SHA-256 aborts.
 
 #include "test_main.h"
+#include "vector_util.h"
 #include "meshcore/meshcore.h"
+#include "payload_vectors.inc"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
 
-using meshcore_lite::byte_span;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::decode_frame;
-using meshcore_lite::decode_trace_payload;
-using meshcore_lite::encode_frame;
-using meshcore_lite::encode_trace_payload;
-using meshcore_lite::Frame;
-using meshcore_lite::PayloadType;
-using meshcore_lite::Status;
-using meshcore_lite::trace_at_destination;
-using meshcore_lite::trace_hash_size_for_code;
-using meshcore_lite::trace_match_next;
-using meshcore_lite::trace_path_append;
-using meshcore_lite::TracePayload;
+using namespace meshcore_lite;
+using vu::Buf;
+using vu::hex;
 
-struct Buf { std::uint8_t data[256]; std::size_t size = 0; };
+#if defined(MESHCORE_TEST_NULL_BACKEND)
+constexpr bool kWithCrypto = false;
+#else
+constexpr bool kWithCrypto = true;
+#endif
 
-Buf hex(const char* h) {
-    Buf b;
-    const std::size_t hlen = std::strlen(h);
-    if (hlen > 2 * sizeof b.data) { std::abort(); }
-    Status s = meshcore_lite::hex_decode(
-        const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
-        byte_span      { b.data, sizeof b.data }, &b.size);
-    if (s != Status::Ok) { std::abort(); }
-    return b;
+void check_int8_list(const Frame& f, const int* list, long count) {
+    if (count < 0) return;                          // not stated
+    MCT_CHECK_EQ(static_cast<long>(f.path.size), count);
+    if (static_cast<long>(f.path.size) != count) return;
+    for (long i = 0; i < count; ++i) {
+        const auto b = static_cast<std::int8_t>(f.path.data[static_cast<std::size_t>(i)]);
+        MCT_CHECK_EQ(static_cast<int>(b), list[i]);
+    }
 }
 
 }  // namespace
 
 int main() {
     // ---- hash-size code irregularity vs §6.4 ------------------------------
-    {
-        // §11.12 says 1, 2, 4 (NOT 1, 2, 3 like §6.4).
-        MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(0)), 1);
-        MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(1)), 2);
-        MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(2)), 4);
-        MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(3)), 0);  // reserved
-    }
+    // §11.12 says 1, 2, 4 (NOT 1, 2, 3 like §6.4); code 3 is reserved.
+    MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(0)), 1);
+    MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(1)), 2);
+    MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(2)), 4);
+    MCT_CHECK_EQ(static_cast<int>(trace_hash_size_for_code(3)), 0);
 
-    // ---- vector 1: trace_originator_3hop_1byte_hashes ---------------------
-    //
-    // raw: 26 00 78563412 efbeadde 00 68ca7d
-    //      header(0x26=route_direct,trace,version_0) plb(0=cursor)
-    //      tag=0x12345678 LE  auth=0xDEADBEEF LE  flags=0
-    //      forward_path=68,ca,7d  (relay,carl,bob)
-    {
-        std::printf("[trace] trace_originator_3hop_1byte_hashes\n");
-        Buf raw = hex("260078563412efbeadde0068ca7d");
-        MCT_CHECK_EQ(raw.size, std::size_t{14});
+    // ---- The four synthetic-pack TRACE frames ------------------------------
+    MCT_CHECK_EQ(payload_vectors::kTraceVecs_count, std::size_t{4});
+    std::size_t snr_lists_checked = 0, at_dest_checked = 0, next_hop_checked = 0;
+    for (std::size_t i = 0; i < payload_vectors::kTraceVecs_count; ++i) {
+        const auto& v = payload_vectors::kTraceVecs[i];
+        std::printf("[trace] %s\n", v.label);
+        const Buf raw = hex(v.raw_frame_hex);
+        MCT_CHECK_EQ(raw.size, v.frame_len);
 
         Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.payload_type),
-                     static_cast<int>(PayloadType::Trace));
-        MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), 0);  // originator
-        MCT_CHECK_EQ(f.path.size, std::size_t{0});               // no SNRs yet
+        MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(f.route_type),   v.route_type);
+        MCT_CHECK_EQ(static_cast<int>(f.payload_type), v.payload_type);
+        MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::Trace));
 
+        // Path side: raw cursor K, and K SNR bytes in the path field.
+        MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), v.path_length_byte_raw);
+        MCT_CHECK_EQ(f.path.size, static_cast<std::size_t>(v.path_length_byte_raw));
+        if (v.path_field_hex) {
+            const Buf want = hex(v.path_field_hex);
+            MCT_CHECK_EQ(f.path.size, want.size);
+            if (want.size == f.path.size && want.size > 0) {
+                MCT_CHECK_BYTES_EQ(f.path.data, f.path.size, want.data, want.size);
+            }
+        }
+        if (v.snr_log_hex) {
+            const Buf want = hex(v.snr_log_hex);
+            MCT_CHECK_EQ(f.path.size, want.size);
+            if (want.size == f.path.size && want.size > 0) {
+                MCT_CHECK_BYTES_EQ(f.path.data, f.path.size, want.data, want.size);
+            }
+        }
+        check_int8_list(f, v.snr_log_db_x4,  v.snr_log_db_x4_count);
+        check_int8_list(f, v.snr_from_db_x4, v.snr_from_db_x4_count);
+        if (v.snr_log_db_x4_count >= 0)  ++snr_lists_checked;
+        if (v.snr_from_db_x4_count >= 0) ++snr_lists_checked;
+        if (v.hops_processed >= 0) {
+            MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), v.hops_processed);
+        }
+
+        if (kWithCrypto) {
+            std::uint8_t h[8];
+            MCT_CHECK_STATUS(packet_hash(f, h), Status::Ok);
+            const Buf want = hex(v.packet_hash_hex);
+            MCT_CHECK_BYTES_EQ(h, sizeof h, want.data, want.size);
+        }
+
+        // Payload side.
         TracePayload tp;
-        s = decode_trace_payload(f.payload, tp);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(tp.tag,       std::uint32_t{0x12345678u});
-        MCT_CHECK_EQ(tp.auth_code, std::uint32_t{0xDEADBEEFu});
-        MCT_CHECK_EQ(static_cast<int>(tp.flags), 0x00);
-        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_code), 0);
-        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_bytes), 1);
-        MCT_CHECK_EQ(tp.forward_path.size, std::size_t{3});
+        MCT_CHECK_STATUS(decode_trace_payload(f.payload, tp), Status::Ok);
+        MCT_CHECK_EQ(tp.tag,       v.tag);
+        MCT_CHECK_EQ(tp.auth_code, v.auth_code);
+        if (v.flags_byte >= 0) MCT_CHECK_EQ(static_cast<int>(tp.flags), v.flags_byte);
+        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_code), v.hash_size_code);
+        MCT_CHECK_EQ(static_cast<int>(tp.flags & 0x03u), v.hash_size_code);
+        if (v.hash_size_bytes >= 0) MCT_CHECK_EQ(static_cast<int>(tp.hash_size_bytes), v.hash_size_bytes);
+        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_bytes), 1 << v.hash_size_code);
+        const Buf fwd = hex(v.forward_path_hex);
+        MCT_CHECK_EQ(tp.forward_path.size, fwd.size);
+        if (tp.forward_path.size == fwd.size && fwd.size > 0) {
+            MCT_CHECK_BYTES_EQ(tp.forward_path.data, tp.forward_path.size, fwd.data, fwd.size);
+        }
 
-        // First forward-path entry should match relay (0x68).
-        const std::uint8_t pk_relay[32] = { 0x68 };
-        MCT_CHECK( trace_match_next(f.path_length_byte, tp, pk_relay));
-        // Doesn't match alice (0xe7).
-        const std::uint8_t pk_alice[32] = { 0xe7 };
-        MCT_CHECK(!trace_match_next(f.path_length_byte, tp, pk_alice));
+        const bool at_dest = trace_at_destination(f.path_length_byte, tp);
+        if (v.is_at_destination >= 0) {
+            MCT_CHECK_EQ(at_dest, v.is_at_destination == 1);
+            ++at_dest_checked;
+        }
 
-        // Originator frame is NOT at destination yet.
-        MCT_CHECK(!trace_at_destination(f.path_length_byte, tp));
+        // The next forward-path entry names exactly one fixture; it, and
+        // no other fixture, matches.
+        if (!at_dest) {
+            const std::size_t off =
+                static_cast<std::size_t>(f.path_length_byte) * tp.hash_size_bytes;
+            std::size_t matches = 0;
+            for (std::size_t k = 0; k < payload_vectors::kIdentities_count; ++k) {
+                const Buf pk = hex(payload_vectors::kIdentities[k].pubkey_hex);
+                const bool names_it =
+                    std::memcmp(fwd.data + off, pk.data, tp.hash_size_bytes) == 0;
+                MCT_CHECK_EQ(trace_match_next(f.path_length_byte, tp, pk.data), names_it);
+                if (names_it) ++matches;
+            }
+            MCT_CHECK_EQ(matches, std::size_t{1});
+            ++next_hop_checked;
+        } else {
+            const Buf pk = hex(payload_vectors::kIdentities[0].pubkey_hex);
+            MCT_CHECK(!trace_match_next(f.path_length_byte, tp, pk.data));
+        }
 
-        // Re-encode payload and full frame; bytes match.
-        std::uint8_t pl[64];
+        // Re-encode payload and frame byte-for-byte.
+        std::uint8_t pl[kMaxPacketPayload];
         std::size_t  pl_len = 0;
-        s = encode_trace_payload(tp, byte_span{ pl, sizeof pl }, &pl_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(pl_len, f.payload.size);
+        MCT_CHECK_STATUS(encode_trace_payload(tp, byte_span{ pl, sizeof pl }, &pl_len), Status::Ok);
         MCT_CHECK_BYTES_EQ(pl, pl_len, f.payload.data, f.payload.size);
-
-        std::uint8_t out_frame[64];
+        std::uint8_t out[kMaxFrameSize];
         std::size_t  out_len = 0;
-        s = encode_frame(f, byte_span{ out_frame, sizeof out_frame }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(out_frame, out_len, raw.data, raw.size);
+        MCT_CHECK_STATUS(encode_frame(f, byte_span{ out, sizeof out }, &out_len), Status::Ok);
+        MCT_CHECK_BYTES_EQ(out, out_len, raw.data, raw.size);
+    }
+    MCT_CHECK(snr_lists_checked >= 2);
+    MCT_CHECK(at_dest_checked >= 1);
+    MCT_CHECK(next_hop_checked >= 2);
+
+    // ---- Encoder rejections ------------------------------------------------
+    //
+    // Hand-built TracePayloads; each case changes one field of a valid
+    // 1-byte-hash payload.
+    {
+        std::uint8_t fp[256];
+        for (std::size_t i = 0; i < sizeof fp; ++i) fp[i] = static_cast<std::uint8_t>(i + 1);
+        std::uint8_t out[256];
+        std::size_t  n = 0;
+
+        TracePayload ok;
+        ok.tag = 0x01020304u;
+        ok.auth_code = 0x05060708u;
+        ok.flags = 0x00;
+        ok.hash_size_code = 0;
+        ok.hash_size_bytes = 1;
+        ok.forward_path = const_byte_span{ fp, 3 };
+        MCT_CHECK_STATUS(encode_trace_payload(ok, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{12});
+
+        TracePayload t = ok;
+        t.flags = 0x04;                       // reserved bit 2 set
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        t = ok; t.flags = 0x80;               // reserved bit 7 set
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        t = ok; t.flags = 0x01;               // flags code 1, field code 0
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        // Reserved code 3 gets the same status on encode as on decode,
+        // whatever hash_size_bytes claims.
+        t = ok; t.flags = 0x03; t.hash_size_code = 3; t.hash_size_bytes = 8;
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::ReservedSizeCode);
+        t.hash_size_bytes = 0;
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::ReservedSizeCode);
+        t = ok; t.flags = 0x01; t.hash_size_code = 1; t.hash_size_bytes = 1;   // 1 << 1 is 2
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        t.hash_size_bytes = 2; t.forward_path = const_byte_span{ fp, 3 };       // ragged: 1.5 entries
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        t.forward_path = const_byte_span{ fp, 4 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::Ok);
+
+        // At most 63 entries ("at most 63 hops"), at every entry size.
+        t = ok; t.forward_path = const_byte_span{ fp, 63 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{9 + 63});
+        t.forward_path = const_byte_span{ fp, 64 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+        t.flags = 0x01; t.hash_size_code = 1; t.hash_size_bytes = 2;
+        t.forward_path = const_byte_span{ fp, 126 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::Ok);
+        t.forward_path = const_byte_span{ fp, 128 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::InvalidArgument);
+
+        // With 4-byte entries the 184-byte payload field binds first:
+        // 9 + 43 * 4 = 181 fits, 9 + 44 * 4 = 185 does not.
+        t.flags = 0x02; t.hash_size_code = 2; t.hash_size_bytes = 4;
+        t.forward_path = const_byte_span{ fp, 172 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{181});
+        t.forward_path = const_byte_span{ fp, 176 };
+        MCT_CHECK_STATUS(encode_trace_payload(t, byte_span{ out, sizeof out }, &n), Status::PayloadTooLong);
+
+        // Output one byte short.
+        MCT_CHECK_STATUS(encode_trace_payload(ok, byte_span{ out, 11 }, &n), Status::BufferTooSmall);
     }
 
-    // ---- vector 2: trace_inflight_after_1hop ------------------------------
-    //
-    // After relay forwarded with SNR_x4 = 32 (= 8 dB).
-    //
-    // raw: 26 01 20 78563412 efbeadde 00 68ca7d
-    //      header(0x26) plb(1) path(0x20) tag/auth/flags/forward_path
+    // ---- Decoder: strict framing, lenient reserved bits, full re-init ------
     {
-        std::printf("[trace] trace_inflight_after_1hop\n");
-        Buf raw = hex("26012078563412efbeadde0068ca7d");
-        MCT_CHECK_EQ(raw.size, std::size_t{15});
-
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), 1);  // K=1
-        MCT_CHECK_EQ(f.path.size, std::size_t{1});
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[0]), 0x20);   // SNR×4 = 32
-
+        // 9-byte header + forward path; flags at offset 8.
+        std::uint8_t p[16] = { 0x78, 0x56, 0x34, 0x12, 0xef, 0xbe, 0xad, 0xde, 0x01,
+                               0x68, 0x46, 0xca };
         TracePayload tp;
-        s = decode_trace_payload(f.payload, tp);
-        MCT_CHECK(s == Status::Ok);
+        // Ragged: 3 forward-path bytes with 2-byte entries.
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 12 }, tp), Status::MalformedFrame);
+        // Reserved size code 3.
+        p[8] = 0x03;
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 12 }, tp), Status::ReservedSizeCode);
+        // 8 bytes: shorter than tag + auth + flags.
+        p[8] = 0x00;
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 8 }, tp), Status::MalformedFrame);
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{}, tp), Status::MalformedFrame);
+        // Exactly 9 bytes: a trace with an empty forward path is well formed.
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 9 }, tp), Status::Ok);
+        MCT_CHECK_EQ(tp.forward_path.size, std::size_t{0});
 
-        // After 1 hop with 1-byte entries, offset = 1 → next forward-path
-        // entry is forward_path[1] = 0xca (carl).  Carl matches; relay
-        // (0x68) doesn't match anymore.
-        const std::uint8_t pk_carl [32] = { 0xca };
-        const std::uint8_t pk_relay[32] = { 0x68 };
-        MCT_CHECK( trace_match_next(f.path_length_byte, tp, pk_carl));
-        MCT_CHECK(!trace_match_next(f.path_length_byte, tp, pk_relay));
-        MCT_CHECK(!trace_at_destination(f.path_length_byte, tp));
+        // Reserved bits are accepted on receive and reported as received.
+        p[8] = 0xF4;   // reserved bits set, code 0
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 12 }, tp), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(tp.flags), 0xF4);
+        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_code), 0);
+        MCT_CHECK_EQ(tp.forward_path.size, std::size_t{3});
+        // ... but the encoder will not send them.
+        std::uint8_t out[32];
+        std::size_t  n = 0;
+        MCT_CHECK_STATUS(encode_trace_payload(tp, byte_span{ out, sizeof out }, &n),
+                         Status::InvalidArgument);
 
-        // Re-encode the frame to confirm it round-trips byte-for-byte.
-        std::uint8_t out_frame[64];
-        std::size_t  out_len = 0;
-        s = encode_frame(f, byte_span{ out_frame, sizeof out_frame }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(out_frame, out_len, raw.data, raw.size);
+        // A failed decode leaves a default struct, not the previous one.
+        p[8] = 0x03;
+        MCT_CHECK_STATUS(decode_trace_payload(const_byte_span{ p, 12 }, tp), Status::ReservedSizeCode);
+        MCT_CHECK_EQ(tp.tag, std::uint32_t{0});
+        MCT_CHECK_EQ(static_cast<int>(tp.flags), 0);
+        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_bytes), 0);
+        MCT_CHECK(tp.forward_path.data == nullptr);
     }
 
-    // ---- vector 3: trace_at_destination_3hops_complete --------------------
-    //
-    // After 3 hops processed.  K=3, offset=3, forward_path_total=3 →
-    // at destination.
-    //
-    // raw: 26 03 20 1c 10 78563412 efbeadde 00 68ca7d
-    //      SNRs are 32, 28, 16 (8.0, 7.0, 4.0 dB).
+    // ---- trace_path_append on a standalone path buffer ---------------------
     {
-        std::printf("[trace] trace_at_destination_3hops_complete\n");
-        Buf raw = hex("2603201c1078563412efbeadde0068ca7d");
-        MCT_CHECK_EQ(raw.size, std::size_t{17});
+        std::uint8_t path[kMaxPath] = {};
+        std::uint8_t cursor = 0;
+        MCT_CHECK_STATUS(trace_path_append(path, sizeof path, cursor, static_cast<std::int8_t>(32)),
+                         Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(cursor), 1);
+        MCT_CHECK_EQ(static_cast<int>(path[0]), 0x20);
+        MCT_CHECK_STATUS(trace_path_append(path, sizeof path, cursor, static_cast<std::int8_t>(-8)),
+                         Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(path[1]), 0xF8);
+        MCT_CHECK_EQ(static_cast<int>(cursor), 2);
 
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), 3);
-        MCT_CHECK_EQ(f.path.size, std::size_t{3});
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[0]), 0x20);
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[1]), 0x1c);
-        MCT_CHECK_EQ(static_cast<int>(f.path.data[2]), 0x10);
-
-        TracePayload tp;
-        s = decode_trace_payload(f.payload, tp);
-        MCT_CHECK(s == Status::Ok);
-
-        // At destination -- no further hop matches needed.
-        MCT_CHECK(trace_at_destination(f.path_length_byte, tp));
-
-        // Re-encode round-trip.
-        std::uint8_t out_frame[64];
-        std::size_t  out_len = 0;
-        s = encode_frame(f, byte_span{ out_frame, sizeof out_frame }, &out_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(out_frame, out_len, raw.data, raw.size);
-    }
-
-    // ---- vector 4: trace_originator_3hop_2byte_hashes ---------------------
-    //
-    // 2-byte hashes (flags=0x01).  Forward path = 6846 ca57 7d59.
-    //
-    // raw: 26 00 78563412 efbeadde 01 6846 ca57 7d59
-    {
-        std::printf("[trace] trace_originator_3hop_2byte_hashes\n");
-        Buf raw = hex("260078563412efbeadde016846ca577d59");
-        MCT_CHECK_EQ(raw.size, std::size_t{17});
-
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.path_length_byte), 0);
-
-        TracePayload tp;
-        s = decode_trace_payload(f.payload, tp);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(tp.flags), 0x01);
-        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_code), 1);
-        MCT_CHECK_EQ(static_cast<int>(tp.hash_size_bytes), 2);
-        MCT_CHECK_EQ(tp.forward_path.size, std::size_t{6});
-
-        // Match next: relay's pubkey starts 0x68, 0x46.
-        const std::uint8_t pk_relay_full[32] = { 0x68, 0x46 };
-        MCT_CHECK(trace_match_next(f.path_length_byte, tp, pk_relay_full));
-
-        // Wrong second byte fails.
-        const std::uint8_t pk_relay_wrong[32] = { 0x68, 0xff };
-        MCT_CHECK(!trace_match_next(f.path_length_byte, tp, pk_relay_wrong));
-    }
-
-    // ---- trace_path_append: simulate a relay forwarding ------------------
-    {
-        // Start from the originator vector's frame; append a 0x20 SNR
-        // byte; the result must equal the in-flight vector's bytes.
-        Buf raw_orig = hex("260078563412efbeadde0068ca7d");
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw_orig.data, raw_orig.size }, f);
-        MCT_CHECK(s == Status::Ok);
-
-        // Build a writable buffer big enough to hold the future path.
-        std::uint8_t scratch[64];
-        std::memcpy(scratch, raw_orig.data, raw_orig.size);
-
-        // The path field starts at offset 2 (header + plb).
-        // path_length_byte_io is at offset 1.
-        std::uint8_t plb = scratch[1];
-        // Append SNR×4 = 32 (= 0x20).  Path lives at scratch + 2.
-        s = trace_path_append(scratch + 2,
-                              /*capacity*/ static_cast<std::size_t>(64 - 2),
-                              plb,
-                              /*snr_x4_byte*/ static_cast<std::int8_t>(32));
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(plb), 1);
-        MCT_CHECK_EQ(static_cast<int>(scratch[2]), 0x20);
-
-        // Note: scratch's payload is now misaligned (we shifted nothing,
-        // appended one byte at offset 2, but the payload at offset 2
-        // didn't shift).  This helper is meant for re-composing the
-        // frame after the path bytes are known to be writable -- the
-        // caller (relay code) handles the buffer layout separately.
-        // We just confirm the append touched the right byte.
+        // The 64th SNR byte fits (§6.5), a 65th does not.
+        cursor = 63;
+        MCT_CHECK_STATUS(trace_path_append(path, sizeof path, cursor, 1), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(cursor), 64);
+        MCT_CHECK_STATUS(trace_path_append(path, sizeof path, cursor, 1), Status::PathTooLong);
+        MCT_CHECK_EQ(static_cast<int>(cursor), 64);
+        // A buffer too small for the next byte.
+        cursor = 4;
+        MCT_CHECK_STATUS(trace_path_append(path, 4, cursor, 1), Status::BufferTooSmall);
+        MCT_CHECK_EQ(static_cast<int>(cursor), 4);
     }
 
     return mctest::report();

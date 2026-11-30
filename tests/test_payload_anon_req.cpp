@@ -2,227 +2,239 @@
 //
 // tests/test_payload_anon_req.cpp
 //
-// Stage 7: §11.1 ANON-ENC envelope + §11.10 ANON_REQ plaintext.
+// §11.1 ANON-ENC envelope + §11.10 ANON_REQ plaintext.
 //
-// Two synthetic vectors:
+// Drives both synthetic-pack ANON_REQ frames (room-server login and
+// repeater login) from payload_vectors.inc (generated from the JSON; no
+// hex typed here): frame ground truth, dest_hash, the sender's long-term
+// public key in the clear, decryption with the pinned secret and from the
+// recipient's seed, every plaintext field, and re-encode plus re-encrypt
+// (with the pinned secret and one-shot from the sender's seed) to the
+// exact on-air payload.
 //
-//   anon_req_room_login_carl_to_bob       carl logs into bob's room
-//                                          server with password "testpass"
-//                                          (room-login plaintext)
-//   anon_req_repeater_login_carl_to_relay carl logs into relay's repeater
-//                                          with password "repeaterpw"
-//                                          (repeater-login plaintext)
+// Then the size limits (an ANON-ENC payload carries at most 144
+// ciphertext bytes) and the plaintext codecs' rejections, with hand-built
+// micro-vectors.
 //
-// Decryption uses the pinned shared_secret_hex from the JSON, so this
-// test does NOT call x25519_ecdh_from_ed25519 -- it goes straight to
-// composite_decrypt.  Runs on OPENSSL and MBEDTLS.
+// Needs SHA-256 / HMAC / AES / X25519; not built under NULL.
 
 #include "test_main.h"
+#include "vector_util.h"
 #include "meshcore/meshcore.h"
+#include "payload_vectors.inc"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
-namespace {
-
-using meshcore_lite::AnonEncEnvelope;
-using meshcore_lite::AnonReqRepeaterLoginPlaintext;
-using meshcore_lite::AnonReqRoomLoginPlaintext;
-using meshcore_lite::byte_span;
-using meshcore_lite::composite_decrypt;
-using meshcore_lite::composite_encrypt;
-using meshcore_lite::const_byte_span;
-using meshcore_lite::decode_anon_enc_envelope;
-using meshcore_lite::decode_anon_req_repeater_login;
-using meshcore_lite::decode_anon_req_room_login;
-using meshcore_lite::decode_frame;
-using meshcore_lite::encode_anon_enc_envelope;
-using meshcore_lite::encode_anon_req_repeater_login;
-using meshcore_lite::encode_anon_req_room_login;
-using meshcore_lite::Frame;
-using meshcore_lite::PayloadType;
-using meshcore_lite::Status;
-
-struct Buf { std::uint8_t data[256]; std::size_t size = 0; };
-
-Buf hex(const char* h) {
-    Buf b;
-    const std::size_t hlen = std::strlen(h);
-    if (hlen > 2 * sizeof b.data) {
-        std::fprintf(stderr, "hex too long\n"); std::abort();
-    }
-    Status s = meshcore_lite::hex_decode(
-        const_byte_span{ reinterpret_cast<const std::uint8_t*>(h), hlen },
-        byte_span      { b.data, sizeof b.data }, &b.size);
-    if (s != Status::Ok) { std::fprintf(stderr, "hex_decode fail: %s\n", h); std::abort(); }
-    return b;
-}
-
-}  // namespace
-
 int main() {
-    constexpr const char* kCarlPubkeyHex =
-        "ca57eed30e4a7274ef4c648f56f58f880b20d2ca25725d9e5c13c83c08c09aeb";
+    using namespace meshcore_lite;
+    using vu::Buf;
+    using vu::hex;
+    using vu::u8;
 
-    // ---- room-login vector: carl -> bob ----------------------------------
-    {
-        std::printf("[anon]  anon_req_room_login_carl_to_bob\n");
-
-        const char* raw_hex =
-            "1d00"   // header(0x1d=route_flood,payload_anon_req,version_0) + plb(0)
-            "7d"     // dest_hash (bob)
-            "ca57eed30e4a7274ef4c648f56f58f880b20d2ca25725d9e5c13c83c08c09aeb"
-            "ca25"   // mac
-            "725d9e5c13c83c08c09aebb9d718a7ac3bc183e375086deaf82bfa6761f72cf2"
-            "95cc04767b70a531573a09c2b4";  // ciphertext
-
-        // Use the actual JSON value directly to avoid copy-paste errors.
-        const char* canonical_raw =
-            "1d007dca57eed30e4a7274ef4c648f56f58f880b20d2ca25725d9e5c13c83c08c09ae"
-            "bb9d718a7ac3bc183e375086deaf82bfa6761f72cf295cc04767b70a531573a09c2b4";
-
-        // Sanity: the manually concatenated and the canonical hex must
-        // be identical.  (Defensive against copy-paste drift.)
-        (void)raw_hex;
-        Buf raw = hex(canonical_raw);
-        MCT_CHECK_EQ(raw.size, std::size_t{69});
+    MCT_CHECK_EQ(payload_vectors::kAnonVecs_count, std::size_t{2});
+    std::size_t room_seen = 0, repeater_seen = 0;
+    for (std::size_t i = 0; i < payload_vectors::kAnonVecs_count; ++i) {
+        const auto& v = payload_vectors::kAnonVecs[i];
+        std::printf("[anon]  %s\n", v.frame.label);
+        const Buf raw    = hex(v.frame.raw_frame_hex);
+        const Buf secret = hex(v.shared_secret_hex);
+        const auto& snd  = payload_vectors::kIdentities[v.sender];
+        const auto& rcp  = payload_vectors::kIdentities[v.recipient];
+        const Buf snd_pk = hex(snd.pubkey_hex), snd_seed = hex(snd.seed_hex);
+        const Buf rcp_pk = hex(rcp.pubkey_hex), rcp_seed = hex(rcp.seed_hex);
+        const Buf json_sender_pk = hex(v.sender_pubkey_hex);
 
         Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.payload_type),
-                     static_cast<int>(PayloadType::AnonReq));
+        MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::AnonReq));
+        vu::check_frame(v.frame, raw, f, /*with_crypto=*/true);
 
         AnonEncEnvelope env;
-        s = decode_anon_enc_envelope(f.payload, env);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), 0x7d);   // bob
+        MCT_CHECK_STATUS(decode_anon_enc_envelope(f.payload, env), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), v.dest_hash);
+        MCT_CHECK_EQ(static_cast<int>(rcp_pk.data[0]), v.dest_hash);
+        MCT_CHECK_BYTES_EQ(env.sender_pubkey, 32, json_sender_pk.data, json_sender_pk.size);
+        MCT_CHECK_BYTES_EQ(env.sender_pubkey, 32, snd_pk.data, snd_pk.size);
 
-        Buf carl_pk = hex(kCarlPubkeyHex);
-        MCT_CHECK_BYTES_EQ(env.sender_pubkey, 32, carl_pk.data, 32);
+        std::uint8_t padded[256];
+        std::size_t  padded_len = 0;
+        MCT_CHECK_STATUS(composite_decrypt(secret.data, env.ciphertext, env.mac,
+                                           byte_span{ padded, sizeof padded }, &padded_len),
+                         Status::Ok);
+        std::uint8_t from_seed[256];
+        std::size_t  from_seed_len = 0;
+        MCT_CHECK_STATUS(anon_enc_decrypt(rcp_seed.data, f.payload,
+                                          byte_span{ from_seed, sizeof from_seed }, &from_seed_len),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(from_seed, from_seed_len, padded, padded_len);
 
-        // Decrypt with the pinned shared secret.
-        Buf shared = hex(
-            "ddb8b19938ed3b2512ab93be0cdaa70f308bc28618ba690fbc0d8612b6970b6f");
-        std::uint8_t padded_pt[256];
-        std::size_t  padded_pt_len = 0;
-        s = composite_decrypt(
-            shared.data,
-            env.ciphertext,
-            env.mac,
-            byte_span{ padded_pt, sizeof padded_pt },
-            &padded_pt_len);
-        MCT_CHECK(s == Status::Ok);
-
-        AnonReqRoomLoginPlaintext pt;
-        s = decode_anon_req_room_login(
-            const_byte_span{ padded_pt, padded_pt_len }, pt);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(pt.timestamp, std::uint32_t{1730000000u});
-        MCT_CHECK_EQ(pt.sync_since, std::uint32_t{0u});
-        MCT_CHECK_EQ(pt.password.size, std::size_t{8});
-        MCT_CHECK_BYTES_EQ(pt.password.data, 8,
-                           reinterpret_cast<const std::uint8_t*>("testpass"), 8);
-
-        // Re-encode plaintext and re-encrypt; envelope bytes must match.
-        std::uint8_t pt_buf[64];
+        std::uint8_t pt_buf[256];
         std::size_t  pt_len = 0;
-        s = encode_anon_req_room_login(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len);
-        MCT_CHECK(s == Status::Ok);
+        const std::size_t pwlen = std::strlen(v.password);
+        if (v.is_room_login) {
+            ++room_seen;
+            AnonReqRoomLoginPlaintext pt;
+            MCT_CHECK_STATUS(decode_anon_req_room_login(const_byte_span{ padded, padded_len }, pt),
+                             Status::Ok);
+            MCT_CHECK_EQ(pt.timestamp,  v.timestamp);
+            MCT_CHECK_EQ(pt.sync_since, v.sync_since);
+            MCT_CHECK_EQ(pt.password.size, pwlen);
+            MCT_CHECK_BYTES_EQ(pt.password.data, pt.password.size, u8(v.password), pwlen);
+            MCT_CHECK_STATUS(encode_anon_req_room_login(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len),
+                             Status::Ok);
+        } else {
+            ++repeater_seen;
+            AnonReqRepeaterLoginPlaintext pt;
+            MCT_CHECK_STATUS(decode_anon_req_repeater_login(const_byte_span{ padded, padded_len }, pt),
+                             Status::Ok);
+            MCT_CHECK_EQ(pt.timestamp, v.timestamp);
+            MCT_CHECK_EQ(pt.password.size, pwlen);
+            MCT_CHECK_BYTES_EQ(pt.password.data, pt.password.size, u8(v.password), pwlen);
+            MCT_CHECK_STATUS(encode_anon_req_repeater_login(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len),
+                             Status::Ok);
+        }
+        MCT_CHECK_BYTES_EQ(pt_buf, pt_len, padded, pt_len);
+        for (std::size_t k = pt_len; k < padded_len; ++k) MCT_CHECK_EQ(static_cast<int>(padded[k]), 0);
 
-        std::uint8_t ct_buf[64];
-        std::uint8_t mac_buf[2] = {};
+        // Re-encrypt with the pinned secret, through the envelope encoder.
+        std::uint8_t ct[256], mac[2];
         std::size_t  ct_len = 0;
-        s = composite_encrypt(
-            shared.data,
-            const_byte_span{ pt_buf, pt_len },
-            byte_span      { ct_buf, sizeof ct_buf },
-            mac_buf,
-            &ct_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(ct_len, env.ciphertext.size);
-        MCT_CHECK_BYTES_EQ(ct_buf, ct_len, env.ciphertext.data, env.ciphertext.size);
-        MCT_CHECK_BYTES_EQ(mac_buf, 2, env.mac, 2);
-
+        MCT_CHECK_STATUS(composite_encrypt(secret.data, const_byte_span{ pt_buf, pt_len },
+                                           byte_span{ ct, sizeof ct }, mac, &ct_len), Status::Ok);
         AnonEncEnvelope re;
         re.dest_hash = env.dest_hash;
         std::memcpy(re.sender_pubkey, env.sender_pubkey, 32);
-        re.mac[0] = mac_buf[0];
-        re.mac[1] = mac_buf[1];
-        re.ciphertext = const_byte_span{ ct_buf, ct_len };
+        re.mac[0] = mac[0];
+        re.mac[1] = mac[1];
+        re.ciphertext = const_byte_span{ ct, ct_len };
+        std::uint8_t wire[256];
+        std::size_t  wire_len = 0;
+        MCT_CHECK_STATUS(encode_anon_enc_envelope(re, byte_span{ wire, sizeof wire }, &wire_len),
+                         Status::Ok);
+        MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
 
-        std::uint8_t out_payload[128];
-        std::size_t  out_payload_len = 0;
-        s = encode_anon_enc_envelope(re,
-                                     byte_span{ out_payload, sizeof out_payload },
-                                     &out_payload_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(out_payload, out_payload_len,
-                           f.payload.data, f.payload.size);
+        // And one-shot from the sender's seed.
+        MCT_CHECK_STATUS(anon_enc_encrypt(snd_seed.data, snd_pk.data, rcp_pk.data, rcp_pk.data[0],
+                                          const_byte_span{ pt_buf, pt_len },
+                                          byte_span{ wire, sizeof wire }, &wire_len), Status::Ok);
+        MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
     }
+    MCT_CHECK_EQ(room_seen, std::size_t{1});
+    MCT_CHECK_EQ(repeater_seen, std::size_t{1});
 
-    // ---- repeater-login vector: carl -> relay ----------------------------
+    // ---- ANON-ENC size limits ---------------------------------------------
+    //
+    // 184 - 35 header bytes = 149, rounded down to whole blocks = 144.
     {
-        std::printf("[anon]  anon_req_repeater_login_carl_to_relay\n");
-
-        const char* canonical_raw =
-            "1d0068ca57eed30e4a7274ef4c648f56f58f880b20d2ca25725d9e5c13c83c08c09ae"
-            "be093dafeeb8a0794e7875690578f8738832f";
-        Buf raw = hex(canonical_raw);
-        MCT_CHECK_EQ(raw.size, std::size_t{53});
-
-        Frame f;
-        Status s = decode_frame(const_byte_span{ raw.data, raw.size }, f);
-        MCT_CHECK(s == Status::Ok);
+        const Buf seed = hex(payload_vectors::kIdentities[2].seed_hex);
+        const Buf me   = hex(payload_vectors::kIdentities[2].pubkey_hex);
+        const Buf peer = hex(payload_vectors::kIdentities[1].pubkey_hex);
+        std::uint8_t pt[256] = {};
+        std::uint8_t wire[256];
+        std::size_t  n = 0;
+        MCT_CHECK_EQ(kAnonEncMaxCiphertext, std::size_t{144});
+        MCT_CHECK_STATUS(anon_enc_encrypt(seed.data, me.data, peer.data, peer.data[0],
+                                          const_byte_span{ pt, 144 }, byte_span{ wire, sizeof wire }, &n),
+                         Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{35 + 144});
+        MCT_CHECK_STATUS(anon_enc_encrypt(seed.data, me.data, peer.data, peer.data[0],
+                                          const_byte_span{ pt, 145 }, byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        MCT_CHECK_STATUS(anon_enc_encrypt(seed.data, me.data, peer.data, peer.data[0],
+                                          const_byte_span{ pt, static_cast<std::size_t>(-1) },
+                                          byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        MCT_CHECK_STATUS(anon_enc_encrypt(seed.data, me.data, peer.data, peer.data[0],
+                                          const_byte_span{ pt, 16 }, byte_span{ wire, 50 }, &n),
+                         Status::BufferTooSmall);
 
         AnonEncEnvelope env;
-        s = decode_anon_enc_envelope(f.payload, env);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), 0x68);   // relay
+        env.ciphertext = const_byte_span{ pt, 144 };
+        MCT_CHECK_STATUS(encode_anon_enc_envelope(env, byte_span{ wire, sizeof wire }, &n), Status::Ok);
+        env.ciphertext = const_byte_span{ pt, 160 };
+        MCT_CHECK_STATUS(encode_anon_enc_envelope(env, byte_span{ wire, sizeof wire }, &n),
+                         Status::PayloadTooLong);
+        env.ciphertext = const_byte_span{ pt, 17 };
+        MCT_CHECK_STATUS(encode_anon_enc_envelope(env, byte_span{ wire, sizeof wire }, &n),
+                         Status::InvalidArgument);
 
-        Buf carl_pk = hex(kCarlPubkeyHex);
-        MCT_CHECK_BYTES_EQ(env.sender_pubkey, 32, carl_pk.data, 32);
+        // Decoder: short and ragged payloads; full re-init on failure.
+        std::uint8_t p[35 + 16] = { 0x7d, 0x11 };
+        MCT_CHECK_STATUS(decode_anon_enc_envelope(const_byte_span{ p, sizeof p }, env), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(env.sender_pubkey[0]), 0x11);
+        MCT_CHECK_STATUS(decode_anon_enc_envelope(const_byte_span{ p, sizeof p - 1 }, env),
+                         Status::MalformedFrame);
+        MCT_CHECK_EQ(static_cast<int>(env.sender_pubkey[0]), 0);
+        MCT_CHECK_EQ(static_cast<int>(env.dest_hash), 0);
+        MCT_CHECK_STATUS(decode_anon_enc_envelope(const_byte_span{ p, 34 }, env), Status::MalformedFrame);
+    }
 
-        Buf shared = hex(
-            "91949720896c992ff9f7317c8f3c9a316fd59c8123cd9798ffdd4631e620154f");
-        std::uint8_t padded_pt[256];
-        std::size_t  padded_pt_len = 0;
-        s = composite_decrypt(
-            shared.data,
-            env.ciphertext,
-            env.mac,
-            byte_span{ padded_pt, sizeof padded_pt },
-            &padded_pt_len);
-        MCT_CHECK(s == Status::Ok);
+    // ---- Login plaintexts: rejections and limits ---------------------------
+    {
+        std::uint8_t pw[200];
+        std::memset(pw, 'p', sizeof pw);
+        std::uint8_t out[256];
+        std::size_t  n = 0;
 
-        AnonReqRepeaterLoginPlaintext pt;
-        s = decode_anon_req_repeater_login(
-            const_byte_span{ padded_pt, padded_pt_len }, pt);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_EQ(pt.timestamp, std::uint32_t{1730000000u});
-        MCT_CHECK_EQ(pt.password.size, std::size_t{10});
-        MCT_CHECK_BYTES_EQ(pt.password.data, 10,
-                           reinterpret_cast<const std::uint8_t*>("repeaterpw"), 10);
+        // Room login: 8 + password + NUL <= 144, so at most 135 bytes.
+        AnonReqRoomLoginPlaintext room;
+        room.password = const_byte_span{ pw, 135 };
+        MCT_CHECK_STATUS(encode_anon_req_room_login(room, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{144});
+        room.password = const_byte_span{ pw, 136 };
+        MCT_CHECK_STATUS(encode_anon_req_room_login(room, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        room.password = const_byte_span{ pw, static_cast<std::size_t>(-1) };
+        MCT_CHECK_STATUS(encode_anon_req_room_login(room, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        // A NUL inside the password would end it early on receive.
+        const std::uint8_t nul_pw[4] = { 'a', 0x00, 'b', 'c' };
+        room.password = const_byte_span{ nul_pw, sizeof nul_pw };
+        MCT_CHECK_STATUS(encode_anon_req_room_login(room, byte_span{ out, sizeof out }, &n),
+                         Status::InvalidArgument);
+        room.password = const_byte_span{ pw, 3 };
+        MCT_CHECK_STATUS(encode_anon_req_room_login(room, byte_span{ out, 11 }, &n), Status::BufferTooSmall);
 
-        // Re-encode + re-encrypt round-trip.
-        std::uint8_t pt_buf[64];
-        std::size_t  pt_len = 0;
-        s = encode_anon_req_repeater_login(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len);
-        MCT_CHECK(s == Status::Ok);
+        // Repeater login: 4 + password + NUL <= 144, so at most 139 bytes.
+        AnonReqRepeaterLoginPlaintext rep;
+        rep.password = const_byte_span{ pw, 139 };
+        MCT_CHECK_STATUS(encode_anon_req_repeater_login(rep, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{144});
+        rep.password = const_byte_span{ pw, 140 };
+        MCT_CHECK_STATUS(encode_anon_req_repeater_login(rep, byte_span{ out, sizeof out }, &n),
+                         Status::PayloadTooLong);
+        rep.password = const_byte_span{ nul_pw, sizeof nul_pw };
+        MCT_CHECK_STATUS(encode_anon_req_repeater_login(rep, byte_span{ out, sizeof out }, &n),
+                         Status::InvalidArgument);
+        // An empty password is legal and round-trips.
+        rep.timestamp = 7;
+        rep.password = const_byte_span{};
+        MCT_CHECK_STATUS(encode_anon_req_repeater_login(rep, byte_span{ out, sizeof out }, &n), Status::Ok);
+        MCT_CHECK_EQ(n, std::size_t{5});
+        std::uint8_t padded[16] = {};
+        std::memcpy(padded, out, n);
+        AnonReqRepeaterLoginPlaintext rt;
+        MCT_CHECK_STATUS(decode_anon_req_repeater_login(const_byte_span{ padded, sizeof padded }, rt),
+                         Status::Ok);
+        MCT_CHECK_EQ(rt.timestamp, std::uint32_t{7});
+        MCT_CHECK_EQ(rt.password.size, std::size_t{0});
 
-        std::uint8_t ct_buf[64];
-        std::uint8_t mac_buf[2] = {};
-        std::size_t  ct_len = 0;
-        s = composite_encrypt(
-            shared.data,
-            const_byte_span{ pt_buf, pt_len },
-            byte_span      { ct_buf, sizeof ct_buf },
-            mac_buf,
-            &ct_len);
-        MCT_CHECK(s == Status::Ok);
-        MCT_CHECK_BYTES_EQ(ct_buf, ct_len, env.ciphertext.data, env.ciphertext.size);
-        MCT_CHECK_BYTES_EQ(mac_buf, 2, env.mac, 2);
+        // Decoders: no NUL is malformed, and a failed decode leaves a
+        // default struct.
+        std::uint8_t nonul[12];
+        std::memset(nonul, 'x', sizeof nonul);
+        MCT_CHECK_STATUS(decode_anon_req_repeater_login(const_byte_span{ nonul, sizeof nonul }, rt),
+                         Status::MalformedFrame);
+        MCT_CHECK_EQ(rt.timestamp, std::uint32_t{0});
+        MCT_CHECK(rt.password.data == nullptr);
+        AnonReqRoomLoginPlaintext rr;
+        MCT_CHECK_STATUS(decode_anon_req_room_login(const_byte_span{ padded, sizeof padded }, rr), Status::Ok);
+        MCT_CHECK_STATUS(decode_anon_req_room_login(const_byte_span{ nonul, sizeof nonul }, rr),
+                         Status::MalformedFrame);
+        MCT_CHECK_EQ(rr.timestamp, std::uint32_t{0});
+        MCT_CHECK_EQ(rr.sync_since, std::uint32_t{0});
+        MCT_CHECK_STATUS(decode_anon_req_room_login(const_byte_span{ nonul, 7 }, rr), Status::MalformedFrame);
     }
 
     return mctest::report();
