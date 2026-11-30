@@ -1,0 +1,88 @@
+{
+  "varints": [
+    {
+      "value": 0,
+      "encoded_hex": "00"
+    },
+    {
+      "value": 1,
+      "encoded_hex": "01"
+    },
+    {
+      "value": 127,
+      "encoded_hex": "7f"
+    },
+    {
+      "value": 128,
+      "encoded_hex": "8001"
+    },
+    {
+      "value": 16383,
+      "encoded_hex": "ff7f"
+    },
+    {
+      "value": 16384,
+      "encoded_hex": "808001"
+    },
+    {
+      "value": 4294967295,
+      "encoded_hex": "ffffffff0f"
+    },
+    {
+      "value": 18446744073709551615,
+      "encoded_hex": "ffffffffffffffffff01"
+    }
+  ],
+  "zigzag_int32": [
+    {
+      "value_signed": 0,
+      "encoded_unsigned": 0
+    },
+    {
+      "value_signed": -1,
+      "encoded_unsigned": 1
+    },
+    {
+      "value_signed": 1,
+      "encoded_unsigned": 2
+    },
+    {
+      "value_signed": -2,
+      "encoded_unsigned": 3
+    },
+    {
+      "value_signed": 2,
+      "encoded_unsigned": 4
+    },
+    {
+      "value_signed": 2147483647,
+      "encoded_unsigned": 4294967294
+    },
+    {
+      "value_signed": -2147483648,
+      "encoded_unsigned": 4294967295
+    }
+  ],
+  "tags": [
+    {
+      "field": 1,
+      "wire": 0,
+      "expected_hex": "08"
+    },
+    {
+      "field": 15,
+      "wire": 2,
+      "expected_hex": "7a"
+    },
+    {
+      "field": 16,
+      "wire": 2,
+      "expected_hex": "8201"
+    },
+    {
+      "field": 9,
+      "wire": 0,
+      "expected_hex": "48"
+    }
+  ]
+}

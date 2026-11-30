@@ -1,0 +1,67 @@
+{
+  "vectors": [
+    {
+      "name": "empty",
+      "raw_hex": "",
+      "raw_len": 0,
+      "expected_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_length": 0
+    },
+    {
+      "name": "short_idx_0",
+      "raw_hex": "00",
+      "raw_len": 1,
+      "expected_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_length": 0
+    },
+    {
+      "name": "short_idx_1",
+      "raw_hex": "01",
+      "raw_len": 1,
+      "expected_key_hex": "d4f1bb3a20290759f0bcffabcf4e690100000000000000000000000000000000",
+      "expected_length": 16
+    },
+    {
+      "name": "short_idx_2",
+      "raw_hex": "02",
+      "raw_len": 1,
+      "expected_key_hex": "d4f1bb3a20290759f0bcffabcf4e690200000000000000000000000000000000",
+      "expected_length": 16
+    },
+    {
+      "name": "short_idx_255",
+      "raw_hex": "ff",
+      "raw_len": 1,
+      "expected_key_hex": "d4f1bb3a20290759f0bcffabcf4e69ff00000000000000000000000000000000",
+      "expected_length": 16
+    },
+    {
+      "name": "aes128_14bytes",
+      "raw_hex": "000102030405060708090a0b0c0d",
+      "raw_len": 14,
+      "expected_key_hex": "000102030405060708090a0b0c0d000000000000000000000000000000000000",
+      "expected_length": 16
+    },
+    {
+      "name": "aes128_16bytes",
+      "raw_hex": "000102030405060708090a0b0c0d0e0f",
+      "raw_len": 16,
+      "expected_key_hex": "000102030405060708090a0b0c0d0e0f00000000000000000000000000000000",
+      "expected_length": 16
+    },
+    {
+      "name": "aes256_24bytes",
+      "raw_hex": "000102030405060708090a0b0c0d0e0f1011121314151617",
+      "raw_len": 24,
+      "expected_key_hex": "000102030405060708090a0b0c0d0e0f10111213141516170000000000000000",
+      "expected_length": 32
+    },
+    {
+      "name": "aes256_32bytes",
+      "raw_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw_len": 32,
+      "expected_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expected_length": 32
+    }
+  ]
+}

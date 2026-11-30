@@ -1,0 +1,124 @@
+{
+  "vectors": [
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 16,
+      "expected_airtime_ms": 354
+    },
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 32,
+      "expected_airtime_ms": 477
+    },
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 64,
+      "expected_airtime_ms": 723
+    },
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 128,
+      "expected_airtime_ms": 1214
+    },
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 240,
+      "expected_airtime_ms": 2034
+    },
+    {
+      "preset": "MODEM_LONG_FAST",
+      "total_bytes": 255,
+      "expected_airtime_ms": 2157
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 16,
+      "expected_airtime_ms": 1974
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 32,
+      "expected_airtime_ms": 2761
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 64,
+      "expected_airtime_ms": 4334
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 128,
+      "expected_airtime_ms": 7741
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 240,
+      "expected_airtime_ms": 13509
+    },
+    {
+      "preset": "MODEM_LONG_SLOW",
+      "total_bytes": 255,
+      "expected_airtime_ms": 14295
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 16,
+      "expected_airtime_ms": 30
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 32,
+      "expected_airtime_ms": 40
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 64,
+      "expected_airtime_ms": 63
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 128,
+      "expected_airtime_ms": 112
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 240,
+      "expected_airtime_ms": 194
+    },
+    {
+      "preset": "MODEM_SHORT_FAST",
+      "total_bytes": 255,
+      "expected_airtime_ms": 204
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 16,
+      "expected_airtime_ms": 987
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 32,
+      "expected_airtime_ms": 1511
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 64,
+      "expected_airtime_ms": 2429
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 128,
+      "expected_airtime_ms": 4264
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 240,
+      "expected_airtime_ms": 7541
+    },
+    {
+      "preset": "MODEM_LONG_MODERATE",
+      "total_bytes": 255,
+      "expected_airtime_ms": 7934
+    }
+  ]
+}

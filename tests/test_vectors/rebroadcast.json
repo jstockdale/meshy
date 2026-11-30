@@ -1,0 +1,78 @@
+{
+  "our_node": 3405643777,
+  "scenarios": [
+    {
+      "name": "normal_client_relay",
+      "packet": {
+        "from": 34,
+        "to": 51,
+        "hop_limit": 3,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT",
+      "seen_before": false,
+      "expected_should_rebroadcast": true,
+      "expected_relay_hop_limit": 2
+    },
+    {
+      "name": "hop_limit_zero",
+      "packet": {
+        "from": 34,
+        "to": 51,
+        "hop_limit": 0,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT",
+      "seen_before": false,
+      "expected_should_rebroadcast": false
+    },
+    {
+      "name": "addressed_to_us",
+      "packet": {
+        "from": 34,
+        "to": 3405643777,
+        "hop_limit": 3,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT",
+      "seen_before": false,
+      "expected_should_rebroadcast": false
+    },
+    {
+      "name": "from_us",
+      "packet": {
+        "from": 3405643777,
+        "to": 4294967295,
+        "hop_limit": 3,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT",
+      "seen_before": false,
+      "expected_should_rebroadcast": false
+    },
+    {
+      "name": "client_mute_never_relays",
+      "packet": {
+        "from": 34,
+        "to": 51,
+        "hop_limit": 3,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT_MUTE",
+      "seen_before": false,
+      "expected_should_rebroadcast": false
+    },
+    {
+      "name": "duplicate_not_relayed",
+      "packet": {
+        "from": 34,
+        "to": 51,
+        "hop_limit": 3,
+        "id": 43690
+      },
+      "role": "ROLE_CLIENT",
+      "seen_before": true,
+      "expected_should_rebroadcast": false
+    }
+  ]
+}

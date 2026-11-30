@@ -1,0 +1,39 @@
+{
+  "vectors": [
+    {
+      "name": "default_LongFast_with_default_psk",
+      "effective_name": "LongFast",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_length": 16,
+      "expected_hash_byte": 8
+    },
+    {
+      "name": "default_LongFast_no_psk",
+      "effective_name": "LongFast",
+      "key_hex": "",
+      "key_length": 0,
+      "expected_hash_byte": 10
+    },
+    {
+      "name": "custom_Foo_with_default_psk",
+      "effective_name": "Foo",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_length": 16,
+      "expected_hash_byte": 68
+    },
+    {
+      "name": "custom_admin_no_psk",
+      "effective_name": "admin",
+      "key_hex": "",
+      "key_length": 0,
+      "expected_hash_byte": 111
+    },
+    {
+      "name": "MediumFast_with_short_idx_2_psk",
+      "effective_name": "MediumFast",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6902",
+      "key_length": 16,
+      "expected_hash_byte": 28
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "max_history": 100,
+  "scenarios": [
+    {
+      "name": "single_insert_then_lookup",
+      "ops": [
+        {
+          "op": "lookup",
+          "sender": 17,
+          "id": 43690,
+          "expect_seen": false
+        },
+        {
+          "op": "insert",
+          "sender": 17,
+          "id": 43690,
+          "hop_limit": 3
+        },
+        {
+          "op": "lookup",
+          "sender": 17,
+          "id": 43690,
+          "expect_seen": true
+        }
+      ]
+    },
+    {
+      "name": "different_sender_same_id",
+      "ops": [
+        {
+          "op": "insert",
+          "sender": 17,
+          "id": 43690,
+          "hop_limit": 3
+        },
+        {
+          "op": "lookup",
+          "sender": 34,
+          "id": 43690,
+          "expect_seen": false
+        }
+      ]
+    },
+    {
+      "name": "id_zero_never_stored",
+      "ops": [
+        {
+          "op": "insert",
+          "sender": 17,
+          "id": 0,
+          "hop_limit": 3
+        },
+        {
+          "op": "lookup",
+          "sender": 17,
+          "id": 0,
+          "expect_seen": false
+        }
+      ]
+    },
+    {
+      "name": "ring_eviction_at_capacity",
+      "ops": [
+        {
+          "op": "insert_many",
+          "count": 100,
+          "sender_base": 268435456,
+          "id_base": 4096
+        },
+        {
+          "op": "lookup",
+          "sender": 268435456,
+          "id": 4096,
+          "expect_seen": true,
+          "comment": "first entry still present"
+        },
+        {
+          "op": "insert",
+          "sender": 536870912,
+          "id": 8192,
+          "hop_limit": 3
+        },
+        {
+          "op": "lookup",
+          "sender": 268435456,
+          "id": 4096,
+          "expect_seen": false,
+          "comment": "first entry evicted by 101st insert"
+        }
+      ]
+    }
+  ]
+}

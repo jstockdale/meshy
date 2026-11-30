@@ -1,0 +1,100 @@
+{
+  "vectors": [
+    {
+      "name": "basic",
+      "to": 4294967295,
+      "from": 305419896,
+      "id": 3735928559,
+      "hop_limit": 3,
+      "hop_start": 3,
+      "want_ack": false,
+      "via_mqtt": false,
+      "channel_hash": 66,
+      "next_hop": 0,
+      "relay_node": 0,
+      "payload_hex": "",
+      "expected_frame_hex": "ffffffff78563412efbeadde63420000"
+    },
+    {
+      "name": "all_flags_set",
+      "to": 2147483649,
+      "from": 2147483650,
+      "id": 3,
+      "hop_limit": 7,
+      "hop_start": 7,
+      "want_ack": true,
+      "via_mqtt": true,
+      "channel_hash": 255,
+      "next_hop": 171,
+      "relay_node": 205,
+      "payload_hex": "",
+      "expected_frame_hex": "010000800200008003000000ffffabcd"
+    },
+    {
+      "name": "hop_limit_zero",
+      "to": 269488144,
+      "from": 538976288,
+      "id": 808464432,
+      "hop_limit": 0,
+      "hop_start": 3,
+      "want_ack": false,
+      "via_mqtt": false,
+      "channel_hash": 0,
+      "next_hop": 0,
+      "relay_node": 0,
+      "payload_hex": "",
+      "expected_frame_hex": "10101010202020203030303060000000"
+    },
+    {
+      "name": "with_payload",
+      "to": 4294967295,
+      "from": 286331153,
+      "id": 3405691582,
+      "hop_limit": 3,
+      "hop_start": 3,
+      "want_ack": false,
+      "via_mqtt": false,
+      "channel_hash": 85,
+      "next_hop": 0,
+      "relay_node": 0,
+      "payload_hex": "000102030405060708090a0b0c0d0e0f10111213",
+      "expected_frame_hex": "ffffffff11111111bebafeca63550000000102030405060708090a0b0c0d0e0f10111213"
+    },
+    {
+      "name": "max_239_byte_payload",
+      "to": 4294967295,
+      "from": 303174162,
+      "id": 875836468,
+      "hop_limit": 3,
+      "hop_start": 3,
+      "want_ack": false,
+      "via_mqtt": false,
+      "channel_hash": 170,
+      "next_hop": 0,
+      "relay_node": 0,
+      "payload_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedee",
+      "expected_frame_hex": "ffffffff121212123434343463aa0000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedee"
+    },
+    {
+      "name": "truncated_8_bytes",
+      "raw_hex": "0000000000000000",
+      "parse_should_succeed": false
+    },
+    {
+      "name": "header_only_16_bytes",
+      "to": 4294967295,
+      "from": 1431655765,
+      "id": 1717986918,
+      "hop_limit": 3,
+      "hop_start": 3,
+      "want_ack": false,
+      "via_mqtt": false,
+      "channel_hash": 0,
+      "next_hop": 0,
+      "relay_node": 0,
+      "payload_hex": "",
+      "expected_frame_hex": "ffffffff555555556666666663000000",
+      "expected_payload_len_after_parse": 0
+    }
+  ]
+}

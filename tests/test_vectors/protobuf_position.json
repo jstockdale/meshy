@@ -1,0 +1,36 @@
+{
+  "vectors": [
+    {
+      "name": "san_francisco_pos",
+      "latitude_i": 37500000,
+      "longitude_i": -122300000,
+      "altitude": 42,
+      "time": 305419896,
+      "altitude_hae": -7,
+      "precision_bits": 13,
+      "encoded_hex": "0d60343c0215a0d9b5f8182a2578563412480d600d",
+      "note": "alt=42 is plain varint; prior buggy code zigzag-decoded this and would have returned 21",
+      "prior_buggy_altitude": 21
+    },
+    {
+      "name": "negative_altitude",
+      "latitude_i": 0,
+      "longitude_i": 0,
+      "altitude": -100,
+      "time": 0,
+      "altitude_hae": 0,
+      "precision_bits": 0,
+      "encoded_hex": "0d000000001500000000189cffffffffffffffff01250000000048006000"
+    },
+    {
+      "name": "northpole_zero_alt",
+      "latitude_i": 900000000,
+      "longitude_i": 0,
+      "altitude": 0,
+      "time": 4294967295,
+      "altitude_hae": 9999,
+      "precision_bits": 32,
+      "encoded_hex": "0d00e9a4351500000000180025ffffffff489e9c016020"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "scenario": "Their node sends us a text DM with want_ack; we ACK back.",
+  "our_node": 305419896,
+  "their_node": 2271560481,
+  "channel_hash_byte": 66,
+  "original": {
+    "id": 3735928559,
+    "data_payload_hex": "080112024869",
+    "frame_no_encrypt_hex": "7856341221436587efbeadde6b420000080112024869",
+    "note": "Frame as-built (data not encrypted in this vector)."
+  },
+  "ack": {
+    "id": 3405691582,
+    "routing_payload_hex": "1800",
+    "data_payload_hex": "08051202180035efbeadde",
+    "frame_no_encrypt_hex": "2143658778563412bebafeca0042000008051202180035efbeadde",
+    "expected_hop_limit": 0,
+    "expected_hop_start": 0,
+    "expected_to": 2271560481,
+    "expected_from": 305419896,
+    "expected_request_id": 3735928559
+  }
+}

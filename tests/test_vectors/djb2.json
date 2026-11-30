@@ -1,0 +1,56 @@
+{
+  "vectors": [
+    {
+      "input": "",
+      "expected_djb2": 5381
+    },
+    {
+      "input": "LongFast",
+      "expected_djb2": 130429955
+    },
+    {
+      "input": "LongSlow",
+      "expected_djb2": 130908986
+    },
+    {
+      "input": "LongMod",
+      "expected_djb2": 3908476213
+    },
+    {
+      "input": "LongTurbo",
+      "expected_djb2": 26541281
+    },
+    {
+      "input": "MediumFast",
+      "expected_djb2": 1461075348
+    },
+    {
+      "input": "MediumSlow",
+      "expected_djb2": 1461554379
+    },
+    {
+      "input": "ShortFast",
+      "expected_djb2": 603668899
+    },
+    {
+      "input": "ShortSlow",
+      "expected_djb2": 604147930
+    },
+    {
+      "input": "ShortTurbo",
+      "expected_djb2": 2758524545
+    },
+    {
+      "input": "admin",
+      "expected_djb2": 252902542
+    },
+    {
+      "input": "Foo Bar",
+      "expected_djb2": 453257662
+    },
+    {
+      "input": "Default",
+      "expected_djb2": 1765653610
+    }
+  ]
+}

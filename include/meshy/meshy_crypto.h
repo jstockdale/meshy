@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// meshy_crypto.h — channel-PSK AES-CTR.
+//
+// Construction of the 16-byte counter block:
+//   bytes [0..3]  = packet_id (LE u32)   [u64 LE write into [0..7] with high half == 0]
+//   bytes [4..7]  = 0                    (overwritten by extra_nonce in PKI mode)
+//   bytes [8..11] = from_node (LE u32)
+//   bytes [12..15]= 0                    (counter, big-endian; starts at 0)
+//
+// CTR counter increment increments ONLY the last 4 bytes (big-endian), per
+// [FIX-3]. The earlier mbedtls_aes_crypt_ctr-based path (which increments
+// the full 16-byte block) happens to produce identical keystream for any
+// payload that fits in <= 2^32 blocks — i.e. every Meshtastic packet ever —
+// but the discipline matters for forward compatibility with larger
+// payloads, and the spec locks the 4-byte form.
+
+#ifndef MESHTASTIC_LITE_CRYPTO_H
+#define MESHTASTIC_LITE_CRYPTO_H
+
+#include "meshy_packet.h"   // for meshWriteU32LE
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+
+#ifndef MESH_CRYPTO_USE_MBEDTLS
+#define MESH_CRYPTO_USE_MBEDTLS 1
+#endif
+
+#if MESH_CRYPTO_USE_MBEDTLS
+  #include <mbedtls/aes.h>
+#else
+  // Software-fallback hook (declaration only). The user provides the
+  // implementation; the library calls it once per 16-byte block.
+  extern "C" void mesh_aes_block_encrypt(const uint8_t* key, int key_bits,
+                                         const uint8_t in[16], uint8_t out[16]);
+#endif
+
+struct MeshCryptoKey {
+    uint8_t bytes[32];
+    int8_t  length;   // 0 = no encryption; 16 = AES-128; 32 = AES-256
+};
+
+// Build the 16-byte counter block (a.k.a. nonce). Counter bytes [12..15]
+// are zeroed — the CTR loop owns those.
+static inline void meshBuildNonce(uint8_t nonce[16],
+                                  uint32_t fromNode, uint32_t packetId) {
+    std::memset(nonce, 0, 16);
+    // packetId-as-u64 LE into [0..7]: bytes 0..3 hold packetId, 4..7 are 0.
+    meshWriteU32LE(nonce + 0, packetId);
+    meshWriteU32LE(nonce + 8, fromNode);
+    // bytes [4..7] and [12..15] already zeroed by memset above.
+}
+
+namespace meshy_detail {
+
+// Increment the big-endian 32-bit counter at counter_block[12..15] by 1,
+// leaving bytes [0..11] untouched. [FIX-3]
+static inline void incrementCtr4(uint8_t counter_block[16]) {
+    for (int i = 15; i >= 12; --i) {
+        counter_block[i] = (uint8_t)(counter_block[i] + 1);
+        if (counter_block[i] != 0) break;
+    }
+}
+
+// Run AES-ECB on a single 16-byte block with the given key.
+static inline bool aesBlockEncrypt(const uint8_t* key, int key_bits,
+                                   const uint8_t in[16], uint8_t out[16]) {
+#if MESH_CRYPTO_USE_MBEDTLS
+    mbedtls_aes_context ctx;
+    mbedtls_aes_init(&ctx);
+    int rc = mbedtls_aes_setkey_enc(&ctx, key, (unsigned int)key_bits);
+    if (rc != 0) {
+        mbedtls_aes_free(&ctx);
+        return false;
+    }
+    rc = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, in, out);
+    mbedtls_aes_free(&ctx);
+    return rc == 0;
+#else
+    mesh_aes_block_encrypt(key, key_bits, in, out);
+    return true;
+#endif
+}
+
+} // namespace meshy_detail
+
+// In-place AES-CTR with a caller-supplied counter block. The counter block
+// is mutated by the function (after the call its low 4 bytes reflect the
+// next-to-be-encrypted block index). key->length 0 is a no-op returning
+// true. len == 0 is a no-op returning true.
+static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
+                                uint8_t* data, size_t len) {
+    if (key == nullptr || nonce == nullptr) return false;
+    if (key->length <= 0) return true;
+    if (len == 0) return true;
+    if (data == nullptr) return false;
+
+    int key_bits = (key->length == 32) ? 256 : 128;
+
+    // Set up an mbedtls AES context once for the whole loop — significantly
+    // faster than re-keying per block.
+#if MESH_CRYPTO_USE_MBEDTLS
+    mbedtls_aes_context ctx;
+    mbedtls_aes_init(&ctx);
+    if (mbedtls_aes_setkey_enc(&ctx, key->bytes, (unsigned int)key_bits) != 0) {
+        mbedtls_aes_free(&ctx);
+        return false;
+    }
+#endif
+
+    uint8_t keystream[16];
+    size_t pos = 0;
+    while (pos < len) {
+#if MESH_CRYPTO_USE_MBEDTLS
+        if (mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, nonce, keystream) != 0) {
+            mbedtls_aes_free(&ctx);
+            return false;
+        }
+#else
+        mesh_aes_block_encrypt(key->bytes, key_bits, nonce, keystream);
+#endif
+        size_t chunk = (len - pos < 16) ? (len - pos) : 16;
+        for (size_t i = 0; i < chunk; ++i) {
+            data[pos + i] ^= keystream[i];
+        }
+        pos += chunk;
+        meshy_detail::incrementCtr4(nonce);
+    }
+
+#if MESH_CRYPTO_USE_MBEDTLS
+    mbedtls_aes_free(&ctx);
+#endif
+    return true;
+}
+
+// Convenience: build the nonce and encrypt/decrypt in one call.
+// Encrypt and decrypt are the same operation for CTR.
+static inline bool meshDecrypt(const MeshCryptoKey* key,
+                               uint32_t fromNode, uint32_t packetId,
+                               uint8_t* data, size_t len) {
+    uint8_t nonce[16];
+    meshBuildNonce(nonce, fromNode, packetId);
+    return meshCryptCtr(key, nonce, data, len);
+}
+
+static inline bool meshEncrypt(const MeshCryptoKey* key,
+                               uint32_t fromNode, uint32_t packetId,
+                               uint8_t* data, size_t len) {
+    return meshDecrypt(key, fromNode, packetId, data, len);
+}
+
+#endif // MESHTASTIC_LITE_CRYPTO_H

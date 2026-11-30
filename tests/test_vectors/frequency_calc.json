@@ -1,0 +1,64 @@
+{
+  "vectors": [
+    {
+      "name": "us_longfast_default",
+      "region": "REGION_US",
+      "preset": "MODEM_LONG_FAST",
+      "channel_name": "LongFast",
+      "slot_override": -1,
+      "expected_channel_num": 19,
+      "expected_num_channels": 104,
+      "expected_frequency_mhz": 906.875
+    },
+    {
+      "name": "eu868_longfast_default",
+      "region": "REGION_EU_868",
+      "preset": "MODEM_LONG_FAST",
+      "channel_name": "LongFast",
+      "slot_override": -1,
+      "expected_channel_num": 0,
+      "expected_num_channels": 1,
+      "expected_frequency_mhz": 869.525
+    },
+    {
+      "name": "us_longfast_custom",
+      "region": "REGION_US",
+      "preset": "MODEM_LONG_FAST",
+      "channel_name": "MyChan",
+      "slot_override": -1,
+      "expected_channel_num": 69,
+      "expected_num_channels": 104,
+      "expected_frequency_mhz": 919.375
+    },
+    {
+      "name": "us_longfast_slot_0",
+      "region": "REGION_US",
+      "preset": "MODEM_LONG_FAST",
+      "channel_name": "Default",
+      "slot_override": 0,
+      "expected_channel_num": 0,
+      "expected_num_channels": 104,
+      "expected_frequency_mhz": 902.125
+    },
+    {
+      "name": "us_longfast_slot_999",
+      "region": "REGION_US",
+      "preset": "MODEM_LONG_FAST",
+      "channel_name": "Default",
+      "slot_override": 999,
+      "expected_channel_num": 58,
+      "expected_num_channels": 104,
+      "expected_frequency_mhz": 916.625
+    },
+    {
+      "name": "anz_shortfast",
+      "region": "REGION_ANZ",
+      "preset": "MODEM_SHORT_FAST",
+      "channel_name": "LongFast",
+      "slot_override": -1,
+      "expected_channel_num": 19,
+      "expected_num_channels": 52,
+      "expected_frequency_mhz": 919.875
+    }
+  ]
+}

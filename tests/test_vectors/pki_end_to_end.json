@@ -1,0 +1,55 @@
+{
+  "vectors": [
+    {
+      "name": "alice_to_bob_5_byte",
+      "alice_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "bob_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 286331153,
+      "packet_id": 572662306,
+      "extra_nonce": 858993459,
+      "plaintext_hex": "48656c6c6f",
+      "derived_key_hex": "dead45a1d43d6902aa9240b43c0d75a0b5fc750660590d6d45461cbfc4010684",
+      "nonce_16_hex": "22222222333333331111111100000000",
+      "ciphertext_only_hex": "6489d72435",
+      "tag_hex": "81d4dc2b0a4a80b8",
+      "extra_nonce_le_hex": "33333333",
+      "wire_payload_hex": "6489d7243581d4dc2b0a4a80b833333333",
+      "wire_payload_len": 17,
+      "expected_overhead": 12
+    },
+    {
+      "name": "alice_to_bob_16_byte",
+      "alice_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "bob_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 2863311530,
+      "packet_id": 3149642683,
+      "extra_nonce": 3435973836,
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f",
+      "derived_key_hex": "dead45a1d43d6902aa9240b43c0d75a0b5fc750660590d6d45461cbfc4010684",
+      "nonce_16_hex": "bbbbbbbbccccccccaaaaaaaa00000000",
+      "ciphertext_only_hex": "03e71d2b383bb54196c1bfbe3a4689ef",
+      "tag_hex": "22fad2f610c08f33",
+      "extra_nonce_le_hex": "cccccccc",
+      "wire_payload_hex": "03e71d2b383bb54196c1bfbe3a4689ef22fad2f610c08f33cccccccc",
+      "wire_payload_len": 28,
+      "expected_overhead": 12
+    },
+    {
+      "name": "alice_to_bob_long_string",
+      "alice_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "bob_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 305419896,
+      "packet_id": 2882400001,
+      "extra_nonce": 3735928559,
+      "plaintext_hex": "61206d756368206c6f6e67657220444d207061796c6f616420746861742063726f73736573206d756c7469706c652041455320626c6f636b7320746f206578657263697365207468652043434d206d6f646520656e642d746f2d656e64",
+      "derived_key_hex": "dead45a1d43d6902aa9240b43c0d75a0b5fc750660590d6d45461cbfc4010684",
+      "nonce_16_hex": "01efcdabefbeadde7856341200000000",
+      "ciphertext_only_hex": "026c75ec10e02892e05cab8b30057ff80a2c29564bc726a283f493a8e2bcb077952632f047cd94b5c04d1855c7f2c2417c232b0cfc4b863a46b8ddbcb7ec24bb148032d81d4c15e372b53e5004a2f0b1ef90c472e5ccd035cce6331866",
+      "tag_hex": "b3c9a0dbc96c1885",
+      "extra_nonce_le_hex": "efbeadde",
+      "wire_payload_hex": "026c75ec10e02892e05cab8b30057ff80a2c29564bc726a283f493a8e2bcb077952632f047cd94b5c04d1855c7f2c2417c232b0cfc4b863a46b8ddbcb7ec24bb148032d81d4c15e372b53e5004a2f0b1ef90c472e5ccd035cce6331866b3c9a0dbc96c1885efbeadde",
+      "wire_payload_len": 105,
+      "expected_overhead": 12
+    }
+  ]
+}

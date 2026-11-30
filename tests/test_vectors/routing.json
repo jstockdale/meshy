@@ -1,0 +1,29 @@
+{
+  "vectors": [
+    {
+      "name": "ack_NONE",
+      "error": 0,
+      "expected_hex": "1800"
+    },
+    {
+      "name": "nak_NO_ROUTE",
+      "error": 1,
+      "expected_hex": "1801"
+    },
+    {
+      "name": "nak_BAD_REQUEST",
+      "error": 32,
+      "expected_hex": "1820"
+    },
+    {
+      "name": "nak_PKI_FAILED",
+      "error": 34,
+      "expected_hex": "1822"
+    },
+    {
+      "name": "decode_skips_unknown_and_route_request",
+      "encoded_hex": "0a020000980600",
+      "expected_has_error": false
+    }
+  ]
+}

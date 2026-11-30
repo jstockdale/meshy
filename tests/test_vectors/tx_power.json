@@ -1,0 +1,40 @@
+{
+  "vectors": [
+    {
+      "name": "us_default_caller_0",
+      "caller_tx_power": 0,
+      "region": "REGION_US",
+      "region_power_limit": 30,
+      "expected_resolved_dbm": 30
+    },
+    {
+      "name": "us_caller_20_under_budget",
+      "caller_tx_power": 20,
+      "region": "REGION_US",
+      "region_power_limit": 30,
+      "expected_resolved_dbm": 20
+    },
+    {
+      "name": "us_caller_50_over_budget",
+      "caller_tx_power": 50,
+      "region": "REGION_US",
+      "region_power_limit": 30,
+      "expected_resolved_dbm": 30
+    },
+    {
+      "name": "eu433_default_caller_0",
+      "caller_tx_power": 0,
+      "region": "REGION_EU_433",
+      "region_power_limit": 10,
+      "expected_resolved_dbm": 10
+    },
+    {
+      "name": "fallback_region_power_zero",
+      "caller_tx_power": 0,
+      "region": "REGION_UNSET_HYPOTHETICAL",
+      "region_power_limit": 0,
+      "expected_resolved_dbm": 17,
+      "note": "No real region currently has power_limit=0; this locks the fallback in case one ever does."
+    }
+  ]
+}

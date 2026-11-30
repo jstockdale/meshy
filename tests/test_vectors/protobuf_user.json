@@ -1,0 +1,38 @@
+{
+  "vectors": [
+    {
+      "name": "encode_basic_round_trip",
+      "id": "!1234abcd",
+      "long_name": "Foo Bar",
+      "short_name": "FB",
+      "hw_model": 42,
+      "public_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_hex": "0a092131323334616263641207466f6f204261721a024642282a42200000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "encode_no_public_key",
+      "id": "!11223344",
+      "long_name": "John",
+      "short_name": "J",
+      "hw_model": 9,
+      "public_key_hex": "",
+      "expected_hex": "0a0921313132323333343412044a6f686e1a014a2809"
+    },
+    {
+      "name": "decode_full_upstream_user",
+      "encoded_hex": "0a09216161626263636464120954657374204e6f64651a02544e2206aabbccddeeff2801300138024220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f4801",
+      "expected_id": "!aabbccdd",
+      "expected_long_name": "Test Node",
+      "expected_short_name": "TN",
+      "expected_macaddr_hex": "AABBCCDDEEFF",
+      "expected_has_macaddr": true,
+      "expected_hw_model": 1,
+      "expected_is_licensed": true,
+      "expected_role": 2,
+      "expected_public_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expected_public_key_len": 32,
+      "expected_is_unmessagable": true,
+      "note": "[FIX-5]: decoder must read fields 4, 6, 7, 9. Prior code skipped them and these expected values would all be 0/false/empty."
+    }
+  ]
+}

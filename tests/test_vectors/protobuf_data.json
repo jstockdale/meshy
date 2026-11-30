@@ -1,0 +1,51 @@
+{
+  "vectors": [
+    {
+      "name": "text_message_basic",
+      "portnum": 1,
+      "payload_hex": "4869",
+      "want_response": false,
+      "ok_to_mqtt": false,
+      "request_id": 0,
+      "expected_hex": "080112024869"
+    },
+    {
+      "name": "text_message_ok_to_mqtt",
+      "portnum": 1,
+      "payload_hex": "4869",
+      "want_response": false,
+      "ok_to_mqtt": true,
+      "request_id": 0,
+      "expected_hex": "0801120248694801"
+    },
+    {
+      "name": "ack_routing_with_request_id",
+      "portnum": 5,
+      "payload_hex": "1800",
+      "want_response": false,
+      "ok_to_mqtt": false,
+      "request_id": 3735928559,
+      "expected_hex": "08051202180035efbeadde"
+    },
+    {
+      "name": "empty_payload",
+      "portnum": 4,
+      "payload_hex": "",
+      "want_response": false,
+      "ok_to_mqtt": false,
+      "request_id": 0,
+      "expected_hex": "0804"
+    },
+    {
+      "name": "decode_unknown_app_returns_false",
+      "portnum": 0,
+      "payload_hex": "",
+      "want_response": false,
+      "ok_to_mqtt": false,
+      "request_id": 0,
+      "expected_hex": "0800",
+      "decode_should_succeed": false,
+      "note": "encoded form is '08 00' \u2014 decoder must reject portnum 0"
+    }
+  ]
+}

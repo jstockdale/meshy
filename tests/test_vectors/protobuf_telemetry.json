@@ -1,0 +1,13 @@
+{
+  "vectors": [
+    {
+      "name": "device_metrics_only",
+      "encoded_hex": "0d00000060120a085015cdcc6c4028b960",
+      "expected_time": 1610612736,
+      "expected_has_device_metrics": true,
+      "expected_battery_level": 80,
+      "expected_voltage": 3.7,
+      "expected_uptime_seconds": 12345
+    }
+  ]
+}

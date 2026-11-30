@@ -1,0 +1,85 @@
+{
+  "vectors": [
+    {
+      "name": "default_psk_short_plaintext",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_len_bytes": 16,
+      "from_node": 305419896,
+      "packet_id": 3735928559,
+      "nonce_hex": "efbeadde000000007856341200000000",
+      "plaintext_hex": "68656c6c6f",
+      "ciphertext_hex": "c3252a3a3f"
+    },
+    {
+      "name": "default_psk_one_block",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_len_bytes": 16,
+      "from_node": 286331153,
+      "packet_id": 572662306,
+      "nonce_hex": "22222222000000001111111100000000",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f",
+      "ciphertext_hex": "75e79e42d440a119c1b38ed6023bc8b2"
+    },
+    {
+      "name": "default_psk_block_boundary",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_len_bytes": 16,
+      "from_node": 3405691582,
+      "packet_id": 4027431441,
+      "nonce_hex": "11ba0df000000000bebafeca00000000",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "ciphertext_hex": "d6dc7fbef84d72e72c6007647dab497b5f927003bcb85968f6092888d348c3cf5c"
+    },
+    {
+      "name": "default_psk_full_payload_239",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "key_len_bytes": 16,
+      "from_node": 2882400001,
+      "packet_id": 270544960,
+      "nonce_hex": "403020100000000001efcdab00000000",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedee",
+      "ciphertext_hex": "26a43f1c3a92ab4e8c4cf46fe27649d93fcd619a543d5a127df0e5986ec44091606015779c973a2081e86b938db1a9664c191c3dfba93037b0b2222f60013aa8e599a6493472d87dbb455a7a9acf5ac6980a4e1237c1fe2ab265ccb459f1ec834f733318e670e66827b06adfaa9affcdddfc005fa637e259a85161d53de74b73d984abcec16ab4418e0b0e51ff697f478b39bb20fb92a8166a3ac22b6be10f13ddaca56e173f67073861d790faa3f5091740444d980c17eb2c19867e0096f07f399891d80cb4a272de4909118c7d4d482c48bb472f113036d8d521332c4602c65534f42098e93a8d5ceb38dda35d15"
+    },
+    {
+      "name": "aes256_one_block",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_len_bytes": 32,
+      "from_node": 16909060,
+      "packet_id": 84281096,
+      "nonce_hex": "08070605000000000403020100000000",
+      "plaintext_hex": "000102030405060708090a0b0c0d0e0f",
+      "ciphertext_hex": "f09c69a3f4ccde9c4f393d4e0b97e6cc"
+    },
+    {
+      "name": "aes256_233_byte_max",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "key_len_bytes": 32,
+      "from_node": 151521030,
+      "packet_id": 168496141,
+      "nonce_hex": "0d0c0b0a000000000607080900000000",
+      "plaintext_hex": "00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a5158",
+      "ciphertext_hex": "aaa7328aa322b4f89e138624e2abb2dc6b2551071d19faa916ffebdb01609a85042a52ad7025609e0816d29f87713e979535756a9c6912987be718a09304e6c334b7d5a4a92641daa365c3bc1d82fdd8e1251f35ffad44dfb031173505c8e752aef1cbc7827bdf78343d884d3fbe95e2e2ef588026102a7bb484f5c6fc19d065a04e8ac078d1278701679bbac2c2ae0567c306ff3bf6165c6d579206a30fe33926ef33ec515ebd96be16aafd252f363f939681d6df1976a668aec28d3c28c0166d3318b47513e537bdbd3f9f8e50284496672859b93bf9ca4e37050c4e6a8c1ec349ee372855acbab8"
+    },
+    {
+      "name": "short_idx_2_psk_text",
+      "key_hex": "d4f1bb3a20290759f0bcffabcf4e6902",
+      "key_len_bytes": 16,
+      "from_node": 4294967295,
+      "packet_id": 4294967294,
+      "nonce_hex": "feffffff00000000ffffffff00000000",
+      "plaintext_hex": "6d657368746173746963",
+      "ciphertext_hex": "15704c842ed326b27bb8"
+    },
+    {
+      "name": "noop_no_encryption",
+      "key_hex": "",
+      "key_len_bytes": 0,
+      "from_node": 305419896,
+      "packet_id": 3735928559,
+      "nonce_hex": "efbeadde000000007856341200000000",
+      "plaintext_hex": "706c61696e74657874",
+      "ciphertext_hex": "706c61696e74657874",
+      "note": "key.length == 0 \u2192 meshCryptCtr is a no-op"
+    }
+  ]
+}
