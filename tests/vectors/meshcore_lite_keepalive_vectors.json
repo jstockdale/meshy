@@ -1,0 +1,81 @@
+{
+  "format_version": "meshcore-lite-keepalive-vectors-v1.1",
+  "scope": "KEEP_ALIVE ACK CRC test vectors per \u00a714 of the spec, including the 5-byte room-server response form per \u00a711.6 (Round 4 finding). The 4-byte form is used by repeaters and sensors. The 5-byte form appends unsynced_message_count (uint8) and is emitted by room-servers. Receivers distinguish by payload_len, not by type tag.",
+  "fixtures": {
+    "alice_seed_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "alice_pubkey_hex": "e734ea6c2b6257de72355e472aa05a4c487e6b463c029ed306df2f01b5636b58",
+    "bob_seed_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bob_pubkey_hex": "7d59c5623dd40a74aa4d5a32ac645d3b3f95daeae4c22be25476dd6a486f7382",
+    "relay_seed_hex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "relay_pubkey_hex": "68460ebef3b138164ec7fd8610e95800df7598f70f2f2ea7db5172ac74ebc144",
+    "shared_secret_alice_to_bob_hex": "dc10065ba65914f0acc1a52964511ac3a72b659449140e3a82d0574f62dc423d"
+  },
+  "vectors": [
+    {
+      "label": "keepalive_ack_4byte_alice_to_bob_sync_since_zero",
+      "form": "4-byte standard ACK (used by repeater/sensor)",
+      "timestamp": 1730000100,
+      "req_type": 2,
+      "sync_since": 0,
+      "plaintext_9_hex": "e4b41d670200000000",
+      "expected_ack_crc_hex": "2613e8fa",
+      "ack_payload_hex": "2613e8fa",
+      "ack_payload_len": 4
+    },
+    {
+      "label": "keepalive_ack_4byte_alice_to_bob_sync_since_ts_base",
+      "form": "4-byte standard ACK",
+      "timestamp": 1730000100,
+      "req_type": 2,
+      "sync_since": 1730000000,
+      "plaintext_9_hex": "e4b41d670280b41d67",
+      "expected_ack_crc_hex": "ffd18f1f",
+      "ack_payload_hex": "ffd18f1f",
+      "ack_payload_len": 4
+    },
+    {
+      "label": "keepalive_ack_5byte_room_server_unsynced_7",
+      "form": "5-byte room-server response with unsynced_count = 7",
+      "timestamp": 1730000100,
+      "req_type": 2,
+      "sync_since": 0,
+      "unsynced_count": 7,
+      "expected_ack_crc_hex": "2613e8fa",
+      "ack_payload_hex": "2613e8fa07",
+      "ack_payload_len": 5,
+      "full_frame_on_wire": {
+        "raw_frame_hex": "0e0268e72613e8fa07",
+        "frame_len": 9,
+        "packet_hash_hex": "ea74398f4448389e",
+        "route_type": "direct",
+        "path_hex": "68e7",
+        "hop_count": 2,
+        "hash_size": 1
+      },
+      "notes": "Full ACK packet (header + path_length + path + 5-byte payload) as it would appear on-air, traveling direct-routed back through the relay to alice. Receivers parse the 5th byte iff payload_len == 5."
+    },
+    {
+      "label": "keepalive_ack_5byte_room_server_unsynced_zero",
+      "form": "5-byte room-server response with unsynced_count = 0 (no pending messages)",
+      "timestamp": 1730000100,
+      "req_type": 2,
+      "sync_since": 0,
+      "unsynced_count": 0,
+      "expected_ack_crc_hex": "2613e8fa",
+      "ack_payload_hex": "2613e8fa00",
+      "ack_payload_len": 5
+    },
+    {
+      "label": "keepalive_ack_5byte_room_server_unsynced_saturated",
+      "form": "5-byte room-server response with unsynced_count = 255 (saturated)",
+      "timestamp": 1730000100,
+      "req_type": 2,
+      "sync_since": 0,
+      "unsynced_count": 255,
+      "expected_ack_crc_hex": "2613e8fa",
+      "ack_payload_hex": "2613e8faff",
+      "ack_payload_len": 5,
+      "notes": "unsynced_count saturates at 0xFF (\u2265255 pending messages). Room-server-side semantics: '255 or more, you should sync soon'."
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// meshcore/detail/transport_code.h
+//
+// §10 Transport-code derivation.  When `route_type` is one of the
+// transport-scoped values (TRANSPORT_FLOOD = 0, TRANSPORT_DIRECT = 3),
+// the frame carries 4 bytes of transport codes: a primary 2-byte
+// little-endian uint16 derived from a per-scope key, followed by a
+// reserved 2-byte field that's currently zero on send.
+//
+// §10.2 derivation:
+//
+//   code_full  =  HMAC-SHA-256(K_transport_16, payload_type_byte || payload_bytes)
+//   code       =  first 2 bytes of code_full, interpreted as LE uint16
+//   if code == 0x0000  -> replace with 0x0001
+//   if code == 0xFFFF  -> replace with 0xFFFE
+//   transport_code_1 = code
+//   transport_code_2 = 0x0000
+//
+// §10.1 transport-key-from-name:
+//
+//   K_transport = first 16 bytes of SHA-256(scope_name_bytes)
+//
+// Receivers iterate over their configured transport keys, recompute
+// the expected code, and accept the packet if any key produces a
+// match.
+
+#ifndef MESHCORE_LITE_DETAIL_TRANSPORT_CODE_H
+#define MESHCORE_LITE_DETAIL_TRANSPORT_CODE_H
+
+#include "meshcore/detail/common.h"
+#include "meshcore/detail/crypto_backend.h"
+#include "meshcore/detail/endian.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace meshcore_lite {
+
+// Transport key length is fixed at 16 bytes (§10).
+inline constexpr std::size_t kTransportKeySize = 16;
+
+// Reserved values that the derivation MUST avoid by mapping them to
+// nearby in-range values (§10.2).
+inline constexpr std::uint16_t kTransportCodeReservedLow  = 0x0000u;
+inline constexpr std::uint16_t kTransportCodeReservedHigh = 0xFFFFu;
+
+// Derive the 16-byte transport key from a publicly-known scope name
+// per §10.1.  The input is the bytes of the name itself: no separator,
+// no length prefix, no NULL terminator.  Conventionally scope names
+// begin with `#` (e.g. `#default`, `#tactical`).
+inline void transport_key_from_name(const_byte_span scope_name,
+                                    std::uint8_t out_key[kTransportKeySize]) noexcept {
+    std::uint8_t digest[32];
+    detail::current_backend()->sha256(scope_name.data, scope_name.size, digest);
+    std::memcpy(out_key, digest, kTransportKeySize);
+}
+
+// Compute transport_code_1 for a packet given the 16-byte transport
+// key, the payload-type byte, and the payload bytes.  Implements §10.2,
+// including the 0x0000 / 0xFFFF reserved-value substitutions.
+inline std::uint16_t compute_transport_code(const std::uint8_t key[kTransportKeySize],
+                                            std::uint8_t       payload_type,
+                                            const_byte_span    payload) noexcept {
+    // Build the HMAC input on the stack.  At most 1 + kMaxPacketPayload bytes.
+    std::uint8_t buf[1 + 184];   // matches kMaxPacketPayload
+    std::size_t  n = 0;
+    buf[n++] = payload_type;
+    if (payload.size > 0) {
+        std::memcpy(buf + n, payload.data, payload.size);
+        n += payload.size;
+    }
+
+    std::uint8_t mac[32];
+    detail::current_backend()->hmac_sha256(
+        key, kTransportKeySize,
+        buf, n,
+        mac);
+
+    std::uint16_t code = load_le_u16(mac);
+    if (code == kTransportCodeReservedLow)  code = 0x0001u;
+    if (code == kTransportCodeReservedHigh) code = 0xFFFEu;
+    return code;
+}
+
+}  // namespace meshcore_lite
+
+#endif  // MESHCORE_LITE_DETAIL_TRANSPORT_CODE_H

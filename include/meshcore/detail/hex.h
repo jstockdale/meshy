@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// meshcore/detail/hex.h
+//
+// Strict, allocation-free hex codec.  Used for QR-code provisioning
+// (§16) and as a debug aid.  Encode emits lowercase per spec §16:
+// "32 lowercase hex characters".  Decode accepts upper- or lowercase.
+
+#ifndef MESHCORE_LITE_DETAIL_HEX_H
+#define MESHCORE_LITE_DETAIL_HEX_H
+
+#include "meshcore/detail/common.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace meshcore_lite {
+
+namespace detail {
+
+// Returns 0..15 on success, -1 on a non-hex character.  Inline so it
+// participates in -O2 constant folding when the input is constexpr.
+inline int hex_nibble(std::uint8_t c) noexcept {
+    if (c >= '0' && c <= '9') return static_cast<int>(c - '0');
+    if (c >= 'a' && c <= 'f') return static_cast<int>(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return static_cast<int>(c - 'A' + 10);
+    return -1;
+}
+
+}  // namespace detail
+
+// Encode `bytes` as 2*N lowercase hex characters into `out`.  `out.size`
+// must be at least `2 * bytes.size`.  On Status::Ok, `*written` is set
+// to the number of characters produced (which equals `2 * bytes.size`).
+// Passing a null pointer for `written` is permitted.
+inline Status hex_encode(const_byte_span bytes,
+                         byte_span       out,
+                         std::size_t*    written = nullptr) noexcept {
+    constexpr char kDigits[] = "0123456789abcdef";
+    if (out.size < bytes.size * 2) {
+        return Status::BufferTooSmall;
+    }
+    for (std::size_t i = 0; i < bytes.size; ++i) {
+        const std::uint8_t b = bytes[i];
+        out[2 * i + 0] = static_cast<std::uint8_t>(kDigits[(b >> 4) & 0x0F]);
+        out[2 * i + 1] = static_cast<std::uint8_t>(kDigits[ b       & 0x0F]);
+    }
+    if (written) *written = bytes.size * 2;
+    return Status::Ok;
+}
+
+// Decode `hex` into `out`.  `hex.size` must be even.  `out.size` must be
+// at least `hex.size / 2`.  On Status::Ok, `*written` is set to the
+// number of bytes produced.  Both upper- and lowercase hex digits are
+// accepted; any other character yields Status::InvalidHex.
+inline Status hex_decode(const_byte_span hex,
+                         byte_span       out,
+                         std::size_t*    written = nullptr) noexcept {
+    if ((hex.size & 1u) != 0u) {
+        return Status::OddLengthHex;
+    }
+    const std::size_t need = hex.size / 2;
+    if (out.size < need) {
+        return Status::BufferTooSmall;
+    }
+    for (std::size_t i = 0; i < need; ++i) {
+        const int hi = detail::hex_nibble(hex[2 * i + 0]);
+        const int lo = detail::hex_nibble(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return Status::InvalidHex;
+        }
+        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    if (written) *written = need;
+    return Status::Ok;
+}
+
+}  // namespace meshcore_lite
+
+#endif  // MESHCORE_LITE_DETAIL_HEX_H

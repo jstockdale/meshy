@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// meshcore/detail/wire.h
+//
+// Spec §6: on-air frame envelope.  Defines the constant limits, the
+// route/payload-type enums, the header-byte and path-length-byte
+// pack/unpack helpers, the Frame view struct, and the (de)serializer
+// pair.  Allocation-free.  Decoded Frame views point back into the
+// caller-owned input buffer; encode writes into a caller-owned output
+// buffer.
+//
+// On-wire layout (§6):
+//
+//   header (1 B)
+//   transport_codes (4 B, only when route_type ∈ {0, 3})
+//   path_length_byte (1 B)
+//   path (hop_count × hash_size B, up to 64)
+//   payload (up to 184 B)
+//
+// Total frame length is at most 255 (the radio MTU); a longer frame
+// is malformed and dropped.
+
+#ifndef MESHCORE_LITE_DETAIL_WIRE_H
+#define MESHCORE_LITE_DETAIL_WIRE_H
+
+#include "meshcore/detail/common.h"
+#include "meshcore/detail/crypto_backend.h"
+#include "meshcore/detail/endian.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace meshcore_lite {
+
+// ---------------------------------------------------------------------------
+// Size constants (§6, §21).
+// ---------------------------------------------------------------------------
+
+// Radio MTU, the upper bound on a complete frame including header,
+// optional transport codes, path-length byte, path field, and payload.
+inline constexpr std::size_t kMaxFrameSize = 255;
+
+// Path field cap (§6.5).  hop_count × hash_size MUST NOT exceed this.
+inline constexpr std::size_t kMaxPath = 64;
+
+// Payload field cap (§6.6).  Frames whose payload exceeds this are dropped.
+inline constexpr std::size_t kMaxPacketPayload = 184;
+
+inline constexpr std::size_t kHeaderSize          = 1;
+inline constexpr std::size_t kTransportCodesSize  = 4;
+inline constexpr std::size_t kPathLengthByteSize  = 1;
+
+// 6-bit hop_count field (§6.4) caps hops at 63.
+inline constexpr std::uint8_t kMaxHopCount = 63;
+
+// ---------------------------------------------------------------------------
+// Route type (§6.2).
+// ---------------------------------------------------------------------------
+
+enum class RouteType : std::uint8_t {
+    TransportFlood   = 0,   // flood, scoped by transport codes (4 B present)
+    Flood            = 1,   // flood, unscoped
+    Direct           = 2,   // source-routed via path field
+    TransportDirect  = 3,   // source-routed, scoped (4 B present)
+};
+
+constexpr bool is_flood(RouteType rt) noexcept {
+    return rt == RouteType::TransportFlood || rt == RouteType::Flood;
+}
+constexpr bool is_direct(RouteType rt) noexcept {
+    return rt == RouteType::Direct || rt == RouteType::TransportDirect;
+}
+constexpr bool has_transport_codes(RouteType rt) noexcept {
+    return rt == RouteType::TransportFlood || rt == RouteType::TransportDirect;
+}
+
+// ---------------------------------------------------------------------------
+// Payload type (§11).  Numeric values are the on-wire codes.
+// ---------------------------------------------------------------------------
+
+enum class PayloadType : std::uint8_t {
+    Req         = 0x00,
+    Response    = 0x01,
+    TxtMsg      = 0x02,
+    Ack         = 0x03,
+    Advert      = 0x04,
+    GrpTxt      = 0x05,
+    GrpData     = 0x06,
+    AnonReq     = 0x07,
+    Path        = 0x08,
+    Trace       = 0x09,
+    Multipart   = 0x0A,
+    Control     = 0x0B,
+    // 0x0C..0x0E reserved
+    RawCustom   = 0x0F,
+};
+
+// ---------------------------------------------------------------------------
+// Header byte (§6.1) helpers.
+//
+//   bit:   7 6 5 4 3 2 1 0
+//          │ │ │ │ │ │ │ │
+//          │ │ │ │ │ │ └─┴── route_type      (mask 0x03)
+//          │ │ └─┴─┴─┴────── payload_type    (mask 0x3C, 4 bits)
+//          └─┴────────────── payload_version (mask 0xC0, 2 bits)
+// ---------------------------------------------------------------------------
+
+constexpr std::uint8_t pack_header(std::uint8_t route_type,
+                                   std::uint8_t payload_type,
+                                   std::uint8_t payload_version = 0) noexcept {
+    return static_cast<std::uint8_t>(
+        ((static_cast<std::uint8_t>(payload_version) & 0x03u) << 6) |
+        ((static_cast<std::uint8_t>(payload_type)    & 0x0Fu) << 2) |
+         (static_cast<std::uint8_t>(route_type)      & 0x03u));
+}
+constexpr std::uint8_t header_route_type     (std::uint8_t b) noexcept { return static_cast<std::uint8_t>(b & 0x03u); }
+constexpr std::uint8_t header_payload_type   (std::uint8_t b) noexcept { return static_cast<std::uint8_t>((b >> 2) & 0x0Fu); }
+constexpr std::uint8_t header_payload_version(std::uint8_t b) noexcept { return static_cast<std::uint8_t>((b >> 6) & 0x03u); }
+
+// ---------------------------------------------------------------------------
+// Path-length byte (§6.4) helpers.
+//
+//   bit:   7 6 5 4 3 2 1 0
+//          │ │ │ │ │ │ │ │
+//          │ │ └─┴─┴─┴─┴─┴── hop_count       (6 bits, 0..63)
+//          └─┴────────────── path-hash-size  (2 bits, code 0..3)
+//
+// Hash-size code 0b11 is reserved; frames with that code MUST be dropped.
+//
+// On TRACE the byte is repurposed as a raw cursor and these helpers
+// MUST NOT be used; the TRACE codec accesses the raw byte directly.
+// ---------------------------------------------------------------------------
+
+constexpr std::uint8_t pack_path_length_byte(std::uint8_t hop_count,
+                                             std::uint8_t size_code) noexcept {
+    return static_cast<std::uint8_t>(
+        ((static_cast<std::uint8_t>(size_code) & 0x03u) << 6) |
+         (static_cast<std::uint8_t>(hop_count) & 0x3Fu));
+}
+constexpr std::uint8_t hop_count_from_path_byte(std::uint8_t b) noexcept {
+    return static_cast<std::uint8_t>(b & 0x3Fu);
+}
+constexpr std::uint8_t size_code_from_path_byte(std::uint8_t b) noexcept {
+    return static_cast<std::uint8_t>((b >> 6) & 0x03u);
+}
+
+// Map a 2-bit size code to the per-hop hash byte count.  Code 3 is
+// reserved and yields 0 (the caller is expected to reject the frame).
+constexpr std::uint8_t hash_size_for_code(std::uint8_t size_code) noexcept {
+    switch (size_code & 0x03u) {
+        case 0: return 1;
+        case 1: return 2;
+        case 2: return 3;
+        default: return 0;   // reserved; caller drops the frame
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §9 Path-hash manipulation operations.
+//
+// These mutate a writable path field plus its path-length byte.  They
+// operate purely on the path side of the frame; the caller is
+// responsible for keeping the rest of the Frame view consistent.
+//
+// Concretely:
+//
+//   path_append      grow path by one hop (flood-mode forwarding)
+//   path_pop_first   shift path left by one hop, decrement count
+//                    (direct-mode forwarding)
+//   path_match_first compare path[0..hash_size] to the first
+//                    hash_size bytes of `pubkey`
+//
+// All three are no-ops on TRACE (which uses a different path-field
+// semantic, see §11.12); calling them with payload_type = TRACE is a
+// programming error.  We don't try to detect that here -- the caller
+// is in the relay/codec layer and knows which path operations its
+// wire-format demands.
+// ---------------------------------------------------------------------------
+
+// Append the relay's hash to the path field (flood-mode forwarding).
+//
+//   `path_buf`            writable buffer of size `path_buf_capacity`
+//                         that currently holds (hop_count × hash_size)
+//                         valid bytes followed by capacity-(hop×size)
+//                         spare bytes.
+//   `path_buf_capacity`   total bytes reserved for the path; must
+//                         already account for one more hop (i.e. the
+//                         caller has reserved enough room).  Spec
+//                         §6.5 says the path field MUST NOT exceed
+//                         kMaxPath = 64 bytes -- this routine
+//                         enforces the same bound.
+//   `path_length_byte_io` in/out: increments the hop count, leaves
+//                         the size code unchanged.
+//   `pubkey[32]`          the relay's pubkey; the first hash_size
+//                         bytes are written.
+//
+// Returns Status::ReservedSizeCode if size_code == 3, Status::PathTooLong
+// if appending would push past kMaxPath or past path_buf_capacity.
+inline Status path_append(std::uint8_t*       path_buf,
+                          std::size_t         path_buf_capacity,
+                          std::uint8_t&       path_length_byte_io,
+                          const std::uint8_t  pubkey[32]) noexcept {
+    const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte_io);
+    const std::uint8_t size_code = size_code_from_path_byte(path_length_byte_io);
+    const std::uint8_t hash_size = hash_size_for_code(size_code);
+    if (hash_size == 0) return Status::ReservedSizeCode;
+    if (hop_count >= kMaxHopCount) return Status::HopCountOverflow;
+
+    const std::size_t new_path_bytes =
+        (static_cast<std::size_t>(hop_count) + 1u) *
+         static_cast<std::size_t>(hash_size);
+    if (new_path_bytes > kMaxPath) return Status::PathTooLong;
+    if (new_path_bytes > path_buf_capacity) return Status::BufferTooSmall;
+
+    std::memcpy(path_buf + static_cast<std::size_t>(hop_count) * hash_size,
+                pubkey, hash_size);
+    path_length_byte_io = pack_path_length_byte(
+        static_cast<std::uint8_t>(hop_count + 1u), size_code);
+    return Status::Ok;
+}
+
+// Pop the first hash off the path field (direct-mode forwarding).
+//
+// Shifts path bytes left by hash_size and decrements the hop count
+// in the path-length byte.  Returns Status::MalformedFrame if hop
+// count was already 0 (nothing to pop).
+inline Status path_pop_first(std::uint8_t* path_buf,
+                             std::uint8_t& path_length_byte_io) noexcept {
+    const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte_io);
+    const std::uint8_t size_code = size_code_from_path_byte(path_length_byte_io);
+    const std::uint8_t hash_size = hash_size_for_code(size_code);
+    if (hash_size == 0) return Status::ReservedSizeCode;
+    if (hop_count == 0) return Status::MalformedFrame;
+
+    const std::size_t remaining_bytes =
+        (static_cast<std::size_t>(hop_count) - 1u) *
+         static_cast<std::size_t>(hash_size);
+    if (remaining_bytes > 0) {
+        std::memmove(path_buf, path_buf + hash_size, remaining_bytes);
+    }
+    path_length_byte_io = pack_path_length_byte(
+        static_cast<std::uint8_t>(hop_count - 1u), size_code);
+    return Status::Ok;
+}
+
+// Match `pubkey`'s prefix against the first hop in the path.
+// Returns true iff the first hash_size bytes of path equal the first
+// hash_size bytes of pubkey, AND the path has at least one hop.
+inline bool path_match_first(const std::uint8_t* path,
+                             std::uint8_t        path_length_byte,
+                             const std::uint8_t  pubkey[32]) noexcept {
+    const std::uint8_t hop_count = hop_count_from_path_byte(path_length_byte);
+    const std::uint8_t size_code = size_code_from_path_byte(path_length_byte);
+    const std::uint8_t hash_size = hash_size_for_code(size_code);
+    if (hash_size == 0)  return false;
+    if (hop_count == 0)  return false;
+    return std::memcmp(path, pubkey, hash_size) == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Frame view.
+//
+// `path` and `payload` are spans into the caller-owned input buffer.
+// They remain valid as long as the source buffer does.  All sizes
+// derived from the wire bytes have been validated by decode_frame
+// against §6 limits before populating the view.
+// ---------------------------------------------------------------------------
+
+struct Frame {
+    std::uint8_t  route_type      = 0;
+    std::uint8_t  payload_type    = 0;
+    std::uint8_t  payload_version = 0;
+
+    bool          has_transport_codes = false;
+    std::uint16_t transport_code_1 = 0;
+    std::uint16_t transport_code_2 = 0;
+
+    // Raw path-length byte as it appears on the wire.  For non-TRACE
+    // frames the helpers above unpack this into hop_count / size_code;
+    // for TRACE the byte is a raw cursor used by §11.12.
+    std::uint8_t  path_length_byte = 0;
+
+    const_byte_span path;       // hop_count × hash_size bytes
+    const_byte_span payload;    // up to kMaxPacketPayload bytes
+};
+
+// ---------------------------------------------------------------------------
+// Decode a frame from `input`.
+//
+// On success, populates `out` with views into `input`.  On failure,
+// `out`'s contents are unspecified.  Possible failure modes:
+//
+//   Status::MalformedFrame    truncation (any field past end of input,
+//                             trailing bytes after frame, etc.)
+//   Status::UnsupportedVersion  payload_version != 0
+//   Status::ReservedSizeCode  path-hash size code 0b11 on a non-TRACE
+//                             frame (TRACE repurposes the path byte).
+//   Status::PathTooLong       hop_count × hash_size exceeds 64.
+//   Status::PayloadTooLong    payload exceeds 184 bytes.
+//   Status::BufferTooSmall    input is shorter than the minimum
+//                             possible frame (1 header byte + 1
+//                             path-length byte + 0 payload = 2 bytes).
+//
+// Frames longer than kMaxFrameSize are rejected as MalformedFrame.
+// ---------------------------------------------------------------------------
+
+inline Status decode_frame(const_byte_span input, Frame& out) noexcept {
+    if (input.size > kMaxFrameSize) return Status::MalformedFrame;
+    if (input.size < kHeaderSize + kPathLengthByteSize) {
+        return Status::BufferTooSmall;
+    }
+
+    std::size_t off = 0;
+
+    // Header byte.
+    const std::uint8_t hdr = input.data[off++];
+    out.route_type      = header_route_type(hdr);
+    out.payload_type    = header_payload_type(hdr);
+    out.payload_version = header_payload_version(hdr);
+    if (out.payload_version != 0) return Status::UnsupportedVersion;
+
+    const RouteType rt = static_cast<RouteType>(out.route_type);
+
+    // Optional transport codes.
+    if (has_transport_codes(rt)) {
+        if (off + kTransportCodesSize > input.size) return Status::MalformedFrame;
+        out.has_transport_codes = true;
+        out.transport_code_1 = load_le_u16(input.data + off);
+        out.transport_code_2 = load_le_u16(input.data + off + 2);
+        off += kTransportCodesSize;
+    } else {
+        out.has_transport_codes = false;
+        out.transport_code_1 = 0;
+        out.transport_code_2 = 0;
+    }
+
+    // Path-length byte.
+    if (off + kPathLengthByteSize > input.size) return Status::MalformedFrame;
+    out.path_length_byte = input.data[off++];
+
+    // For non-TRACE frames, unpack and validate the path-length byte.
+    // TRACE (payload_type 0x09) repurposes the byte as a raw uint8
+    // cursor and the path field is K signed SNR bytes, one per
+    // hop already processed (§11.12).  The forward-path inside the
+    // payload uses its own size code in the `flags` byte, but that
+    // doesn't affect the path field's size.
+    std::size_t path_bytes;
+    if (out.payload_type == static_cast<std::uint8_t>(PayloadType::Trace)) {
+        path_bytes = static_cast<std::size_t>(out.path_length_byte);
+        if (path_bytes > kMaxPath) return Status::PathTooLong;
+    } else {
+        const std::uint8_t hop_count = hop_count_from_path_byte(out.path_length_byte);
+        const std::uint8_t size_code = size_code_from_path_byte(out.path_length_byte);
+        const std::uint8_t hash_size = hash_size_for_code(size_code);
+        if (hash_size == 0) return Status::ReservedSizeCode;
+        path_bytes = static_cast<std::size_t>(hop_count) * static_cast<std::size_t>(hash_size);
+        if (path_bytes > kMaxPath) return Status::PathTooLong;
+    }
+
+    if (off + path_bytes > input.size) return Status::MalformedFrame;
+    out.path = const_byte_span{ input.data + off, path_bytes };
+    off += path_bytes;
+
+    // Payload: everything that's left.
+    const std::size_t payload_bytes = input.size - off;
+    if (payload_bytes > kMaxPacketPayload) return Status::PayloadTooLong;
+    out.payload = const_byte_span{ input.data + off, payload_bytes };
+
+    return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// Encode a frame to `out`.  Writes header → transport codes → path-
+// length byte → path → payload, in that order.  On success `out_len`
+// holds the number of bytes written.
+//
+// Inputs are assumed to be self-consistent: the caller is responsible
+// for setting `path_length_byte` and `path` to match each other (and
+// to match the route_type's path semantics).  encode_frame does
+// validate the size limits.
+// ---------------------------------------------------------------------------
+
+inline Status encode_frame(const Frame& frame,
+                           byte_span    out,
+                           std::size_t* out_len = nullptr) noexcept {
+    if (frame.payload_version != 0) return Status::UnsupportedVersion;
+    if (frame.path.size > kMaxPath) return Status::PathTooLong;
+    if (frame.payload.size > kMaxPacketPayload) return Status::PayloadTooLong;
+
+    const RouteType rt = static_cast<RouteType>(frame.route_type);
+    const bool need_tc = has_transport_codes(rt);
+
+    const std::size_t need =
+        kHeaderSize +
+        (need_tc ? kTransportCodesSize : 0) +
+        kPathLengthByteSize +
+        frame.path.size +
+        frame.payload.size;
+
+    if (need > kMaxFrameSize) return Status::MalformedFrame;
+    if (out.size < need) return Status::BufferTooSmall;
+
+    std::size_t off = 0;
+    out.data[off++] = pack_header(frame.route_type,
+                                  frame.payload_type,
+                                  frame.payload_version);
+
+    if (need_tc) {
+        store_le_u16(out.data + off,     frame.transport_code_1);
+        store_le_u16(out.data + off + 2, frame.transport_code_2);
+        off += kTransportCodesSize;
+    }
+
+    out.data[off++] = frame.path_length_byte;
+
+    if (frame.path.size > 0) {
+        std::memcpy(out.data + off, frame.path.data, frame.path.size);
+        off += frame.path.size;
+    }
+    if (frame.payload.size > 0) {
+        std::memcpy(out.data + off, frame.payload.data, frame.payload.size);
+        off += frame.payload.size;
+    }
+
+    if (out_len) *out_len = off;
+    return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// Packet hash (§7).
+//
+// The 8-byte canonical identifier used for dedup.  Computed as the
+// first 8 bytes of:
+//
+//     SHA-256(  payload_type_byte
+//             [ ‖ path_length_byte if payload_type == TRACE ]
+//             ‖ payload_field )
+//
+// The TRACE special case is necessary because TRACE re-uses the path-
+// length byte as a hop cursor that legitimately mutates as the same
+// packet traverses different relays; including it in the hash means
+// dedup distinguishes the same TRACE at different cursor positions
+// (§7 step 3).
+//
+// Note this is *not* the dedup key for ACK packets -- ACKs are
+// deduplicated on their 4-byte CRC payload (§7).  That is a higher-
+// layer concern and not handled here.
+//
+// Allocation-free.  Goes through the active crypto backend, so it
+// honours set_test_backend overrides.
+
+inline void packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
+    // Build the SHA-256 input on the stack: 1 byte for payload_type,
+    // optionally 1 byte for path_length_byte, then the payload.  The
+    // payload is capped at kMaxPacketPayload so the buffer needs at
+    // most 1 + 1 + 184 = 186 bytes.
+    std::uint8_t buf[1 + 1 + kMaxPacketPayload];
+    std::size_t  n = 0;
+
+    buf[n++] = frame.payload_type;
+    if (frame.payload_type == static_cast<std::uint8_t>(PayloadType::Trace)) {
+        buf[n++] = frame.path_length_byte;
+    }
+    if (frame.payload.size > 0) {
+        std::memcpy(buf + n, frame.payload.data, frame.payload.size);
+        n += frame.payload.size;
+    }
+
+    std::uint8_t digest[32];
+    detail::current_backend()->sha256(buf, n, digest);
+
+    std::memcpy(out, digest, 8);
+}
+
+}  // namespace meshcore_lite
+
+#endif  // MESHCORE_LITE_DETAIL_WIRE_H
