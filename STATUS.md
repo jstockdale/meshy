@@ -57,8 +57,10 @@ What that review found, and what was done:
 
 Evidence that the tests can fail:
 
-- The pipeline rules were each removed or broken in turn (73 mutations);
-  a test fails for every one.
+- The pipeline rules were each removed or broken in turn (73 mutations),
+  re-run against the final tree. 72 make a test or a compile-time
+  assertion fail. The remaining one removes a null-pointer guard that
+  the function it calls now repeats, so behaviour is unchanged.
 - Every envelope field in the vector packs was corrupted in turn (31
   mutations); `test_wire` fails for every one.
 - The vector-header generators are run against deliberately broken packs

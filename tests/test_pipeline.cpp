@@ -193,6 +193,12 @@ void check_argument_errors(const char* name, const Bytes& good, Op op) {
         MCT_CHECK_EQ(len, good.n);
         MCT_CHECK_STATUS(op(byte_span{ nullptr, 255 }, &len), Status::InvalidArgument);
         MCT_CHECK_EQ(len, good.n);
+        // A null buffer is a caller error even when the claimed frame is
+        // empty; it must not be reported as a short frame.
+        std::size_t zero = 0;
+        MCT_CHECK_STATUS(op(byte_span{ nullptr, 255 }, &zero), Status::InvalidArgument);
+        MCT_CHECK_STATUS(op(byte_span{ nullptr, 0 },   &zero), Status::InvalidArgument);
+        MCT_CHECK_EQ(zero, std::size_t{0});
     }
     // *frame_len_io > frame_buf.size: the frame claims one byte more than
     // the buffer holds.
