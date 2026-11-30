@@ -333,7 +333,7 @@ inline void random_secure(std::uint8_t* out, std::size_t n) noexcept {
 }
 
 inline void random_fast(std::uint8_t* out, std::size_t n) noexcept {
-    // Stage 2: identical source as random_secure on desktop. Spec
+    // Identical source as random_secure on desktop. Spec
     // §17.6 splits these so embedded targets can swap in a cheaper
     // PRNG; on a desktop CI host the difference doesn't matter.  The
     // on-the-wire RNG outputs that flow through random_fast (PATH

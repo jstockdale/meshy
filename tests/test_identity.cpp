@@ -2,7 +2,7 @@
 //
 // tests/test_identity.cpp
 //
-// Stage 4: Identity (seed + pubkey, first-byte rejection rule, bounded
+// Identity (seed + pubkey, first-byte rejection rule, bounded
 // keygen).  Covers:
 //
 //   * Fixture identities -- the four Agent-A-published fixture seeds

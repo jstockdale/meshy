@@ -157,7 +157,7 @@ int main() {
 
     // ---- §3 encrypt-then-MAC composite helper -----------------------------
     //
-    // Stage 3 helper: composite_encrypt / composite_decrypt drive
+    // composite_encrypt / composite_decrypt drive
     // AES-128-ECB + HMAC-SHA-256 with the spec's no-extra-block-when-
     // aligned padding rule.  Same bootstrap §3 vectors as before,
     // now invoked through the public composite API.

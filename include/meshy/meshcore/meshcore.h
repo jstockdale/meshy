@@ -48,51 +48,51 @@
 // route/payload-type enums, decode/encode pair) and §7 packet hash.
 #include "meshy/meshcore/detail/wire.h"
 
-// §11.7 / §13 ADVERT codec (Stage 6).
+// §11.7 / §13 ADVERT codec.
 #include "meshy/meshcore/detail/payload_advert.h"
 
-// §11.1 PAIR-ENC envelope wrapping the §3 composite (Stage 6).
+// §11.1 PAIR-ENC envelope wrapping the §3 composite.
 #include "meshy/meshcore/detail/payload_pair_enc.h"
 
-// §11.5 TXT_MSG plaintext + §14 ACK CRC formulas (Stage 6).
+// §11.5 TXT_MSG plaintext + §14 ACK CRC formulas.
 #include "meshy/meshcore/detail/payload_txt_msg.h"
 
-// §11.6 ACK 4-byte CRC payload (Stage 6).
+// §11.6 ACK 4-byte CRC payload.
 #include "meshy/meshcore/detail/payload_ack.h"
 
-// §11.1 / §12 CHAN-ENC envelope + channel-key derivation (Stage 7).
+// §11.1 / §12 CHAN-ENC envelope + channel-key derivation.
 #include "meshy/meshcore/detail/payload_chan_enc.h"
 
-// §11.9 GRP_DATA plaintext codec (Stage 7).  GRP_TXT reuses
+// §11.9 GRP_DATA plaintext codec.  GRP_TXT reuses
 // TxtMsgPlaintext from payload_txt_msg.h since §11.8 says it has the
 // same plaintext shape.
 #include "meshy/meshcore/detail/payload_grp_data.h"
 
-// §11.1 / §11.10 ANON-ENC envelope + ANON_REQ plaintext layouts (Stage 7).
+// §11.1 / §11.10 ANON-ENC envelope + ANON_REQ plaintext layouts.
 #include "meshy/meshcore/detail/payload_anon_enc.h"
 
-// §11.11 PATH plaintext codec (Stage 7).
+// §11.11 PATH plaintext codec.
 #include "meshy/meshcore/detail/payload_path.h"
 
-// §11.12 TRACE codec (Stage 7) -- payload + path-field SNR cursor mutation.
+// §11.12 TRACE codec -- payload + path-field SNR cursor mutation.
 #include "meshy/meshcore/detail/payload_trace.h"
 
-// §11.14 CONTROL codecs (DISCOVER_REQ / DISCOVER_RESP) (Stage 7).
+// §11.14 CONTROL codecs (DISCOVER_REQ / DISCOVER_RESP).
 #include "meshy/meshcore/detail/payload_control.h"
 
-// §11.13 MULTIPART sub-header codec (Stage 7).
+// §11.13 MULTIPART sub-header codec.
 #include "meshy/meshcore/detail/payload_multipart.h"
 
-// §10 transport-code derivation (Stage 8).
+// §10 transport-code derivation.
 #include "meshy/meshcore/detail/transport_code.h"
 
-// §7 packet-hash and ACK-CRC dedup tables (Stage 8).
+// §7 packet-hash and ACK-CRC dedup tables.
 #include "meshy/meshcore/detail/dedup.h"
 
-// §11.7 ADVERT strict-monotonicity replay guard (Stage 8).
+// §11.7 ADVERT strict-monotonicity replay guard.
 #include "meshy/meshcore/detail/advert_monotonicity.h"
 
-// §18 receive-pipeline decision helpers (Stage 8).
+// §18 receive-pipeline decision helpers.
 #include "meshy/meshcore/detail/pipeline.h"
 
 // ---------------------------------------------------------------------------
