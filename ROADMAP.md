@@ -14,13 +14,6 @@ that sent a `want_ack` packet keeps waiting for an explicit ACK even
 when the message actually got through. Adds an outbound-queue
 abstraction that's also a prerequisite for full ReliableRouter.
 
-### Hop-aware ACK destination
-
-Auto-ACK currently goes back with `hop_limit = 0` (direct only). If
-the original packet arrived multi-hop, the originator never gets the
-ACK. Pick the ACK's `hop_limit` based on `hop_start - hop_limit`
-("hops away") of the original packet.
-
 ### Routing decode for `route_request` / `route_reply`
 
 Routing fields 1 and 2 are `RouteDiscovery` submessages used by
@@ -38,12 +31,36 @@ The library decodes `Position` but cannot build one. Add
 Same shape as the Position encoder. Adds the ability to broadcast
 battery/voltage/uptime telemetry.
 
-### `relay_node` byte management
+### Recording who relayed a packet
 
-Set `relay_node` to the last byte of the relayer's NodeNum on each
-hop. PacketHistory uses this to build relayed-by chains for
-traceroute. This release leaves `relay_node` at whatever the
-originator set (usually 0).
+Relayed frames now carry the relayer's low byte in `relay_node`
+(done in 1.1). What is still missing is the receiving side: nothing
+records the `relay_node` values seen for a packet, which traceroute
+and next-hop routing will need.
+
+### ACK queue
+
+The pending auto-ACK is a single slot that the next `processRx` call
+empties. A caller that drains it after every call loses nothing, but
+a small queue would remove the requirement.
+
+### Key store that survives a flood
+
+`MeshNodeKeyStore` pins the first key it sees for a node, and evicts
+the oldest entry when its 64 slots are full. Someone who broadcasts
+64 NODEINFO packets from made-up node numbers can push a pinned key
+out and then pin their own for that node. Options: never evict an
+entry the application marked as verified, or evict by least recent
+use with a cap on unverified entries.
+
+### Seed packet ids from the DRBG
+
+`MeshPacketIdGen` takes its starting value from `std::rand()`, which
+returns the same sequence on every boot unless the application calls
+`srand`. Packet ids then repeat across reboots, and the AES-CTR nonce
+is built from the packet id and the sender, so the same keystream is
+reused under the same channel key. Seed from the library's CTR-DRBG
+instead. The relay and TX backoff draws use `std::rand()` too.
 
 ### Hop-limit upgrade optimization
 
@@ -124,8 +141,9 @@ Required for legal operation in EU 868 / EU 433.
 
 ## Suggested test vectors for next pass
 
-- PKI auto-ACK byte-locked vector (currently only the channel-PSK
-  ACK path is byte-locked end-to-end).
+- PKI auto-ACK byte-locked vector. The PKI ACK path is now locked by
+  header fields and decrypted body, but not byte for byte: the extra
+  nonce is random and the session cannot be handed a fixed one.
 - Session-level integration vector covering
   `buildTx → meshParsePacket → processRx` on a single message with
   bytes pinned at every step.

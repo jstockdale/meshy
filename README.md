@@ -10,7 +10,9 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 > Meshtastic LLC; it is used here only to name the protocol with which
 > this library is wire-compatible (nominative use).
 
-- **Status**: 1.0.1. **136 / 136 conformance vectors pass.**
+- **Status**: 1.0.1 released; 1.1 in progress on this branch.
+  **243 / 243 conformance vectors pass.** Upgrading from 1.0.x? See
+  [Migrating from 1.0.x](#migrating-from-10x).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
 - **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim).
@@ -27,10 +29,10 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 | Protobuf wire format | varint, zigzag, fixed32/64, length-delimited |
 | Data envelope + portnum messages | Text, NodeInfo (User), Position, Telemetry, Routing |
 | Routing port (ACK/NAK) | encode + decode, request_id plumbing |
-| Flooding / dedup | packet history, role-aware rebroadcast |
+| Flooding / dedup | packet history, duplicate flag, relay of traffic the node cannot decrypt, `relay_node` stamping |
 | Frequency-slot math | DJB2-driven channel slot selection |
-| Airtime / CSMA | Semtech AN1200.13 formula, SNR-weighted backoff |
-| MeshSession | full RX→decrypt→ACK pipeline, automatic key learning |
+| Airtime / CSMA | Semtech AN1200.13 formula, SNR-weighted backoff, per-role relay windows |
+| MeshSession | full RX→decrypt→ACK pipeline, hop-aware auto-ACK, trust-on-first-use key learning |
 
 For features deferred to follow-up passes (full ReliableRouter,
 NextHopRouter, traceroute, MQTT bridge, etc.) see [ROADMAP.md](ROADMAP.md).
@@ -66,30 +68,48 @@ MeshSession session;
 session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, /*node_num=*/0x12345678);
 session.channels.addDefaultChannel();   // adds the well-known LongFast channel
 
-// Build a text broadcast.
-uint8_t frame[256];
+// Build a text broadcast. A frame is at most MESH_MAX_PAYLOAD (255) bytes.
+uint8_t frame[MESH_MAX_PAYLOAD];
 size_t  n = session.buildTextTx(/*channel_idx=*/0, MESH_ADDR_BROADCAST,
                                 "hello mesh", /*want_ack=*/false,
                                 /*ok_to_mqtt=*/false, frame);
-// TX `frame[0..n)` over your LoRa driver of choice.
+if (n > 0) {
+    // TX `frame[0..n)` over your LoRa driver of choice.
+}   // n == 0: the message does not fit in one frame, or the channel is bad.
 ```
 
 For receiving:
 
 ```cpp
 MeshRxResult rx{};
-if (session.processRx(frame, n, rssi, snr, &rx) && rx.decrypted) {
-    if (rx.data.portnum == PORT_TEXT_MESSAGE) {
-        // rx.data.payload[..rx.data.payload_len] is the UTF-8 text
-    }
-
-    // Auto-ACK is built (if applicable) into a pull-model output buffer.
+if (session.processRx(raw, raw_len, rssi, snr, &rx)) {
+    // 1. The auto-ACK, if this frame needed one. It is a single slot that
+    //    the next processRx call empties, so send it now.
     if (const uint8_t* ack = session.pendingAckBytes()) {
         // TX `ack[0..session.pendingAckLen())` over your radio.
         session.clearPendingAck();
     }
+
+    // 2. The message, if we could read it and have not seen it before.
+    if (rx.decrypted && !rx.is_duplicate) {
+        if (rx.data.portnum == PORT_TEXT_MESSAGE) {
+            // rx.data.payload[..rx.data.payload_len] is the UTF-8 text
+        }
+    }
+
+    // 3. The relay. This does not depend on step 2: a mesh node passes on
+    //    traffic it cannot decrypt.
+    if (rx.should_rebroadcast) {
+        uint8_t relay[MESH_MAX_PAYLOAD];
+        size_t  rn = session.buildRelay(relay, raw, raw_len);
+        uint32_t delay_ms = meshRebroadcastDelayMs(session.preset, session.role, snr);
+        // TX `relay[0..rn)` after delay_ms.
+    }
 }
 ```
+
+`processRx` returns true for any frame that parses. Check `rx.decrypted`
+before reading `rx.data`.
 
 See [examples/](examples/) for runnable programs.
 
@@ -145,11 +165,39 @@ The target carries the include path, C++17, and the mbedtls link.
 ## Wire compatibility
 
 The library produces byte-identical output to the upstream Meshtastic
-protocol on all tested code paths. Conformance is locked by 136 test
+protocol on all tested code paths. Conformance is locked by 243 test
 vectors covering every normative behavior. See
 [STATUS.md](STATUS.md#fix-n-items-all-five-locked-tamper-verified) for
 the corrected behaviors that this library implements (and that earlier
 implementations got wrong).
+
+## Migrating from 1.0.x
+
+1.1 fixes the findings of a protocol and wire-compatibility audit. Nothing
+was removed and code written for 1.0.x still compiles, but one function is
+deprecated and several behaviors changed. The full guide, with before and
+after code for each item and a step-by-step checklist written for coding
+agents, is [docs/MIGRATION.md](docs/MIGRATION.md). The short version:
+
+| If your code... | Do this |
+|---|---|
+| calls `meshBuildRelay(out, raw, len)` | **Deprecated.** Use `session.buildRelay(out, raw, len)`, or add your node number as a fourth argument. The old form does not set the `relay_node` byte. |
+| treats a true return from `processRx` as "decrypted" | Check `rx.decrypted` before reading `rx.data`. `processRx` now returns true for any frame that parses, so that frames the node cannot read can still be relayed. |
+| relays only inside `if (rx.decrypted)` | Move the relay out. `rx.should_rebroadcast` is valid whether or not the frame decrypted. |
+| delivers every decoded message to the user | Skip it when `rx.is_duplicate` is set. |
+| calls `node_keys.setKey()` to change a peer's key | Use `replaceKey()`. `setKey()` now keeps the first key it was given and returns false for a different one. Watch `rx.key_mismatch`. |
+| ignores the return value of a TX builder | Handle 0. Oversized messages are refused instead of overflowing the frame. |
+| fills a `MeshCryptoKey` by hand | `length` must be 0, 16 or 32; anything else now fails. |
+
+To silence the deprecation warning while you migrate, define
+`MESHY_NO_DEPRECATION_WARNINGS` before including meshy.
+
+If you are a coding agent integrating or upgrading meshy in another
+project: read [docs/MIGRATION.md](docs/MIGRATION.md) and follow its
+"Checklist for coding agents" section, then build with warnings enabled.
+[docs/API.md](docs/API.md) lists every public symbol and marks the
+deprecated ones. Do not edit files under `include/meshy/` in the
+integrating project.
 
 ## Cleanroom
 
@@ -173,4 +221,5 @@ docs/             API reference
 - [ROADMAP.md](ROADMAP.md) — what's deferred
 - [CHANGELOG.md](CHANGELOG.md) — version history
 - [docs/API.md](docs/API.md) — public API reference
+- [docs/MIGRATION.md](docs/MIGRATION.md) — upgrading from 1.0.x, for people and coding agents
 - [CONTRIBUTING.md](CONTRIBUTING.md) — cleanroom contribution rules

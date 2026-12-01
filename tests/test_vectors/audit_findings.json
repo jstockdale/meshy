@@ -1,0 +1,1009 @@
+{
+  "note": "Locks the fixes for the protocol and wire-compatibility audit (AUD-01 to AUD-11). Vectors are dispatched on `kind`. Expected bytes were computed independently of the library.",
+  "vectors": [
+    {
+      "name": "aud01_multihop_ack_preserves_hop_budget",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde69420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafeca4242000008051202180035efbeadde",
+      "expected_ack_hop_limit": 2,
+      "expected_ack_hop_start": 2,
+      "note": "hop_start 3, hop_limit 1: two hops taken, so the ACK leaves with 2/2."
+    },
+    {
+      "name": "aud01_direct_ack_stays_zero_hop",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde6b420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafeca0042000008051202180035efbeadde",
+      "expected_ack_hop_limit": 0,
+      "expected_ack_hop_start": 0,
+      "note": "hop_start == hop_limit != 0: heard direct, ACK stays 0/0 (same rule ack_round_trip.json locks)."
+    },
+    {
+      "name": "aud01_one_hop_ack",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde6a420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafeca2142000008051202180035efbeadde",
+      "expected_ack_hop_limit": 1,
+      "expected_ack_hop_start": 1,
+      "note": "One hop taken."
+    },
+    {
+      "name": "aud01_seven_hop_ack",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeaddee8420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafecae742000008051202180035efbeadde",
+      "expected_ack_hop_limit": 7,
+      "expected_ack_hop_start": 7,
+      "note": "Largest hop count the 3-bit fields can express."
+    },
+    {
+      "name": "aud01_unknown_hop_start_uses_default",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde08420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafeca6342000008051202180035efbeadde",
+      "expected_ack_hop_limit": 3,
+      "expected_ack_hop_start": 3,
+      "note": "hop_start == 0: the sender did not report its starting budget, so fall back to MESH_HOP_RELIABLE."
+    },
+    {
+      "name": "aud01_malformed_hop_start_uses_default",
+      "kind": "multihop_ack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde0a420099080112024869",
+      "expected_ack_frame_hex": "2143658778563412bebafeca6342000008051202180035efbeadde",
+      "expected_ack_hop_limit": 3,
+      "expected_ack_hop_start": 3,
+      "note": "hop_start < hop_limit is not a consistent pair; fall back to MESH_HOP_RELIABLE."
+    },
+    {
+      "name": "aud01_ack_hop_budget_start3_limit3",
+      "kind": "ack_hop_budget",
+      "hop_start": 3,
+      "hop_limit": 3,
+      "expected_budget": 0
+    },
+    {
+      "name": "aud01_ack_hop_budget_start3_limit1",
+      "kind": "ack_hop_budget",
+      "hop_start": 3,
+      "hop_limit": 1,
+      "expected_budget": 2
+    },
+    {
+      "name": "aud01_ack_hop_budget_start3_limit2",
+      "kind": "ack_hop_budget",
+      "hop_start": 3,
+      "hop_limit": 2,
+      "expected_budget": 1
+    },
+    {
+      "name": "aud01_ack_hop_budget_start7_limit0",
+      "kind": "ack_hop_budget",
+      "hop_start": 7,
+      "hop_limit": 0,
+      "expected_budget": 7
+    },
+    {
+      "name": "aud01_ack_hop_budget_start7_limit7",
+      "kind": "ack_hop_budget",
+      "hop_start": 7,
+      "hop_limit": 7,
+      "expected_budget": 0
+    },
+    {
+      "name": "aud01_ack_hop_budget_start5_limit1",
+      "kind": "ack_hop_budget",
+      "hop_start": 5,
+      "hop_limit": 1,
+      "expected_budget": 4
+    },
+    {
+      "name": "aud01_ack_hop_budget_start0_limit0",
+      "kind": "ack_hop_budget",
+      "hop_start": 0,
+      "hop_limit": 0,
+      "expected_budget": 3
+    },
+    {
+      "name": "aud01_ack_hop_budget_start0_limit3",
+      "kind": "ack_hop_budget",
+      "hop_start": 0,
+      "hop_limit": 3,
+      "expected_budget": 3
+    },
+    {
+      "name": "aud01_ack_hop_budget_start2_limit5",
+      "kind": "ack_hop_budget",
+      "hop_start": 2,
+      "hop_limit": 5,
+      "expected_budget": 3
+    },
+    {
+      "name": "aud01_ack_hop_budget_start1_limit0",
+      "kind": "ack_hop_budget",
+      "hop_start": 1,
+      "hop_limit": 0,
+      "expected_budget": 1
+    },
+    {
+      "name": "aud01_pki_ack_carries_hop_budget",
+      "kind": "pki_ack_hop_budget",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "their_private_hex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "ack_id": 3405691582,
+      "rx_frame_hex": "78563412214365870df0ad0b69000099cd3448ff0019dca57987a9f347c32e1504030201",
+      "expected_rx_plaintext_hex": "0801120470696e67",
+      "expected_ack_hop_limit": 2,
+      "expected_ack_hop_start": 2,
+      "expected_ack_plaintext_hex": "080512021800350df0ad0b",
+      "note": "PKI DM that took two hops. The ACK's extra nonce is random, so the header and the decrypted ACK body are pinned rather than the ciphertext."
+    },
+    {
+      "name": "aud02_rebroadcast_undecrypted_foreign_channel",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff214365874433221163990055deadbeefcafebabe",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": true,
+      "expected_is_duplicate": false,
+      "note": "Channel hash 0x99 matches nothing we hold. Not decrypted, still relayed."
+    },
+    {
+      "name": "aud02_rebroadcast_third_party_pki_dm",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "6677889921436587554433226a00007700112233445566778899aabbccddeeff",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": true,
+      "expected_is_duplicate": false,
+      "note": "PKI DM between two other nodes. Only the recipient can decrypt it; everyone else relays."
+    },
+    {
+      "name": "aud02_router_late_relays_undecrypted",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_ROUTER_LATE",
+      "rx_frame_hex": "ffffffff214365874433221163990055deadbeefcafebabe",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": true,
+      "expected_is_duplicate": false,
+      "note": "ROUTER_LATE relays on the same header rule as CLIENT."
+    },
+    {
+      "name": "aud02_client_mute_never_relays_undecrypted",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT_MUTE",
+      "rx_frame_hex": "ffffffff214365874433221163990055deadbeefcafebabe",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": false,
+      "expected_is_duplicate": false,
+      "note": "CLIENT_MUTE never relays, decrypted or not."
+    },
+    {
+      "name": "aud02_undecrypted_duplicate_not_relayed",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff214365874433221163990055deadbeefcafebabe",
+      "feed_count": 2,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": false,
+      "expected_is_duplicate": true,
+      "note": "Second sighting of the same (from, id): flagged duplicate, not relayed again."
+    },
+    {
+      "name": "aud02_undecrypted_hop_limit_zero_not_relayed",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff214365874433221160990055deadbeefcafebabe",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": false,
+      "expected_is_duplicate": false,
+      "note": "hop_limit 0: the hop budget is spent."
+    },
+    {
+      "name": "aud02_decrypted_broadcast_still_relayed",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff2143658726594131630800000796417fa955",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": true,
+      "expected_should_rebroadcast": true,
+      "expected_is_duplicate": false,
+      "note": "Regression guard: a LongFast broadcast we can decrypt is delivered and relayed."
+    },
+    {
+      "name": "aud05_duplicate_broadcast_is_flagged",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff2143658726594131630800000796417fa955",
+      "feed_count": 2,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": true,
+      "expected_should_rebroadcast": false,
+      "expected_is_duplicate": true,
+      "note": "The same broadcast heard again (for example a neighbour's rebroadcast): still decrypted, flagged is_duplicate so the application does not deliver it twice."
+    },
+    {
+      "name": "aud02_undecrypted_addressed_to_us_not_relayed",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "7856341221436587554433226a00007700112233445566778899aabbccddeeff",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": false,
+      "expected_is_duplicate": false,
+      "note": "Addressed to us but from a sender whose key we do not hold: not decrypted, and never relayed because we are the destination."
+    },
+    {
+      "name": "aud03_tofu_rejects_conflicting_node_key",
+      "kind": "tofu_key_pinning",
+      "peer_node": 2271560481,
+      "first_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "conflicting_key_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expected_second_set_succeeds": false,
+      "expected_stored_after_conflict_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expected_repeat_first_set_succeeds": true,
+      "expected_replace_succeeds": true,
+      "expected_stored_after_replace_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expected_remove_succeeds": true,
+      "expected_set_after_remove_succeeds": true,
+      "expected_stored_after_remove_and_set_hex": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "name": "aud03_spoofed_nodeinfo_does_not_replace_pinned_key",
+      "kind": "tofu_nodeinfo_spoof",
+      "our_node": 305419896,
+      "peer_node": 2271560481,
+      "channel_hash_byte": 66,
+      "first_nodeinfo_frame_hex": "ffffffff214365870101000063420000080412390a092138373635343332311204506565721a025052280142201111111111111111111111111111111111111111111111111111111111111111",
+      "spoofed_nodeinfo_frame_hex": "ffffffff214365870201000063420000080412390a092138373635343332311204506565721a025052280142202222222222222222222222222222222222222222222222222222222222222222",
+      "repeat_nodeinfo_frame_hex": "ffffffff214365870301000063420000080412390a092138373635343332311204506565721a025052280142201111111111111111111111111111111111111111111111111111111111111111",
+      "expected_first_key_mismatch": false,
+      "expected_spoofed_key_mismatch": true,
+      "expected_repeat_key_mismatch": false,
+      "expected_stored_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "note": "Three NODEINFO broadcasts claiming the same sender: first key is pinned, a different key is refused and flagged, the original key again is not a mismatch."
+    },
+    {
+      "name": "aud04_relay_updates_relay_node_byte",
+      "kind": "relay_node_tag",
+      "our_node": 305419896,
+      "rx_frame_hex": "ffffffff2143658766554433630800aa",
+      "expected_relay_frame_hex": "ffffffff214365876655443362080078",
+      "expected_relay_node": 120,
+      "expected_hop_limit": 2,
+      "note": "Header-only frame. hop_limit 3 to 2, relay_node 0xaa to our low byte 0x78."
+    },
+    {
+      "name": "aud04_relay_preserves_everything_else",
+      "kind": "relay_node_tag",
+      "our_node": 305419896,
+      "rx_frame_hex": "66778899214365870d0c0b0aff005a0000112233445566778899aabbccddeeff",
+      "expected_relay_frame_hex": "66778899214365870d0c0b0afe005a7800112233445566778899aabbccddeeff",
+      "expected_relay_node": 120,
+      "expected_hop_limit": 6,
+      "note": "want_ack, via_mqtt, hop_start, channel, next_hop and the payload are copied untouched."
+    },
+    {
+      "name": "aud04_relay_refused_at_hop_limit_zero",
+      "kind": "relay_refused",
+      "our_node": 305419896,
+      "rx_frame_hex": "ffffffff2143658733445566600800aa",
+      "expected_relay_len": 0
+    },
+    {
+      "name": "aud04_relay_refused_on_short_frame",
+      "kind": "relay_refused",
+      "our_node": 305419896,
+      "rx_frame_hex": "ffffffff21436587665544336308",
+      "expected_relay_len": 0
+    },
+    {
+      "name": "aud05_duplicate_want_ack_is_reacked",
+      "kind": "duplicate_want_ack_reack",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "rx_frame_hex": "7856341221436587efbeadde6b420000080112024869",
+      "expected_first_ack_frame_hex": "2143658778563412bebafeca0042000008051202180035efbeadde",
+      "expected_second_ack_frame_hex": "2143658778563412bfbafeca0042000008051202180035efbeadde",
+      "expected_first_is_duplicate": false,
+      "expected_second_is_duplicate": true,
+      "note": "A sender that missed our ACK retransmits with the same packet id. The repeat is flagged is_duplicate and ACKed again under a fresh ACK id, so a lost ACK can be repaired. Replaces the pasted aud05_duplicate_want_ack_suppresses_second_ack vector by decision."
+    },
+    {
+      "name": "aud05_pending_ack_is_a_single_slot",
+      "kind": "pending_ack_single_slot",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "channel_hash_byte": 66,
+      "ack_id": 3405691582,
+      "first_rx_frame_hex": "7856341221436587efbeadde6b420000080112024869",
+      "second_rx_frame_hex": "785634122143658710beadde6b420000080112024869",
+      "expected_pending_ack_frame_hex": "2143658778563412bfbafeca004200000805120218003510beadde",
+      "note": "Documented contract: processRx discards an ACK the caller has not drained. Two want_ack frames with no drain in between leave only the second ACK."
+    },
+    {
+      "name": "aud06_router_late_strictly_after_worst_case_client",
+      "kind": "router_late_backoff",
+      "preset": "MODEM_LONG_FAST",
+      "client_snr": 15.0,
+      "router_late_snr": -15.0,
+      "expected_slot_ms": 28,
+      "expected_client_min_ms": 448,
+      "expected_client_max_ms": 7588,
+      "expected_router_late_min_ms": 7616,
+      "expected_router_late_max_ms": 7812,
+      "note": "Opposite SNR extremes: the CLIENT with the widest window against the ROUTER_LATE with the narrowest."
+    },
+    {
+      "name": "aud06_router_late_delays_after_client",
+      "kind": "router_late_backoff",
+      "preset": "MODEM_LONG_FAST",
+      "client_snr": 10.0,
+      "router_late_snr": 10.0,
+      "expected_slot_ms": 28,
+      "expected_client_min_ms": 448,
+      "expected_client_max_ms": 7588,
+      "expected_router_late_min_ms": 7616,
+      "expected_router_late_max_ms": 14756,
+      "note": "Same SNR on both."
+    },
+    {
+      "name": "aud06_router_late_after_client_short_turbo",
+      "kind": "router_late_backoff",
+      "preset": "MODEM_SHORT_TURBO",
+      "client_snr": 10.0,
+      "router_late_snr": -20.0,
+      "expected_slot_ms": 8,
+      "expected_client_min_ms": 128,
+      "expected_client_max_ms": 2168,
+      "expected_router_late_min_ms": 2176,
+      "expected_router_late_max_ms": 2232,
+      "note": "Shortest slot time."
+    },
+    {
+      "name": "aud06_router_late_after_client_long_slow",
+      "kind": "router_late_backoff",
+      "preset": "MODEM_LONG_SLOW",
+      "client_snr": 10.0,
+      "router_late_snr": -20.0,
+      "expected_slot_ms": 90,
+      "expected_client_min_ms": 1440,
+      "expected_client_max_ms": 24390,
+      "expected_router_late_min_ms": 24480,
+      "expected_router_late_max_ms": 25110,
+      "note": "Longest slot time."
+    },
+    {
+      "name": "aud06_window_role_client_snr_-20",
+      "kind": "rebroadcast_window",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_CLIENT",
+      "snr": -20.0,
+      "expected_min_ms": 448,
+      "expected_max_ms": 644
+    },
+    {
+      "name": "aud06_window_role_client_snr_0",
+      "kind": "rebroadcast_window",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_CLIENT",
+      "snr": 0.0,
+      "expected_min_ms": 448,
+      "expected_max_ms": 2212
+    },
+    {
+      "name": "aud06_window_role_router_late_snr_0",
+      "kind": "rebroadcast_window",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_ROUTER_LATE",
+      "snr": 0.0,
+      "expected_min_ms": 7616,
+      "expected_max_ms": 9380
+    },
+    {
+      "name": "aud06_window_role_client_mute_snr_10",
+      "kind": "rebroadcast_window",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_CLIENT_MUTE",
+      "snr": 10.0,
+      "expected_min_ms": 4294967295,
+      "expected_max_ms": 4294967295
+    },
+    {
+      "name": "aud07_build_packet_rejects_oversized_payload",
+      "kind": "packet_mtu_bounds",
+      "payload_len": 240,
+      "null_payload": false,
+      "expected_built_len": 0
+    },
+    {
+      "name": "aud07_build_packet_payload_239",
+      "kind": "packet_mtu_bounds",
+      "payload_len": 239,
+      "null_payload": false,
+      "expected_built_len": 255
+    },
+    {
+      "name": "aud07_build_packet_payload_0",
+      "kind": "packet_mtu_bounds",
+      "payload_len": 0,
+      "null_payload": false,
+      "expected_built_len": 16
+    },
+    {
+      "name": "aud07_build_packet_payload_255",
+      "kind": "packet_mtu_bounds",
+      "payload_len": 255,
+      "null_payload": false,
+      "expected_built_len": 0
+    },
+    {
+      "name": "aud07_build_packet_payload_8_null_pointer",
+      "kind": "packet_mtu_bounds",
+      "payload_len": 8,
+      "null_payload": true,
+      "expected_built_len": 0
+    },
+    {
+      "name": "aud07_buildtx_text_234",
+      "kind": "tx_mtu_bounds",
+      "api": "buildTx",
+      "text_len": 234,
+      "expected_frame_len": 255,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_buildtx_text_235",
+      "kind": "tx_mtu_bounds",
+      "api": "buildTx",
+      "text_len": 235,
+      "expected_frame_len": 0,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_buildtx_text_237",
+      "kind": "tx_mtu_bounds",
+      "api": "buildTx",
+      "text_len": 237,
+      "expected_frame_len": 0,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_builddmtx_text_222",
+      "kind": "tx_mtu_bounds",
+      "api": "buildDmTx",
+      "text_len": 222,
+      "expected_frame_len": 255,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_builddmtx_text_223",
+      "kind": "tx_mtu_bounds",
+      "api": "buildDmTx",
+      "text_len": 223,
+      "expected_frame_len": 0,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_builddmtx_text_235",
+      "kind": "tx_mtu_bounds",
+      "api": "buildDmTx",
+      "text_len": 235,
+      "expected_frame_len": 0,
+      "note": "Text payload of this many bytes; a frame is at most 255 bytes on the air."
+    },
+    {
+      "name": "aud07_pki_encrypt_plaintext_227",
+      "kind": "pki_mtu_bounds",
+      "plaintext_len": 227,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "expected_encrypted_len": 239
+    },
+    {
+      "name": "aud07_pki_encrypt_plaintext_228",
+      "kind": "pki_mtu_bounds",
+      "plaintext_len": 228,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "expected_encrypted_len": 0
+    },
+    {
+      "name": "aud08_decode_data_rejects_oversized_payload",
+      "kind": "protobuf_oversized_data",
+      "data_payload_len": 241,
+      "encoded_hex": "080112f10141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141",
+      "expected_decode_succeeds": false
+    },
+    {
+      "name": "aud08_decode_data_payload_240",
+      "kind": "protobuf_oversized_data",
+      "data_payload_len": 240,
+      "encoded_hex": "080112f001414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141",
+      "expected_decode_succeeds": true
+    },
+    {
+      "name": "aud08_decode_data_payload_255",
+      "kind": "protobuf_oversized_data",
+      "data_payload_len": 255,
+      "encoded_hex": "080112ff01414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141",
+      "expected_decode_succeeds": false
+    },
+    {
+      "name": "aud08_decode_user_rejects_oversized_pubkey",
+      "kind": "protobuf_oversized_user_key",
+      "pubkey_len": 33,
+      "encoded_hex": "0a092138373635343332314221555555555555555555555555555555555555555555555555555555555555555555",
+      "expected_decode_succeeds": false,
+      "expected_public_key_len": 0
+    },
+    {
+      "name": "aud08_decode_user_pubkey_32",
+      "kind": "protobuf_oversized_user_key",
+      "pubkey_len": 32,
+      "encoded_hex": "0a0921383736353433323142205555555555555555555555555555555555555555555555555555555555555555",
+      "expected_decode_succeeds": true,
+      "expected_public_key_len": 32
+    },
+    {
+      "name": "aud08_decode_user_pubkey_64",
+      "kind": "protobuf_oversized_user_key",
+      "pubkey_len": 64,
+      "encoded_hex": "0a09213837363534333231424055555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
+      "expected_decode_succeeds": false,
+      "expected_public_key_len": 0
+    },
+    {
+      "name": "aud08_decode_user_pubkey_16",
+      "kind": "protobuf_oversized_user_key",
+      "pubkey_len": 16,
+      "encoded_hex": "0a09213837363534333231421055555555555555555555555555555555",
+      "expected_decode_succeeds": true,
+      "expected_public_key_len": 16
+    },
+    {
+      "name": "aud09_secondary_explicit_zero_psk_stays_unencrypted",
+      "kind": "secondary_zero_psk",
+      "primary_name": "",
+      "primary_psk_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "secondary_name": "open",
+      "secondary_raw_psk_hex": "00",
+      "add_secondary_first": false,
+      "expected_secondary_key_len": 0,
+      "expected_secondary_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_secondary_hash_byte": 20,
+      "note": "A one-byte PSK of 0x00 asks for no encryption. It must not pick up the primary's key."
+    },
+    {
+      "name": "aud09_secondary_explicit_zero_psk_before_primary",
+      "kind": "secondary_zero_psk",
+      "primary_name": "",
+      "primary_psk_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "secondary_name": "open",
+      "secondary_raw_psk_hex": "00",
+      "add_secondary_first": true,
+      "expected_secondary_key_len": 0,
+      "expected_secondary_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_secondary_hash_byte": 20,
+      "note": "Same, registered before the primary."
+    },
+    {
+      "name": "aud09_secondary_empty_psk_inherits_primary",
+      "kind": "secondary_zero_psk",
+      "primary_name": "",
+      "primary_psk_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "secondary_name": "team",
+      "secondary_raw_psk_hex": "",
+      "add_secondary_first": false,
+      "expected_secondary_key_len": 16,
+      "expected_secondary_key_hex": "d4f1bb3a20290759f0bcffabcf4e690100000000000000000000000000000000",
+      "expected_secondary_hash_byte": 31,
+      "note": "An empty PSK inherits the primary's key."
+    },
+    {
+      "name": "aud09_secondary_empty_psk_inherits_when_added_first",
+      "kind": "secondary_zero_psk",
+      "primary_name": "",
+      "primary_psk_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "secondary_name": "team",
+      "secondary_raw_psk_hex": "",
+      "add_secondary_first": true,
+      "expected_secondary_key_len": 16,
+      "expected_secondary_key_hex": "d4f1bb3a20290759f0bcffabcf4e690100000000000000000000000000000000",
+      "expected_secondary_hash_byte": 31,
+      "note": "Registration order must not matter: the secondary picks up the key once the primary is added."
+    },
+    {
+      "name": "aud09_secondary_own_psk_is_kept",
+      "kind": "secondary_zero_psk",
+      "primary_name": "",
+      "primary_psk_hex": "d4f1bb3a20290759f0bcffabcf4e6901",
+      "secondary_name": "team",
+      "secondary_raw_psk_hex": "0102030405060708090a0b0c0d0e0f10",
+      "add_secondary_first": true,
+      "expected_secondary_key_len": 16,
+      "expected_secondary_key_hex": "0102030405060708090a0b0c0d0e0f1000000000000000000000000000000000",
+      "expected_secondary_hash_byte": 13,
+      "note": "A secondary with its own PSK never inherits."
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_invalid_key_length",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 7,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_1",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 1,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_15",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 15,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_17",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 17,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_24",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 24,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_31",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 31,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_33",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 33,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_127",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": 127,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_minus_1",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": -1,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "aud10_crypt_ctr_rejects_key_length_minus_128",
+      "kind": "invalid_ctr_key_len",
+      "invalid_key_len": -128,
+      "expected_crypt_succeeds": false,
+      "expected_data_unchanged": true
+    },
+    {
+      "name": "val1_data_unknown_field_length_wraps_to_self",
+      "kind": "protobuf_length_overflow",
+      "decoder": "data",
+      "encoded_hex": "08017af5ffffffffffffffff01",
+      "expected_decode_succeeds": false,
+      "note": "Unknown field 15 whose length is 2^64-11: tag plus varint is 11 bytes, so pos + length lands back on the tag. 1.0.1 looped forever here."
+    },
+    {
+      "name": "val1_data_payload_length_max",
+      "kind": "protobuf_length_overflow",
+      "decoder": "data",
+      "encoded_hex": "080112ffffffffffffffffff01aabb",
+      "expected_decode_succeeds": false,
+      "note": "payload length 2^64-1 with two bytes left in the buffer. 1.0.1 copied 240 bytes from there."
+    },
+    {
+      "name": "val1_user_string_length_max",
+      "kind": "protobuf_length_overflow",
+      "decoder": "user",
+      "encoded_hex": "12ffffffffffffffffff016162",
+      "expected_decode_succeeds": false,
+      "note": "long_name length 2^64-1."
+    },
+    {
+      "name": "val1_user_pubkey_length_max",
+      "kind": "protobuf_length_overflow",
+      "decoder": "user",
+      "encoded_hex": "42ffffffffffffffffff016162",
+      "expected_decode_succeeds": false,
+      "note": "public_key length 2^64-1."
+    },
+    {
+      "name": "val1_telemetry_submessage_length_max",
+      "kind": "protobuf_length_overflow",
+      "decoder": "telemetry",
+      "encoded_hex": "12ffffffffffffffffff016162",
+      "expected_decode_succeeds": false,
+      "note": "device_metrics length 2^64-1."
+    },
+    {
+      "name": "val1_routing_skipped_field_length_wraps",
+      "kind": "protobuf_length_overflow",
+      "decoder": "routing",
+      "encoded_hex": "0af5ffffffffffffffff01",
+      "expected_decode_succeeds": false,
+      "note": "route_request (skipped) with length 2^64-11."
+    },
+    {
+      "name": "val1_position_unknown_field_length_wraps",
+      "kind": "protobuf_length_overflow",
+      "decoder": "position",
+      "encoded_hex": "7af5ffffffffffffffff01",
+      "expected_decode_succeeds": false,
+      "note": "Unknown length-delimited field with length 2^64-11."
+    },
+    {
+      "name": "val1_cursor_readBytes_length_2e64_minus_1",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytes",
+      "encoded_hex": "ffffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readBytes_length_2e64_minus_11",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytes",
+      "encoded_hex": "f5ffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readBytes_length_one_past_end",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytes",
+      "encoded_hex": "03aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length 3 with two bytes left: the ordinary off-by-one case."
+    },
+    {
+      "name": "val1_cursor_readBytes_length_exact_fit",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytes",
+      "encoded_hex": "02aabb",
+      "expected_succeeds": true,
+      "expected_remaining_after": 0,
+      "note": "Length 2 with two bytes left: must still succeed."
+    },
+    {
+      "name": "val1_cursor_readBytesStrict_length_2e64_minus_1",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytesStrict",
+      "encoded_hex": "ffffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readBytesStrict_length_2e64_minus_11",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytesStrict",
+      "encoded_hex": "f5ffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readBytesStrict_length_one_past_end",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytesStrict",
+      "encoded_hex": "03aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length 3 with two bytes left: the ordinary off-by-one case."
+    },
+    {
+      "name": "val1_cursor_readBytesStrict_length_exact_fit",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readBytesStrict",
+      "encoded_hex": "02aabb",
+      "expected_succeeds": true,
+      "expected_remaining_after": 0,
+      "note": "Length 2 with two bytes left: must still succeed."
+    },
+    {
+      "name": "val1_cursor_readString_length_2e64_minus_1",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readString",
+      "encoded_hex": "ffffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readString_length_2e64_minus_11",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readString",
+      "encoded_hex": "f5ffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readString_length_one_past_end",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readString",
+      "encoded_hex": "03aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length 3 with two bytes left: the ordinary off-by-one case."
+    },
+    {
+      "name": "val1_cursor_readString_length_exact_fit",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readString",
+      "encoded_hex": "02aabb",
+      "expected_succeeds": true,
+      "expected_remaining_after": 0,
+      "note": "Length 2 with two bytes left: must still succeed."
+    },
+    {
+      "name": "val1_cursor_readLengthDelimited_length_2e64_minus_1",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readLengthDelimited",
+      "encoded_hex": "ffffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readLengthDelimited_length_2e64_minus_11",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readLengthDelimited",
+      "encoded_hex": "f5ffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_readLengthDelimited_length_one_past_end",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readLengthDelimited",
+      "encoded_hex": "03aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length 3 with two bytes left: the ordinary off-by-one case."
+    },
+    {
+      "name": "val1_cursor_readLengthDelimited_length_exact_fit",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "readLengthDelimited",
+      "encoded_hex": "02aabb",
+      "expected_succeeds": true,
+      "expected_remaining_after": 0,
+      "note": "Length 2 with two bytes left: must still succeed."
+    },
+    {
+      "name": "val1_cursor_skipField_length_2e64_minus_1",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "skipField",
+      "encoded_hex": "ffffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_skipField_length_2e64_minus_11",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "skipField",
+      "encoded_hex": "f5ffffffffffffffff01aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length varint followed by two bytes. The call must fail without consuming them."
+    },
+    {
+      "name": "val1_cursor_skipField_length_one_past_end",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "skipField",
+      "encoded_hex": "03aabb",
+      "expected_succeeds": false,
+      "expected_remaining_after": 2,
+      "note": "Length 3 with two bytes left: the ordinary off-by-one case."
+    },
+    {
+      "name": "val1_cursor_skipField_length_exact_fit",
+      "kind": "pb_cursor_length_overflow",
+      "primitive": "skipField",
+      "encoded_hex": "02aabb",
+      "expected_succeeds": true,
+      "expected_remaining_after": 0,
+      "note": "Length 2 with two bytes left: must still succeed."
+    },
+    {
+      "name": "val1_user_string_length_wraps_to_self",
+      "kind": "protobuf_length_overflow",
+      "decoder": "user",
+      "encoded_hex": "12f5ffffffffffffffff01",
+      "expected_decode_succeeds": false,
+      "note": "long_name whose length is 2^64-11, so pos + length lands back on its own tag."
+    },
+    {
+      "name": "val1_hostile_frame_on_default_channel_is_rejected_not_hung",
+      "kind": "blind_rebroadcast",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "rx_frame_hex": "ffffffff2143658711badd006308000019bce8a51ac5d101df4d07d50e",
+      "feed_count": 1,
+      "expected_process_rx_returns": true,
+      "expected_decrypted": false,
+      "expected_should_rebroadcast": true,
+      "expected_is_duplicate": false,
+      "note": "The same hostile Data, encrypted with the public LongFast key and sent as a broadcast. processRx must come back, report it undecodable, and still mark it for relay."
+    }
+  ]
+}

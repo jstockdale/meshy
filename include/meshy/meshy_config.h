@@ -15,6 +15,22 @@
 #include <cstdint>
 #include <cstddef>
 
+// ---------- Deprecation marker -------------------------------------------------
+//
+// Public symbols that have a replacement are tagged MESHY_DEPRECATED("...").
+// The message names the replacement, so the compiler warning doubles as a
+// migration hint. docs/MIGRATION.md lists every deprecated symbol.
+//
+// Define MESHY_NO_DEPRECATION_WARNINGS before including any meshy header to
+// silence the warnings, for example while a -Werror build is being migrated.
+#ifndef MESHY_DEPRECATED
+  #ifdef MESHY_NO_DEPRECATION_WARNINGS
+    #define MESHY_DEPRECATED(msg)
+  #else
+    #define MESHY_DEPRECATED(msg) [[deprecated(msg)]]
+  #endif
+#endif
+
 // ---------- Modem presets -----------------------------------------------------
 
 enum MeshModemPreset : uint8_t {

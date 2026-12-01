@@ -8,7 +8,129 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- MESHY-MIGRATE-IGNORE -->
 ## Unreleased
 
-Nothing yet.
+Fixes from a protocol and wire-compatibility audit of 1.0.1 (findings
+AUD-01 to AUD-11), plus one bug found while validating it (VAL-1). This
+changes bytes on the air and the public API, so the next release is 1.1.0.
+Code written for 1.0.x still compiles; see
+[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 243/243 vectors.
+
+### Security
+
+- **A single crafted frame could hang any node that received it** (VAL-1).
+  Protobuf length checks were written as `pos + length > len`. A length
+  varint can be as large as 2^64 - 1, the sum wraps, the check passes and
+  the cursor moves backwards, so a 13-byte `Data` message put
+  `meshDecodeData` into an endless loop. `processRx` runs that decoder on
+  anything arriving on a channel it holds a key for, the public default
+  channel included. The same wrap let `readBytes` copy up to 240 bytes
+  from past the end of the buffer. All length checks now compare against
+  the bytes remaining.
+- **A NODEINFO broadcast could replace another node's public key**
+  (AUD-03). NODEINFO is not authenticated, and `MeshNodeKeyStore::setKey`
+  overwrote whatever was stored, so anyone on a shared channel could
+  redirect a node's direct messages to a key of their choosing. The store
+  now trusts a key on first use and refuses a different one;
+  `MeshRxResult::key_mismatch` reports the attempt.
+- `buildDmTx` could write up to 268 bytes and `buildTx` 256 into the
+  caller's frame buffer, past the 255-byte frame limit (AUD-07). Oversized
+  messages are now refused.
+- `meshComputeChannelHash` read past the 32-byte key buffer when given a
+  `MeshCryptoKey` whose `length` was larger than 32 (AUD-10).
+- Stack copies of the shared secret, the derived key, the clamped private
+  scalar and AES-CTR keystream are wiped before the functions that hold
+  them return (AUD-11).
+
+### Fixed
+
+- **Auto-ACKs never reached a sender more than one hop away** (AUD-01).
+  Every ACK went out with `hop_limit = 0`, so relays dropped it. The ACK's
+  `hop_limit` and `hop_start` are now both set to the number of hops the
+  packet took to arrive. A packet heard directly is still ACKed with 0;
+  when the sender did not report its starting hop count the ACK uses
+  `MESH_HOP_RELIABLE`.
+- **Frames the node could not decrypt were never relayed** (AUD-02), which
+  covers every other channel and every PKI direct message between other
+  nodes. `should_rebroadcast` is now decided from the header, the role and
+  the packet history, before decryption is attempted.
+- Relayed frames kept the previous hop's `relay_node` byte (AUD-04). The
+  relaying node's low byte is now written to header byte 15.
+- `ROLE_ROUTER_LATE` relayed in the same window as `ROLE_CLIENT` (AUD-06).
+  It now starts one slot after the widest `ROLE_CLIENT` window closes, at
+  any SNR on either side.
+- `meshDecodeData` and `meshDecodeUser` silently truncated an oversized
+  `payload` or `public_key` (AUD-08). A 64-byte `public_key` became 32
+  bytes that passed for a valid key. Both are now rejected.
+- A secondary channel with the explicit no-encryption PSK `{0x00}` was
+  given the primary channel's key (AUD-09). Only an empty PSK inherits.
+  Inheritance also no longer depends on the order channels are added.
+- `meshCryptCtr` ran AES-128 for any unrecognized positive key length and
+  treated a negative length as "no encryption" (AUD-10). A length other
+  than 0, 16 or 32 now returns false and leaves the data untouched, and
+  the TX builders refuse to send rather than fall back to plaintext.
+- The auto-ACK's PKI nonce used 0 as an in-band error value from the RNG
+  adapter and nothing checked it (AUD-11). The adapter now reports failure
+  separately and the ACK is not sent if the draw fails. A `rand_fn` that
+  returns 0 is a normal draw.
+- `meshBuildPacket` returned a length covering unwritten bytes when given
+  a null payload with a non-zero length. It now returns 0.
+
+### Changed
+
+- **`MeshSession::processRx` returns true for any frame that parses**, not
+  only for frames it decrypted, so that undecryptable frames can be
+  relayed. Check `result.decrypted` before reading `result.data`.
+- **`MeshNodeKeyStore::setKey` no longer overwrites a different key.** It
+  returns false and leaves the store alone. Use `replaceKey` to overwrite.
+- TX builders, `meshBuildPacket` and `meshPkiEncrypt` return 0 for input
+  that does not fit in one frame (239 bytes of payload; 227 bytes of PKI
+  plaintext). `meshPkiDecrypt` returns 0 for input longer than one frame's
+  payload. `meshBuildRelay` returns 0 for a frame longer than 255 bytes.
+- A duplicate `want_ack` packet addressed to this node is still ACKed
+  (unchanged, now documented and locked by a vector). The audit proposed
+  suppressing it; that was declined because a sender that missed the first
+  ACK retransmits under the same packet id and would never get an answer.
+- The conformance runner fails on a vector file it has no handler for, on
+  a run that executed no vectors, and on a region, preset or role string
+  it does not recognize. All three used to pass quietly. It also checks
+  fields in `pki_end_to_end.json`, `ack_round_trip.json` and
+  `packet_history.json` that restated values without being compared.
+
+### Added
+
+- `MeshSession::buildRelay`, and a four-argument
+  `meshBuildRelay(out, raw, len, our_node_num)`.
+- `MeshRxResult::is_duplicate` and `MeshRxResult::key_mismatch`.
+- `MeshNodeKeyStore::pinKey`, `replaceKey`, `removeKey`, `hasKey`, and
+  `enum MeshKeyPinResult`.
+- `meshAckHopBudget`, `meshRebroadcastWindowMs`, `meshRebroadcastCw`,
+  `struct MeshDelayWindow`, `meshKeyLengthValid`,
+  `PbCursor::readBytesStrict`, `MeshChannelTable::resolveInheritedKeys`,
+  `MeshChannel::inherits_primary`, `MESH_MAX_FRAME_PAYLOAD`,
+  `MESH_PKI_MAX_PLAINTEXT`, `MESHY_DEPRECATED`.
+- `docs/MIGRATION.md`, with a checklist for coding agents, and a
+  migration section in the README.
+- `examples/04_relay.cpp`.
+- 107 conformance vectors: `tests/test_vectors/audit_findings.json` (106)
+  and one in `pki_end_to_end.json`. Expected bytes were computed
+  independently of the library.
+- Test tooling, all run by CI and by `make check`:
+  `tests/tamper_sweep.py` (every `expected...` value in every vector must
+  be load-bearing), `tests/mutation_check.py` (putting each fixed bug back
+  must fail a vector), `tests/test_headers.sh` (standalone includes,
+  multi-file linking, deprecation behavior), `tests/test_runner.sh`,
+  `tests/check_docs.sh`, and a libFuzzer target `tests/fuzz_rx.cpp` with a
+  seed corpus.
+- CI: an ESP-IDF v5.4.1 build of `tests/idf_smoke` for esp32p4 and
+  esp32s3, the checks above, C++20 and C++23 builds, and
+  `.github/workflows/release.yml`, which runs the whole suite on a version
+  tag and checks the tag against `VERSION`, `idf_component.yml` and this
+  file.
+
+### Deprecated
+
+- `meshBuildRelay(out, raw, len)`. It does not set `relay_node`. Use
+  `MeshSession::buildRelay` or the four-argument overload. Define
+  `MESHY_NO_DEPRECATION_WARNINGS` to silence the warning while migrating.
 
 ## [1.0.1] — 2026-11-30
 
