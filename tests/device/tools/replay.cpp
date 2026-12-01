@@ -49,6 +49,15 @@ int main(int argc, char** argv) {
     static MeshRxResult rx;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("TX msg=", 0) == 0) {
+            // The device built and sent this packet. Tell the desktop session, as
+            // the device's own TX builder did, so echoes of it are recognized.
+            std::string sid, ssent;
+            if (field(line, " id=", &sid) && field(line, " sent=", &ssent) && ssent == "1") {
+                s.noteOutboundPacket((uint32_t)std::strtoul(sid.c_str(), nullptr, 16), 0);
+            }
+            continue;
+        }
         if (line.rfind("RX n=", 0) != 0) continue;
         std::string sn, slen, srssi, ssnr, shex;
         if (!field(line, "n=", &sn) || !field(line, "len=", &slen) || !field(line, "rssi=", &srssi)
@@ -73,10 +82,10 @@ int main(int argc, char** argv) {
         size_t relay_len = (parsed && rx.should_rebroadcast) ? s.buildRelay(relay, f.data(), len) : 0;
         const MeshRxPacket& p = rx.packet;
         std::printf("MESH n=%" PRIu32 " parsed=%d to=%08" PRIx32 " from=%08" PRIx32 " id=%08" PRIx32
-                    " hl=%u hs=%u wa=%d mq=%d ch=%02x nh=%02x rn=%02x dup=%d relay=%d relay_len=%u dec=%d pki=%d chidx=%d port=%u plen=%u bitfield=%" PRIu32
+                    " hl=%u hs=%u wa=%d mq=%d ch=%02x nh=%02x rn=%02x dup=%d own=%d relay=%d relay_len=%u dec=%d pki=%d chidx=%d port=%u plen=%u bitfield=%" PRIu32
                     " req=%08" PRIx32 " ack_len=%u keymis=%d\n",
                     seq, parsed, p.to, p.from, p.id, p.hop_limit, p.hop_start, p.want_ack, p.via_mqtt, p.channel_hash,
-                    p.next_hop, p.relay_node, rx.is_duplicate, rx.should_rebroadcast, (unsigned)relay_len, rx.decrypted, rx.is_pki,
+                    p.next_hop, p.relay_node, rx.is_duplicate, rx.is_own_echo, rx.should_rebroadcast, (unsigned)relay_len, rx.decrypted, rx.is_pki,
                     rx.channel_idx, (unsigned)rx.data.portnum, (unsigned)rx.data.payload_len, rx.data.bitfield,
                     rx.data.request_id, (unsigned)ack_len, rx.key_mismatch);
         if (relay_len) {

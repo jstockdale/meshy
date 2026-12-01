@@ -86,6 +86,8 @@ These are the implementation-defined choices — none affect wire interop.
 3. **`MeshPacketIdGen::next()`**: counter + random base, with explicit
    guarantee of never returning 0 (id=0 has special meaning in dedup
    tracking and in `request_id`). Random base is `std::rand()`-seeded.
+   **Superseded in 1.1 by VAL-3:** `std::rand()` is never seeded, so the
+   base was the same on every boot. It now comes from the library DRBG.
 4. **`MeshChannelTable::init(preset)`**: zeros count, sets preset, does
    *not* auto-add a default channel. Caller calls `addDefaultChannel()`
    explicitly if they want LongFast with the well-known PSK.
@@ -263,11 +265,11 @@ Decided here, reversible:
 
 ### Known issues found in this pass and not fixed
 
-These are outside the eleven findings. They are in `ROADMAP.md`. The first
-was later confirmed on hardware, and the on-device run added two more
-(`Position.precision_bits` read from the wrong field, and a node not
-recognizing its own packets when they are relayed back); see
-`docs/VALIDATION.md`.
+These are outside the eleven findings. The first was later confirmed on
+hardware, and the on-device run added two more (`Position.precision_bits`
+read from the wrong field, and a node not recognizing its own packets when
+they are relayed back). **All of them are fixed as of the section "Fixes
+for the validation findings" below.**
 
 - **Packet ids repeat across reboots.** `MeshPacketIdGen::init` seeds from
   `std::rand()`, which is deterministic unless the application calls
@@ -313,4 +315,73 @@ Decisions made for that work, all reversible:
 5. **The test firmware seeds `std::rand()` from the hardware RNG.** That
    works around the repeating packet ids for the test; the library defect
    is still open.
+
+## Fixes for the validation findings (2026-11-30)
+
+**274 of 274 conformance vectors pass**, on gcc and clang with `-Werror`,
+under ASan and UBSan, and on the ESP32-P4. This pass fixes what the
+on-device run found and the known issues left open by the audit pass.
+
+| Item | What it locks | Vectors that prove it |
+|---|---|---|
+| VAL-2 | `Position.precision_bits` is protobuf field 23; field 12 is not read | `protobuf_position`: all six, in particular `precision_is_field_23_not_field_12` and `field_12_alone_is_not_precision` |
+| VAL-3 | Packet ids and backoff delays do not come from `std::rand()` | `val3_packet_id_base_does_not_follow_std_rand`, `val3_relay_backoff_*`, `val3_tx_backoff_*`, `val3_packet_id_sequence_*` |
+| VAL-4 | A packet this session built is recognized when relayed back; a frame that merely carries our address is not | `val4_own_broadcast_heard_back_is_an_echo`, `val4_frame_claiming_our_address_with_unknown_id_is_not_an_echo`, `val4_own_dm_and_note_outbound` |
+| VAL-5 | Verified keys survive a flood; a full store of them refuses new keys; only an authenticated PKI packet verifies a learned key | `val5_*` |
+| VAL-6 | A channel PSK that cannot be stored is refused | `val6_add_channel_psk_len_*` |
+| VAL-7 | A frame longer than 255 bytes is refused, not truncated | `packet_header:oversize_256_bytes`, `val7_process_rx_*` |
+| VAL-8 | A failed DRBG seed is reported and can be retried | `val8_rng_seed_failure_is_reported_and_retried` |
+
+Tamper-verified by `tests/tamper_sweep.py` and mutation-verified by
+`tests/mutation_check.py` (37 mutations, 14 of them for this pass). VAL-8
+has no mutation entry: its fix frees a context on a failure path, and
+putting the leak back changes nothing a desktop test can observe.
+
+Verified on the device before commit: all 274 vectors pass on the P4; five
+boots gave five different starting packet ids and five different backoff
+samples; and in a live capture all 41 position packets decoded a non-zero
+precision on the device, with the desktop build agreeing on all 72 frames.
+Replaying the earlier transmit captures through the fixed build recognizes
+all 10 relayed copies of our own packets as echoes. Details are in
+`docs/VALIDATION.md`.
+
+Decisions made in this pass:
+
+1. **VAL-2 rests on observation, not on the specification.** Field 23 was
+   chosen because 171 of 171 live position packets carry a plausible
+   precision there (values 12 to 32) and none carries field 12. The three
+   original position vectors, which encoded the precision in field 12, were
+   re-encoded with field 23; every other byte and every expected value is
+   unchanged, so FIX-1 and FIX-2 are still locked by them. Field 12 is not
+   read at all, rather than kept as a fallback, because nothing observed
+   says what it is. If the wire specification disagrees, this is the place
+   to revisit.
+2. **Ids are sequential from a random start, not random per packet.** A
+   sequence never collides with itself. Independent 32-bit draws would be
+   expected to collide after tens of thousands of packets, and a collision
+   is a repeated AES-CTR nonce. The chance that a new boot's range overlaps
+   an old one is about the number of packets ever sent divided by 2^32.
+   `reseed()` lets an application that keeps state remove even that.
+3. **One random source, with an override.** Packet ids and backoff slots
+   both draw from `meshy_detail::randomU32()`: the application's
+   `MESH_RANDOM_U32_OVERRIDE` if defined, else the CTR-DRBG, else
+   `std::rand()` stirred with the clock as a last resort for builds
+   without mbedtls. Nonces for PKI still come straight from the DRBG and
+   fail closed.
+4. **Own packets are flagged as duplicates as well as echoes.** That way an
+   application following the documented rule, deliver when decrypted and
+   not a duplicate, stops showing a user their own messages without any
+   change. `is_own_echo` requires the id to be one this session issued, so
+   a frame that only carries our address is not taken for ours.
+5. **Two strengths of key, one bit.** Keys the application stores and keys
+   proven by an authenticated PKI packet are verified and never evicted;
+   keys learned from NODEINFO are not, until proven. A full store of
+   verified keys refuses new ones rather than evict. This closes the flood
+   attack for every peer the node has actually exchanged a PKI message
+   with. It does not close it for a key that was only ever heard; that is
+   what trust on first use means, and it is written down in `ROADMAP.md`.
+6. **A NODEINFO with our own address is ignored for key learning.** We hold
+   our own key; such a packet is our echo or a forgery.
+7. **The radio test firmware no longer seeds `std::rand()`.** The
+   workaround is gone, so the device tests now exercise the library fix.
 

@@ -13,6 +13,8 @@
 #      program. A non-inline definition in a header breaks this.
 #   4. The deprecated API warns, the warning names its replacement, and
 #      MESHY_NO_DEPRECATION_WARNINGS silences it.
+#   5. MESH_RANDOM_U32_OVERRIDE replaces the library's random source for
+#      packet ids and backoff delays.
 #
 # Usage: tests/test_headers.sh [include-dir]     (CXX and CXXSTD are honored)
 
@@ -113,6 +115,32 @@ if out=$($CXX -std=$STD $WARN -DMESHY_NO_DEPRECATION_WARNINGS -I "$INC" "$work/d
     ok "MESHY_NO_DEPRECATION_WARNINGS silences it"
 else
     bad "MESHY_NO_DEPRECATION_WARNINGS silences it" "$out"
+fi
+
+# 5: the random-source override.
+cat > "$work/rand.cpp" <<'CPP'
+#include <cstdint>
+static uint32_t fixedRandom() { return 0x00C0FFEEu; }
+#define MESH_RANDOM_U32_OVERRIDE fixedRandom
+#include <meshy/meshy.h>
+int main() {
+    MeshPacketIdGen g;
+    g.init();
+    if (g.next() != 0x00C0FFEEu) return 1;
+    // 0xC0FFEE % 256 = 238 slots into the 256-slot window at SNR 10, after the 16-slot CLIENT offset.
+    uint32_t slot = meshSlotTimeMs(MODEM_LONG_FAST);
+    if (meshRebroadcastDelayMs(MODEM_LONG_FAST, ROLE_CLIENT, 10.0f) != (16u + 238u) * slot) return 2;
+    // Utilisation 100% gives the widest TX window, 2^8 slots.
+    if (meshTxDelayMs(MODEM_LONG_FAST, 100.0f) != 238u * slot) return 3;
+    return 0;
+}
+CPP
+if out=$($CXX -std=$STD $WARN -I "$INC" "$work/rand.cpp" -o "$work/rand" $LIBS 2>&1); then
+    "$work/rand"; rc=$?
+    if [[ $rc -eq 0 ]]; then ok "MESH_RANDOM_U32_OVERRIDE drives packet ids and backoff"
+    else bad "MESH_RANDOM_U32_OVERRIDE drives packet ids and backoff" "check $rc failed"; fi
+else
+    bad "MESH_RANDOM_U32_OVERRIDE drives packet ids and backoff" "$out"
 fi
 
 echo

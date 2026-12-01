@@ -16,6 +16,24 @@ Code written for 1.0.x still compiles; see
 
 ### Security
 
+- **Packet ids and backoff delays repeated on every boot** (VAL-3). Both
+  came from `std::rand()`, which nothing seeds. The AES-CTR nonce is the
+  packet id and the sender, so a rebooted node reused keystream under the
+  same channel key, and its first packets carried ids its neighbours had
+  already seen. Confirmed on an ESP32-P4: three resets, identical ids and a
+  byte-identical first frame. Ids now start from a value drawn from the
+  library DRBG, and backoff slots are drawn from it too. After the fix,
+  five boots of the same firmware gave five different starting ids.
+- **A flood of forged NODEINFO broadcasts could evict a pinned key**
+  (VAL-5). The key store evicted its oldest entry for any new key, so 64
+  announcements from invented node numbers pushed out a real one, after
+  which a forged announcement for that node was a first use. Keys the
+  application stored, and learned keys that have since authenticated a PKI
+  packet, are now marked verified and are never evicted. A full store of
+  verified keys refuses new ones (`MESH_KEY_PIN_FULL`).
+- **A channel PSK that could not be stored became no PSK** (VAL-6).
+  `addChannel` with a PSK longer than 34 bytes, or a null pointer with a
+  non-zero length, registered the channel unencrypted. It now returns -1.
 - **A single crafted frame could hang any node that received it** (VAL-1).
   Protobuf length checks were written as `pos + length > len`. A length
   varint can be as large as 2^64 - 1, the sum wraps, the check passes and
@@ -42,6 +60,25 @@ Code written for 1.0.x still compiles; see
 
 ### Fixed
 
+- **`Position.precision_bits` was read from the wrong field** (VAL-2).
+  `meshDecodePosition` read protobuf field 12. On a live mesh every
+  position packet carries its precision in field 23 and none uses field 12
+  (171 of 171 packets across the validation captures), so meshy reported 0
+  for all of them. It now reads field 23, and field 12 is skipped like any
+  other unknown field. The three original position vectors were re-encoded
+  with the precision in field 23; nothing else about them changed.
+- **A node did not recognize its own packets when they were relayed back**
+  (VAL-4). The first copy heard of one's own broadcast arrived as a new
+  message from oneself. The TX builders and the auto-ACK now record the
+  packets they build, and `processRx` sets `is_own_echo` and
+  `is_duplicate` for them.
+- `meshParsePacket` truncated a frame longer than 255 bytes and carried on
+  (VAL-7). It now returns false, and so does `processRx`.
+- If seeding the DRBG failed, every later call re-initialized its contexts
+  on top of the old ones without freeing them (VAL-8). A failed seed now
+  leaves nothing allocated and is retried on the next call.
+- A NODEINFO carrying this node's own address pinned a key under its own
+  node number. It is ignored.
 - **Auto-ACKs never reached a sender more than one hop away** (AUD-01).
   Every ACK went out with `hop_limit = 0`, so relays dropped it. The ACK's
   `hop_limit` and `hop_start` are now both set to the number of hops the
@@ -76,6 +113,13 @@ Code written for 1.0.x still compiles; see
 
 ### Changed
 
+- **Packet ids differ from one boot to the next.** Code that relied on a
+  fixed id sequence (tests, mostly) should call `id_gen.reseed(base)`.
+- **`MeshNodeKeyStore` no longer evicts verified keys.** `setKey`, `pinKey`
+  and `replaceKey` can now fail when the node is new and every slot holds
+  a verified key; remove one with `removeKey` first.
+- `meshParsePacket` and `processRx` return false for a frame longer than
+  255 bytes. `addChannel` returns -1 for a PSK it cannot store.
 - **`MeshSession::processRx` returns true for any frame that parses**, not
   only for frames it decrypted, so that undecryptable frames can be
   relayed. Check `result.decrypted` before reading `result.data`.
@@ -99,9 +143,12 @@ Code written for 1.0.x still compiles; see
 
 - `MeshSession::buildRelay`, and a four-argument
   `meshBuildRelay(out, raw, len, our_node_num)`.
-- `MeshRxResult::is_duplicate` and `MeshRxResult::key_mismatch`.
-- `MeshNodeKeyStore::pinKey`, `replaceKey`, `removeKey`, `hasKey`, and
-  `enum MeshKeyPinResult`.
+- `MeshRxResult::is_duplicate`, `key_mismatch` and `is_own_echo`.
+- `MeshNodeKeyStore::pinKey`, `learnKey`, `replaceKey`, `removeKey`,
+  `hasKey`, `markVerified`, `isVerified`, and `enum MeshKeyPinResult`.
+- `MeshPacketIdGen::reseed`, `MeshSession::noteOutboundPacket`,
+  `MeshPacketHistory::noteOutbound` and `isOutbound`, and the
+  `MESH_RANDOM_U32_OVERRIDE` hook for supplying the random source.
 - `meshAckHopBudget`, `meshRebroadcastWindowMs`, `meshRebroadcastCw`,
   `struct MeshDelayWindow`, `meshKeyLengthValid`,
   `PbCursor::readBytesStrict`, `MeshChannelTable::resolveInheritedKeys`,
@@ -110,9 +157,12 @@ Code written for 1.0.x still compiles; see
 - `docs/MIGRATION.md`, with a checklist for coding agents, and a
   migration section in the README.
 - `examples/04_relay.cpp`.
-- 107 conformance vectors: `tests/test_vectors/audit_findings.json` (106)
-  and one in `pki_end_to_end.json`. Expected bytes were computed
-  independently of the library.
+- 138 conformance vectors, 274 in total:
+  `tests/test_vectors/audit_findings.json` (106),
+  `validation_findings.json` (27), three in `protobuf_position.json`, one
+  in `packet_header.json` and one in `pki_end_to_end.json`. Expected bytes
+  were computed independently of the library. One of them pins a frame
+  built by `buildTextTx` byte for byte.
 - Test tooling, all run by CI and by `make check`:
   `tests/tamper_sweep.py` (every `expected...` value in every vector must
   be load-bearing), `tests/mutation_check.py` (putting each fixed bug back
