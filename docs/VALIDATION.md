@@ -11,6 +11,79 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
+There are two entries, newest first: the [re-test after the
+fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
+2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## Re-test after the fixes, 2026-11-30
+
+The three defects the first run found (F1 to F3 below), and four older
+known issues, were fixed and then tested on the same board before the
+change was committed. Same hardware, ESP-IDF and network as the first run;
+the library is the working tree that became the fix commit.
+
+| Test | Result |
+|---|---|
+| Conformance vectors executed on the device | 274 of 274 pass; same set of names as the desktop run |
+| Starting packet id over five boots | Five different values |
+| Backoff sample over five boots | Five different values |
+| `precision_bits` on live position packets, decoded on the device | Non-zero on 41 of 41 |
+| Live frames, device against desktop | Identical: 72 of 72 headers, 62 of 62 payloads |
+| Our own packets in the earlier transmit captures, replayed through the fixed build | 10 of 10 relayed copies recognized as our own |
+| Our own packets, live on the device (two new broadcasts, 2026-12-01) | 4 of 4 relayed copies recognized as our own |
+| Transmit keystroke sent to the receive-only build | Ignored; nothing transmitted |
+
+**Packet ids and backoff (F2).** The receive-only firmware, which no longer
+seeds `std::rand()` itself, was reset five times. The next packet id it
+reported was different each time, and so was a pair of backoff draws. In
+the first run three resets gave identical ids and an identical first frame.
+
+**Position precision (F1).** In a five-minute capture the device decoded 41
+position packets, and `precision_bits` was 13, 14, 15, 19 or 32 on every
+one. Replaying the first run's captures through the fixed desktop build
+gives the same picture for the 82 positions in them.
+
+**Own packets (F3).** First without transmitting: the two transmit captures
+from the first run, which contain ten relayed copies of this node's own
+packets as other stations sent them, were replayed through the fixed build
+with the session told what it had sent. All ten were flagged `is_own_echo`
+and `is_duplicate`, and none was marked for relay. On the device the same
+behavior is covered by the `val4_*` vectors, which are among the 274.
+
+Then live, on 2026-12-01, once two more transmissions had been approved.
+The transmit build of the fixed firmware sent two text broadcasts 80
+seconds apart, "nice evening" and "testing 1 2 3 ... is this thing mesh?".
+Two stations relayed each one, and every relayed copy matched what was sent
+apart from the hop count and `relay_node`. On the device all four copies
+were flagged `is_own_echo` and `is_duplicate`, including the first copy of
+each, which is the one the unfixed code took for a new message, and none
+was marked for relay. The desktop replay agreed with the device on all 52
+frames of that capture. The two packet ids were consecutive from a random
+start that differed from every earlier boot. Predicted against measured
+airtime: 140 ms and 145 ms for the 32-byte frame, 191 ms and 196 ms for
+the 57-byte one.
+
+**On-device run.**
+
+```
+target esp32p4, chip rev v1.0, 2 core(s); ESP-IDF v5.4.1; mbedtls 3.6.2
+274 passed, 0 failed, 0 skipped
+22 vector file(s), total 19494 ms
+=== DEVICE RUN PASS ===
+```
+
+The run takes about 19 seconds where it took 4 before. The timing vectors
+make roughly 37,000 backoff draws, and a draw from the CTR-DRBG costs about
+0.4 ms on this chip. In use there is one draw per transmission.
+
+**Live capture with the fixed build.** 72 frames from 26 nodes in five
+minutes, 62 decrypted, no decoder failure, 18 relay frames checked byte for
+byte, duplicate flags exact (45 of 45).
+
+Still not tested: everything listed under [Not tested](#not-tested) in the
+first run.
+
+
 ## Run of 2026-11-30
 
 ### Summary
@@ -211,14 +284,18 @@ to build and 180 to receive.
 
 ### Findings
 
+All three defects below were fixed after this run; see the re-test at the
+top of this document.
+
 **F1. `Position.precision_bits` is read from the wrong field. Defect.**
 All 130 position packets received carried a varint in protobuf field 23 with
 values such as 12, 13, 15, 19 and 32, which is what a precision in bits looks
 like. None carried field 12, which is the field `meshDecodePosition` reads
 into `precision_bits`. meshy therefore reported `precision_bits = 0` for
-every live position. The vectors in `protobuf_position.json` lock field 12,
-so this needs the field number confirmed against the wire specification
-before the decoder and the vectors change. Not fixed here.
+every live position. The vectors in `protobuf_position.json` locked field
+12. Fixed since (VAL-2): the decoder reads field 23 and the vectors were
+re-encoded. The choice of field 23 rests on this observation, not on the
+specification.
 
 **F2. Packet ids and backoff delays repeat on every boot. Defect, confirmed
 on hardware.** Three resets of the same firmware produced the same first
@@ -230,7 +307,8 @@ every boot too, so two nodes powered up together choose the same slots. The
 cause is `std::rand()`, which nothing seeds. The library's own DRBG gave
 different output on every boot. The test firmware seeds `std::rand()` from
 the hardware RNG before creating a session, and its packet ids did differ
-between its two transmit runs. Already in `ROADMAP.md`; not fixed here.
+between its two transmit runs. Fixed since (VAL-3): ids and backoff slots
+come from the library DRBG, and the test firmware no longer seeds anything.
 
 **F3. A node's own packets are not recognized when they come back.
 Limitation.** `buildTx` does not record the packets it builds in the packet
@@ -238,6 +316,8 @@ history, so the first rebroadcast heard of one's own message arrives as a
 new, decrypted message from oneself with `is_duplicate` false. An
 application has to compare `packet.from` with its own node number. This is
 also what implicit-ACK detection, the first roadmap item, would build on.
+Fixed since (VAL-4): such a packet is flagged `is_own_echo` and
+`is_duplicate`.
 
 **F4. The channel check in the test firmware was too lenient at first.
 Test harness, not meshy.** Described under Transmit. LoRa frames can sit

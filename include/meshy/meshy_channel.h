@@ -159,8 +159,15 @@ struct MeshChannelTable {
     // explicit request for no encryption and stays unencrypted. Registration
     // order does not matter: a secondary added before the primary picks up
     // the key when the primary arrives.
+    //
+    // [VAL-6]: a PSK that cannot be stored is refused with -1: one longer
+    // than the 34-byte raw buffer, or a null pointer with a non-zero length.
+    // Both used to be treated as "no PSK", which registered the channel
+    // unencrypted (or, for a secondary, on the primary's key) without a word.
     int addChannel(const char* name, const uint8_t* psk, uint8_t psk_len, bool primary) {
         if (count >= MESH_MAX_CHANNELS) return -1;
+        if (psk_len > sizeof(channels[0].psk_raw)) return -1;
+        if (psk == nullptr && psk_len > 0) return -1;
         MeshChannel& ch = channels[count];
         std::memset(&ch, 0, sizeof(ch));
 
@@ -172,7 +179,7 @@ struct MeshChannelTable {
             ch.name[copy] = '\0';
         }
 
-        if (psk != nullptr && psk_len > 0 && psk_len <= sizeof(ch.psk_raw)) {
+        if (psk_len > 0) {
             std::memcpy(ch.psk_raw, psk, psk_len);
             ch.psk_raw_len = psk_len;
         } else {

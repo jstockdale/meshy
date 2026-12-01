@@ -405,7 +405,7 @@ struct MeshPosition {
     int32_t  altitude;         // int32 plain varint, meters  [FIX-1]
     uint32_t time;             // fixed32, Unix epoch seconds
     int32_t  altitude_hae;     // sint32 zigzag (HAE meters)  [FIX-2]
-    uint32_t precision_bits;   // varint
+    uint32_t precision_bits;   // varint, field 23  [VAL-2]
 
     double latitude()  const { return latitude_i  / 1e7; }
     double longitude() const { return longitude_i / 1e7; }
@@ -452,7 +452,12 @@ static inline bool meshDecodePosition(const uint8_t* buf, size_t len, MeshPositi
                 out->altitude_hae = pbZigzagDecode32((uint32_t)v);
                 break;
             }
-            case 12: {  // precision_bits (uint32 varint)
+            case 23: {  // precision_bits (uint32 varint)  [VAL-2]
+                // Field 23, not 12. Every position packet seen on a live
+                // mesh carries its precision here and none uses field 12
+                // (docs/VALIDATION.md); reading 12 reported 0 for all of
+                // them. Field 12 is not read: it falls through to the
+                // unknown-field skip below.
                 if (wt != 0) return false;
                 uint64_t v;
                 if (!c.readVarint(&v)) return false;

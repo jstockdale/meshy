@@ -37,7 +37,7 @@ have, stop and ask the user. Don't route around the hook.
 ## Build and test
 
 ```sh
-make test       # 243 conformance vectors; expect "243 passed, 0 failed, 0 skipped"
+make test       # 274 conformance vectors; expect "274 passed, 0 failed, 0 skipped"
 make examples   # four demo programs in examples/build/
 make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
 make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default

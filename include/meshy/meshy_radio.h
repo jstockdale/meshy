@@ -39,6 +39,47 @@ static inline uint32_t now_ms_default() {
 #endif
 }
 
+// ---------- Random source ----------------------------------------------------
+//
+// Everything in the library that needs an unpredictable number that is not
+// key material draws it here: the starting packet id and the backoff slots.
+//
+// [VAL-3]: these used to come from std::rand(), which nothing seeds, so
+// every boot produced the same packet ids and the same backoff delays. The
+// AES-CTR nonce is the packet id plus the sender, which made a rebooted
+// node reuse keystream under the same channel key, and two nodes powered up
+// together picked the same relay slots.
+//
+// Order of preference:
+//   1. MESH_RANDOM_U32_OVERRIDE, if the application defines it before
+//      including meshy: a function-like name returning uint32_t.
+//   2. The library CTR-DRBG, seeded from the mbedtls entropy source (the
+//      hardware RNG on ESP-IDF).
+//   3. Last resort, when there is no DRBG: std::rand() stirred with the
+//      clock and a call counter. Not cryptographic and not guaranteed to
+//      differ between boots; a build without mbedtls should define the
+//      override.
+
+static inline uint32_t weakRandomU32() {
+    static uint32_t stir = 0;
+    uint32_t v = (static_cast<uint32_t>(std::rand()) << 17)
+               ^ (static_cast<uint32_t>(std::rand()) << 3)
+               ^  static_cast<uint32_t>(std::rand());
+    v ^= now_ms_default() * 2654435761u;
+    v ^= (++stir) * 0x9E3779B9u;
+    return v;
+}
+
+static inline uint32_t randomU32() {
+#ifdef MESH_RANDOM_U32_OVERRIDE
+    return static_cast<uint32_t>(MESH_RANDOM_U32_OVERRIDE());
+#else
+    uint32_t v = 0;
+    if (pkiRandomU32(&v)) return v;
+    return weakRandomU32();
+#endif
+}
+
 } // namespace meshy_detail
 
 // ---------- DJB2 hash --------------------------------------------------------
@@ -139,7 +180,7 @@ static inline uint32_t meshTxDelayMs(MeshModemPreset preset, float channel_util_
     uint32_t cw = static_cast<uint32_t>(cw_f);
 
     uint32_t max_slots = 1u << cw;
-    uint32_t r = static_cast<uint32_t>(std::rand()) % (max_slots == 0 ? 1u : max_slots);
+    uint32_t r = meshy_detail::randomU32() % (max_slots == 0 ? 1u : max_slots);   // [VAL-3]
     return r * meshSlotTimeMs(preset);
 }
 
@@ -197,7 +238,7 @@ static inline uint32_t meshRebroadcastDelayMs(MeshModemPreset preset, MeshRole r
     MeshDelayWindow w = meshRebroadcastWindowMs(preset, role, snr);
     uint32_t slot_ms  = meshSlotTimeMs(preset);
     uint32_t max_slots = 1u << meshRebroadcastCw(snr);
-    uint32_t r = static_cast<uint32_t>(std::rand()) % max_slots;
+    uint32_t r = meshy_detail::randomU32() % max_slots;   // [VAL-3]
     return w.min_ms + r * slot_ms;
 }
 
@@ -232,15 +273,27 @@ static inline uint32_t meshPacketAirtimeMs(MeshModemPreset preset, size_t total_
 // next() guarantees a non-zero return: id == 0 has special meaning (disables
 // dedup tracking and request_id matching), so producing 0 from this generator
 // would silently bypass both.
+//
+// [VAL-3]: init() starts the sequence at a value from the library's random
+// source, so a node that reboots does not replay the ids, and with them the
+// AES-CTR nonces, of its previous run. Ids then count up from there. They
+// are sequential rather than drawn fresh each time because a sequence never
+// collides with itself, while 32-bit random ids would be expected to
+// collide after tens of thousands of packets.
+//
+// An application that keeps state across reboots can do better still by
+// saving the last id it used and calling reseed(saved + 1) after init().
 
 struct MeshPacketIdGen {
     uint32_t counter;
     uint32_t random_base;
 
-    void init() {
+    void init() { reseed(meshy_detail::randomU32()); }
+
+    // Restart the sequence at `base` (1 if base is 0).
+    void reseed(uint32_t base) {
         counter = 0;
-        random_base = static_cast<uint32_t>(std::rand());
-        if (random_base == 0) random_base = 1;
+        random_base = (base == 0) ? 1 : base;
     }
 
     uint32_t next() {
@@ -259,6 +312,7 @@ struct MeshPacketHistoryRecord {
     uint32_t id;
     uint32_t rx_time_ms;
     uint8_t  highest_hop_limit;
+    bool     outbound;   // we built this packet ourselves (noteOutbound)  [VAL-4]
 };
 
 struct MeshPacketHistory {
@@ -298,11 +352,34 @@ struct MeshPacketHistory {
                 entries[cursor].id                 = id;
                 entries[cursor].highest_hop_limit  = hop_limit;
                 entries[cursor].rx_time_ms         = now;
+                entries[cursor].outbound           = false;
                 cursor = (cursor + 1) % MESH_CHANNELS_MAX_HISTORY;
                 if (count < MESH_CHANNELS_MAX_HISTORY) ++count;
             }
         }
         return was_seen;
+    }
+
+    // Record a packet this node originated, so that hearing it relayed back
+    // is recognized as our own packet and not taken for a new one. [VAL-4]
+    void noteOutbound(uint32_t our_node, uint32_t id, uint8_t hop_limit) {
+        if (id == 0) return;
+        wasSeenRecently(our_node, id, hop_limit, /*with_update=*/true);
+        for (uint16_t i = 0; i < count; ++i) {
+            if (entries[i].sender == our_node && entries[i].id == id) {
+                entries[i].outbound = true;
+                return;
+            }
+        }
+    }
+
+    // True if (sender, id) is in the history and was recorded by noteOutbound.
+    bool isOutbound(uint32_t sender, uint32_t id) const {
+        if (id == 0) return false;
+        for (uint16_t i = 0; i < count; ++i) {
+            if (entries[i].sender == sender && entries[i].id == id) return entries[i].outbound;
+        }
+        return false;
     }
 };
 
@@ -391,7 +468,7 @@ static inline uint8_t meshAckHopBudget(uint8_t hop_start, uint8_t hop_limit) {
 // ---------- MeshRxResult -----------------------------------------------------
 
 // Filled by MeshSession::processRx. When processRx returns true, `packet`,
-// `is_duplicate` and `should_rebroadcast` are always valid. Everything that
+// `is_duplicate`, `is_own_echo` and `should_rebroadcast` are always valid. Everything that
 // describes the decoded payload (`data`, `channel_idx`, `is_pki`, the
 // routing fields, `key_mismatch`) is meaningful only when `decrypted` is
 // true.
@@ -422,6 +499,14 @@ struct MeshRxResult {
     // differs from the one already pinned for its sender. The pinned key
     // was kept. See MeshNodeKeyStore. [AUD-03]
     bool             key_mismatch;
+
+    // True when this is a packet we built ourselves, heard back from
+    // another node: its sender is our node number and its id is one this
+    // session issued. is_duplicate is set too, so an application that
+    // delivers only non-duplicates will not show a user their own message.
+    // Hearing an echo also means at least one node received the packet and
+    // relayed it. Valid whenever processRx returns true. [VAL-4]
+    bool             is_own_echo;
 };
 
 // ---------- MeshSession ------------------------------------------------------
@@ -497,10 +582,12 @@ struct MeshSession {
         }
 
         uint8_t hop = static_cast<uint8_t>(tx_hop_limit & MESH_FLAGS_HOP_LIMIT_MASK);
-        return meshBuildPacket(out, to, node_num, pkt_id,
-                               hop, hop, want_ack, /*via_mqtt=*/false,
-                               ch.hash, /*next_hop=*/0, /*relay_node=*/0,
-                               data_buf, data_len);
+        size_t n = meshBuildPacket(out, to, node_num, pkt_id,
+                                   hop, hop, want_ack, /*via_mqtt=*/false,
+                                   ch.hash, /*next_hop=*/0, /*relay_node=*/0,
+                                   data_buf, data_len);
+        if (n > 0) noteOutboundPacket(pkt_id, hop);
+        return n;
     }
 
     size_t buildDmTx(uint32_t to_node, MeshPortNum portnum,
@@ -532,10 +619,12 @@ struct MeshSession {
         if (enc_len == 0) return 0;
 
         uint8_t hop = static_cast<uint8_t>(tx_hop_limit & MESH_FLAGS_HOP_LIMIT_MASK);
-        return meshBuildPacket(out, to_node, node_num, pkt_id,
-                               hop, hop, want_ack, /*via_mqtt=*/false,
-                               /*channel_hash=*/0, 0, 0,
-                               enc_buf, enc_len);
+        size_t n = meshBuildPacket(out, to_node, node_num, pkt_id,
+                                   hop, hop, want_ack, /*via_mqtt=*/false,
+                                   /*channel_hash=*/0, 0, 0,
+                                   enc_buf, enc_len);
+        if (n > 0) noteOutboundPacket(pkt_id, hop);
+        return n;
     }
 
     size_t buildTextTx(uint8_t channel_idx, uint32_t to,
@@ -570,6 +659,17 @@ struct MeshSession {
         if (ilen == 0) return 0;
         return buildTx(channel_idx, to, PORT_NODEINFO,
                        inner, ilen, want_ack, ok_to_mqtt, out, tx_hop_limit);
+    }
+
+    // ---- Outbound bookkeeping ---------------------------------------------
+
+    // Tell the session that this node originated a packet with this id.
+    // The TX builders above and the auto-ACK do it themselves; call it for
+    // frames built with meshBuildPacket directly. It is what lets processRx
+    // recognize the packet when another node relays it back
+    // (MeshRxResult::is_own_echo). [VAL-4]
+    void noteOutboundPacket(uint32_t packet_id, uint8_t hop_limit = 0) {
+        packet_history.noteOutbound(node_num, packet_id, hop_limit);
     }
 
     // ---- Relay ------------------------------------------------------------
@@ -621,6 +721,12 @@ struct MeshSession {
                                                    result->packet.hop_limit,
                                                    /*with_update=*/true);
         result->is_duplicate = seen;
+        // Ours, heard back from a relay. The address alone is not enough:
+        // anyone can put our node number in a header, so the id must be one
+        // this session issued. [VAL-4]
+        result->is_own_echo = seen
+                           && result->packet.from == node_num
+                           && packet_history.isOutbound(result->packet.from, result->packet.id);
 
         // 3. Rebroadcast eligibility: header, role and history only. [AUD-02]
         result->should_rebroadcast =
@@ -632,6 +738,10 @@ struct MeshSession {
 
         if (pki.initialized && meshIsPkiCandidate(&result->packet, node_num)) {
             size_t pn = meshTryPkiDecrypt(&result->packet, &pki, &node_keys, plaintext_buf);
+            // The packet passed authentication under the key we hold for its
+            // sender, which only the holder of the matching private key can
+            // arrange. That key is now proven, not merely heard. [VAL-5]
+            if (pn > 0) node_keys.markVerified(result->packet.from);
             if (pn > 0 && meshDecodeData(plaintext_buf, pn, &result->data)) {
                 result->decrypted   = true;
                 result->is_pki      = true;
@@ -664,8 +774,12 @@ struct MeshSession {
         if (!result->decrypted) return true;
 
         // 5. Auto-learn keys from NODEINFO broadcasts (trust on first use).
-        meshLearnNodeKey(&result->packet, &result->data, &node_keys,
-                         &result->key_mismatch);
+        //    Never under our own node number: we hold our own key, and a
+        //    NODEINFO claiming to be us is either our echo or a forgery.
+        if (result->packet.from != node_num) {
+            meshLearnNodeKey(&result->packet, &result->data, &node_keys,
+                             &result->key_mismatch);
+        }
 
         // 6. Surface ACK/NAK info.
         if (result->data.portnum == PORT_ROUTING) {
@@ -756,6 +870,7 @@ private:
                                               /*channel_hash=*/0,
                                               0, 0,
                                               enc_buf, enc_len);
+            if (pending_ack_len != 0) noteOutboundPacket(ack_id, ack_hops);
             return pending_ack_len != 0;
         } else {
             // Channel-PSK path.
@@ -774,6 +889,7 @@ private:
                                               ch.hash,
                                               0, 0,
                                               data_buf, data_len);
+            if (pending_ack_len != 0) noteOutboundPacket(ack_id, ack_hops);
             return pending_ack_len != 0;
         }
     }

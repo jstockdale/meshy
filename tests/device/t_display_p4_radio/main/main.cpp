@@ -36,7 +36,6 @@
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_mac.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -342,9 +341,12 @@ void startSession(MeshModemPreset preset, uint32_t node) {
     g_session.init(REGION_US, preset, ROLE_CLIENT, node);
     g_session.channels.addDefaultChannel();
     g_session.pki.generate();
-    std::printf("MESHY session node=%08" PRIx32 " preset=%s channel0 name='%s' hash=0x%02x key_len=%d\n", node,
+    std::printf("MESHY session node=%08" PRIx32 " preset=%s channel0 name='%s' hash=0x%02x key_len=%d next_packet_id=%08" PRIx32 "\n", node,
                 meshPresetName(preset), g_session.channels.effectiveName(0), g_session.channels.channels[0].hash,
-                g_session.channels.channels[0].key.length);
+                g_session.channels.channels[0].key.length, g_session.id_gen.random_base + g_session.id_gen.counter);
+    // Two backoff draws, so a capture shows whether they repeat from boot to boot.
+    std::printf("MESHY backoff_sample_ms=%" PRIu32 ",%" PRIu32 "\n", meshRebroadcastDelayMs(preset, ROLE_CLIENT, 10.0f),
+                meshRebroadcastDelayMs(preset, ROLE_CLIENT, 10.0f));
 }
 
 } // namespace
@@ -355,10 +357,6 @@ extern "C" void app_main(void) {
 #else
     std::printf("\n=== meshy listener (receive only: this build cannot transmit) ===\n");
 #endif
-    // meshy takes packet ids and backoff draws from std::rand(), which starts
-    // from the same seed on every boot. Seed it from the hardware RNG so a
-    // rebooted node does not reuse packet ids (see ROADMAP.md).
-    std::srand(esp_random());
     uint8_t mac[6] = {0};
     esp_efuse_mac_get_default(mac);
     uint32_t node = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5];
@@ -442,10 +440,10 @@ extern "C" void app_main(void) {
                 size_t relay_len = (parsed && g_rx.should_rebroadcast) ? g_session.buildRelay(relay, g_frame, len) : 0;   // built, never sent
                 const MeshRxPacket& p = g_rx.packet;
                 std::printf("MESH n=%" PRIu32 " parsed=%d to=%08" PRIx32 " from=%08" PRIx32 " id=%08" PRIx32
-                            " hl=%u hs=%u wa=%d mq=%d ch=%02x nh=%02x rn=%02x dup=%d relay=%d relay_len=%u dec=%d pki=%d chidx=%d port=%u plen=%u bitfield=%" PRIu32
+                            " hl=%u hs=%u wa=%d mq=%d ch=%02x nh=%02x rn=%02x dup=%d own=%d relay=%d relay_len=%u dec=%d pki=%d chidx=%d port=%u plen=%u bitfield=%" PRIu32
                             " req=%08" PRIx32 " ack_len=%u keymis=%d us=%" PRId64 "\n",
                             seq, parsed, p.to, p.from, p.id, p.hop_limit, p.hop_start, p.want_ack, p.via_mqtt, p.channel_hash,
-                            p.next_hop, p.relay_node, g_rx.is_duplicate, g_rx.should_rebroadcast, (unsigned)relay_len, g_rx.decrypted, g_rx.is_pki,
+                            p.next_hop, p.relay_node, g_rx.is_duplicate, g_rx.is_own_echo, g_rx.should_rebroadcast, (unsigned)relay_len, g_rx.decrypted, g_rx.is_pki,
                             g_rx.channel_idx, (unsigned)g_rx.data.portnum, (unsigned)g_rx.data.payload_len, g_rx.data.bitfield,
                             g_rx.data.request_id, (unsigned)ack_len, g_rx.key_mismatch, u1 - u0);
                 if (parsed && p.from == node) {

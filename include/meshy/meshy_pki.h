@@ -78,16 +78,38 @@ struct PkiRngState {
     bool initialized = false;
 };
 
+// The entropy callback mbedtls_ctr_drbg_seed takes.
+using PkiEntropyFn = int (*)(void*, unsigned char*, size_t);
+
+// Seed the DRBG in `s` from `entropy_fn(entropy_ctx, ...)`. Returns true once
+// `s` is ready to use.
+//
+// [VAL-8]: on failure the DRBG context is freed again and `s` is left
+// uninitialized, so a later call can simply try again. Before 1.1 every
+// call after a failed seed re-initialized both contexts on top of the old
+// ones without freeing them, which on a target where mbedtls contexts own a
+// mutex leaked one per call.
+static inline bool pkiRngSeed(PkiRngState& s, PkiEntropyFn entropy_fn, void* entropy_ctx) {
+    if (s.initialized) return true;
+    mbedtls_ctr_drbg_init(&s.drbg);
+    const char* pers = "meshy-pki";
+    if (mbedtls_ctr_drbg_seed(&s.drbg, entropy_fn, entropy_ctx,
+                              reinterpret_cast<const unsigned char*>(pers),
+                              std::strlen(pers)) == 0) {
+        s.initialized = true;
+        return true;
+    }
+    mbedtls_ctr_drbg_free(&s.drbg);
+    return false;
+}
+
 static inline PkiRngState& pkiRngState() {
     static PkiRngState s;
     if (!s.initialized) {
-        mbedtls_ctr_drbg_init(&s.drbg);
         mbedtls_entropy_init(&s.entropy);
-        const char* pers = "meshy-pki";
-        if (mbedtls_ctr_drbg_seed(&s.drbg, mbedtls_entropy_func, &s.entropy,
-                                  reinterpret_cast<const unsigned char*>(pers),
-                                  std::strlen(pers)) == 0) {
-            s.initialized = true;
+        if (!pkiRngSeed(s, mbedtls_entropy_func, &s.entropy)) {
+            // Nothing is left allocated; the next call tries again.
+            mbedtls_entropy_free(&s.entropy);
         }
     }
     return s;
@@ -437,6 +459,11 @@ struct MeshNodeKey {
     uint32_t node_num;
     uint8_t  public_key[32];
     bool     has_key;
+    // True once there is a reason to trust this key beyond having heard it
+    // first: the application stored it, or a PKI packet from this node
+    // passed authentication under it. Verified keys are never evicted.
+    // [VAL-5]
+    bool     verified;
 };
 
 // Outcome of offering a key to MeshNodeKeyStore::pinKey.
@@ -445,6 +472,7 @@ enum MeshKeyPinResult : uint8_t {
     MESH_KEY_PIN_UNCHANGED = 1,   // the same key was already pinned
     MESH_KEY_PIN_CONFLICT  = 2,   // a different key is pinned; the store was not changed
     MESH_KEY_PIN_INVALID   = 3,   // null key pointer
+    MESH_KEY_PIN_FULL      = 4,   // every slot holds a verified key; the store was not changed
 };
 
 // NodeNum -> x25519 public key, trust on first use. [AUD-03]
@@ -456,8 +484,24 @@ enum MeshKeyPinResult : uint8_t {
 // really did change its key (reflash, factory reset) has to be re-admitted
 // by the application with replaceKey() or removeKey().
 //
-// Capacity is MESH_MAX_NODE_KEYS. When the store is full a newly pinned
-// node evicts the oldest entry (FIFO).
+// Capacity is MESH_MAX_NODE_KEYS. [VAL-5]: keys come in two strengths.
+//
+//   verified    stored by the application (setKey, pinKey, replaceKey), or
+//               learned and since proven by a PKI packet that passed
+//               authentication under it (markVerified; processRx does this).
+//               Never evicted.
+//   unverified  learned from a NODEINFO (learnKey) and not yet proven.
+//
+// When the store is full, a new key evicts the oldest unverified one. If
+// every slot is verified nothing is evicted and the new key is refused
+// (MESH_KEY_PIN_FULL) until the application removes one. Before 1.1 any new
+// key evicted the oldest entry, so 64 forged NODEINFO broadcasts could push
+// out a pinned key and the forger could then pin their own for that node.
+//
+// What remains is the limit of trust on first use itself: an unverified key
+// has only ever been heard, so it can still be pushed out by a flood and
+// re-learned from a forged NODEINFO. Exchange one PKI message with a peer,
+// or store its key yourself, to close that for the peers that matter.
 struct MeshNodeKeyStore {
     MeshNodeKey entries[MESH_MAX_NODE_KEYS];
     size_t      count;
@@ -467,41 +511,58 @@ struct MeshNodeKeyStore {
         count = 0;
     }
 
-    // Trust-on-first-use insert. Never overwrites a different pinned key.
+    // Trust-on-first-use insert by the application. Never overwrites a
+    // different pinned key. The key is stored as verified.
     MeshKeyPinResult pinKey(uint32_t node_num, const uint8_t pubkey[32]) {
-        if (pubkey == nullptr) return MESH_KEY_PIN_INVALID;
+        return insert(node_num, pubkey, /*verified=*/true);
+    }
 
-        int idx = indexOf(node_num);
-        if (idx >= 0) {
-            return (std::memcmp(entries[idx].public_key, pubkey, 32) == 0)
-                 ? MESH_KEY_PIN_UNCHANGED
-                 : MESH_KEY_PIN_CONFLICT;
-        }
-        append(node_num, pubkey);
-        return MESH_KEY_PIN_STORED;
+    // Trust-on-first-use insert for a key taken from an unauthenticated
+    // source, which is what a NODEINFO broadcast is. Same rules as pinKey,
+    // but the key starts unverified. meshLearnNodeKey uses this.
+    MeshKeyPinResult learnKey(uint32_t node_num, const uint8_t pubkey[32]) {
+        return insert(node_num, pubkey, /*verified=*/false);
     }
 
     // Trust-on-first-use insert, as a bool: true if `pubkey` is now (or
     // already was) the pinned key for node_num; false if a different key is
-    // pinned or pubkey is null. The store is unchanged when this returns
-    // false. Before 1.1 this overwrote the stored key unconditionally; use
+    // pinned, pubkey is null, or the node is new and every slot already
+    // holds a verified key. The store is unchanged when this returns false.
+    // Before 1.1 this overwrote the stored key unconditionally; use
     // replaceKey() where that is what you mean.
     bool setKey(uint32_t node_num, const uint8_t pubkey[32]) {
         MeshKeyPinResult r = pinKey(node_num, pubkey);
         return r == MESH_KEY_PIN_STORED || r == MESH_KEY_PIN_UNCHANGED;
     }
 
-    // Deliberate overwrite, for a peer the application has re-verified.
-    // Inserts if the node has no key yet. Returns false only for a null key.
+    // Deliberate overwrite, for a peer the application has re-verified. The
+    // key is stored as verified. Inserts if the node has no key yet. Returns
+    // false for a null key, or if the node is new and every slot already
+    // holds a verified key.
     bool replaceKey(uint32_t node_num, const uint8_t pubkey[32]) {
         if (pubkey == nullptr) return false;
         int idx = indexOf(node_num);
         if (idx >= 0) {
             std::memcpy(entries[idx].public_key, pubkey, 32);
+            entries[idx].verified = true;
             return true;
         }
-        append(node_num, pubkey);
+        return append(node_num, pubkey, /*verified=*/true);
+    }
+
+    // Record that the key held for node_num has been proven: a packet from
+    // that node passed authentication under it. Returns false if the node
+    // has no key. processRx calls this after a successful PKI decrypt.
+    bool markVerified(uint32_t node_num) {
+        int idx = indexOf(node_num);
+        if (idx < 0) return false;
+        entries[idx].verified = true;
         return true;
+    }
+
+    bool isVerified(uint32_t node_num) const {
+        int idx = indexOf(node_num);
+        return idx >= 0 && entries[idx].verified;
     }
 
     // Forget a node's key so the next key offered for it is pinned afresh.
@@ -534,18 +595,41 @@ private:
         return -1;
     }
 
-    // Append a new entry; when full, drop slot 0 and shift down first.
-    void append(uint32_t node_num, const uint8_t pubkey[32]) {
+    MeshKeyPinResult insert(uint32_t node_num, const uint8_t pubkey[32], bool verified) {
+        if (pubkey == nullptr) return MESH_KEY_PIN_INVALID;
+
+        int idx = indexOf(node_num);
+        if (idx >= 0) {
+            if (std::memcmp(entries[idx].public_key, pubkey, 32) != 0) return MESH_KEY_PIN_CONFLICT;
+            // The same key again. A verified source upgrades the entry; an
+            // unverified one never downgrades it.
+            if (verified) entries[idx].verified = true;
+            return MESH_KEY_PIN_UNCHANGED;
+        }
+        return append(node_num, pubkey, verified) ? MESH_KEY_PIN_STORED : MESH_KEY_PIN_FULL;
+    }
+
+    // Append a new entry. When full, the oldest unverified entry makes room;
+    // entries are kept in insertion order, so that is the lowest index. If
+    // every entry is verified nothing is evicted and this returns false.
+    bool append(uint32_t node_num, const uint8_t pubkey[32], bool verified) {
         if (count >= MESH_MAX_NODE_KEYS) {
-            for (size_t i = 1; i < MESH_MAX_NODE_KEYS; ++i) {
+            size_t victim = MESH_MAX_NODE_KEYS;
+            for (size_t i = 0; i < count; ++i) {
+                if (!entries[i].verified) { victim = i; break; }
+            }
+            if (victim == MESH_MAX_NODE_KEYS) return false;
+            for (size_t i = victim + 1; i < count; ++i) {
                 entries[i - 1] = entries[i];
             }
-            count = MESH_MAX_NODE_KEYS - 1;
+            --count;
         }
         entries[count].node_num = node_num;
         std::memcpy(entries[count].public_key, pubkey, 32);
-        entries[count].has_key = true;
+        entries[count].has_key  = true;
+        entries[count].verified = verified;
         ++count;
+        return true;
     }
 };
 
@@ -618,7 +702,8 @@ static inline bool meshLearnNodeKey(const MeshRxPacket* p,
     MeshUser u;
     if (!meshDecodeUser(d->payload, d->payload_len, &u)) return false;
     if (u.public_key_len != 32) return false;
-    MeshKeyPinResult r = store->pinKey(p->from, u.public_key);
+    // A NODEINFO is not authenticated, so the key is learned, not verified.
+    MeshKeyPinResult r = store->learnKey(p->from, u.public_key);
     if (r == MESH_KEY_PIN_CONFLICT && key_mismatch != nullptr) *key_mismatch = true;
     return r == MESH_KEY_PIN_STORED || r == MESH_KEY_PIN_UNCHANGED;
 }

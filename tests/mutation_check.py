@@ -50,10 +50,11 @@ MUTATIONS = [
 
     # ---- AUD-03: trust on first use ---------------------------------------
     ("AUD-03 a conflicting key overwrites the pinned one", "meshy_pki.h",
-     "                 ? MESH_KEY_PIN_UNCHANGED\n"
-     "                 : MESH_KEY_PIN_CONFLICT;",
-     "                 ? MESH_KEY_PIN_UNCHANGED\n"
-     "                 : (std::memcpy(entries[idx].public_key, pubkey, 32), MESH_KEY_PIN_STORED);"),
+     "if (std::memcmp(entries[idx].public_key, pubkey, 32) != 0) return MESH_KEY_PIN_CONFLICT;",
+     "if (std::memcmp(entries[idx].public_key, pubkey, 32) != 0) {\n"
+     "                std::memcpy(entries[idx].public_key, pubkey, 32);\n"
+     "                return MESH_KEY_PIN_STORED;\n"
+     "            }"),
 
     # ---- AUD-04: relay_node stamping --------------------------------------
     ("AUD-04 relay frame leaves relay_node as received", "meshy_radio.h",
@@ -119,6 +120,74 @@ MUTATIONS = [
      "    uint8_t nonce[16];\n"
      "    meshBuildPkiNonce(nonce, from_node, packet_id, extra_nonce);\n\n"
      "    uint8_t* cipher_dst = out;"),
+
+    # ---- VAL-2: Position.precision_bits is field 23 ------------------------
+    ("VAL-2 precision_bits read from field 12 again", "meshy_pb.h",
+     "            case 23: {  // precision_bits (uint32 varint)  [VAL-2]",
+     "            case 12: {  // precision_bits (uint32 varint)  [VAL-2]"),
+
+    # ---- VAL-3: random source ---------------------------------------------
+    ("VAL-3 packet id base from std::rand again", "meshy_radio.h",
+     "void init() { reseed(meshy_detail::randomU32()); }",
+     "void init() { reseed(static_cast<uint32_t>(std::rand())); }"),
+    ("VAL-3 relay backoff from std::rand again", "meshy_radio.h",
+     "uint32_t r = meshy_detail::randomU32() % max_slots;   // [VAL-3]",
+     "uint32_t r = static_cast<uint32_t>(std::rand()) % max_slots;"),
+    ("VAL-3 tx backoff from std::rand again", "meshy_radio.h",
+     "uint32_t r = meshy_detail::randomU32() % (max_slots == 0 ? 1u : max_slots);   // [VAL-3]",
+     "uint32_t r = static_cast<uint32_t>(std::rand()) % (max_slots == 0 ? 1u : max_slots);"),
+
+    # ---- VAL-4: our own packets heard back ---------------------------------
+    ("VAL-4 channel TX builder does not record its packet", "meshy_radio.h",
+     "                                   data_buf, data_len);\n"
+     "        if (n > 0) noteOutboundPacket(pkt_id, hop);",
+     "                                   data_buf, data_len);"),
+    ("VAL-4 DM builder does not record its packet", "meshy_radio.h",
+     "                                   enc_buf, enc_len);\n"
+     "        if (n > 0) noteOutboundPacket(pkt_id, hop);",
+     "                                   enc_buf, enc_len);"),
+    ("VAL-4 any repeated frame with our address counts as an echo", "meshy_radio.h",
+     "                           && packet_history.isOutbound(result->packet.from, result->packet.id);",
+     "                           ;"),
+
+    # ---- VAL-5: key store under a flood ------------------------------------
+    ("VAL-5 eviction ignores the verified flag", "meshy_pki.h",
+     "if (!entries[i].verified) { victim = i; break; }",
+     "{ victim = i; break; }"),
+    ("VAL-5 authenticated PKI packet does not mark the key verified", "meshy_radio.h",
+     "if (pn > 0) node_keys.markVerified(result->packet.from);", ""),
+    ("VAL-5 key learned from NODEINFO is stored as verified", "meshy_pki.h",
+     "MeshKeyPinResult r = store->learnKey(p->from, u.public_key);",
+     "MeshKeyPinResult r = store->pinKey(p->from, u.public_key);"),
+    ("VAL-5 NODEINFO with our own address is learned", "meshy_radio.h",
+     "        if (result->packet.from != node_num) {\n"
+     "            meshLearnNodeKey(",
+     "        {\n"
+     "            meshLearnNodeKey("),
+
+    # ---- VAL-6: channel PSK that cannot be stored ---------------------------
+    ("VAL-6 oversized PSK accepted as no PSK", "meshy_channel.h",
+     ["if (psk_len > sizeof(channels[0].psk_raw)) return -1;",
+      "        if (psk_len > 0) {\n            std::memcpy(ch.psk_raw, psk, psk_len);"],
+     ["",
+      "        if (psk_len > 0 && psk_len <= sizeof(ch.psk_raw)) {\n            std::memcpy(ch.psk_raw, psk, psk_len);"]),
+    ("VAL-6 null PSK with a length accepted as no PSK", "meshy_channel.h",
+     ["if (psk == nullptr && psk_len > 0) return -1;",
+      "        if (psk_len > 0) {\n            std::memcpy(ch.psk_raw, psk, psk_len);"],
+     ["",
+      "        if (psk != nullptr && psk_len > 0) {\n            std::memcpy(ch.psk_raw, psk, psk_len);"]),
+
+    # ---- VAL-7: frames longer than a LoRa frame -----------------------------
+    ("VAL-7 oversize frame truncated instead of rejected", "meshy_packet.h",
+     ["    if (len > MESH_MAX_PAYLOAD) return false;\n",
+      "    size_t payload_len = len - MESH_HEADER_LEN;   // at most MESH_RX_PAYLOAD_CAPACITY, by the check above"],
+     ["",
+      "    size_t payload_len = len - MESH_HEADER_LEN;\n"
+      "    if (payload_len > MESH_RX_PAYLOAD_CAPACITY) payload_len = MESH_RX_PAYLOAD_CAPACITY;"]),
+
+    # VAL-8 (DRBG seeding failure) has no entry: the fix frees a context on
+    # the failure path, and putting the leak back changes nothing a vector
+    # can observe on a desktop. Its vector locks the contract instead.
 
     # ---- VAL-1: length checks that wrap -----------------------------------
     ("VAL-1 skipField length check can wrap", "meshy_pb.h",

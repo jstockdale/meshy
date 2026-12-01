@@ -11,7 +11,7 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 > this library is wire-compatible (nominative use).
 
 - **Status**: 1.0.1 released; 1.1 in progress on this branch.
-  **243 / 243 conformance vectors pass.** Upgrading from 1.0.x? See
+  **274 / 274 conformance vectors pass.** Upgrading from 1.0.x? See
   [Migrating from 1.0.x](#migrating-from-10x).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
@@ -165,7 +165,7 @@ The target carries the include path, C++17, and the mbedtls link.
 ## Wire compatibility
 
 The library produces byte-identical output to the upstream Meshtastic
-protocol on all tested code paths. Conformance is locked by 243 test
+protocol on all tested code paths. Conformance is locked by 274 test
 vectors covering every normative behavior. See
 [STATUS.md](STATUS.md#fix-n-items-all-five-locked-tamper-verified) for
 the corrected behaviors that this library implements (and that earlier
@@ -184,10 +184,12 @@ agents, is [docs/MIGRATION.md](docs/MIGRATION.md). The short version:
 | calls `meshBuildRelay(out, raw, len)` | **Deprecated.** Use `session.buildRelay(out, raw, len)`, or add your node number as a fourth argument. The old form does not set the `relay_node` byte. |
 | treats a true return from `processRx` as "decrypted" | Check `rx.decrypted` before reading `rx.data`. `processRx` now returns true for any frame that parses, so that frames the node cannot read can still be relayed. |
 | relays only inside `if (rx.decrypted)` | Move the relay out. `rx.should_rebroadcast` is valid whether or not the frame decrypted. |
-| delivers every decoded message to the user | Skip it when `rx.is_duplicate` is set. |
+| delivers every decoded message to the user | Skip it when `rx.is_duplicate` is set. That also covers your own messages relayed back to you (`rx.is_own_echo`). |
 | calls `node_keys.setKey()` to change a peer's key | Use `replaceKey()`. `setKey()` now keeps the first key it was given and returns false for a different one. Watch `rx.key_mismatch`. |
 | ignores the return value of a TX builder | Handle 0. Oversized messages are refused instead of overflowing the frame. |
 | fills a `MeshCryptoKey` by hand | `length` must be 0, 16 or 32; anything else now fails. |
+| seeds `rand()` so packet ids differ per boot | No longer needed. Ids and backoff delays now come from the library's RNG. Tests that expect fixed ids call `id_gen.reseed()`. |
+| stores more than 64 peer keys | `setKey` can now return false: verified keys are never evicted. Use `removeKey` to make room. |
 
 To silence the deprecation warning while you migrate, define
 `MESHY_NO_DEPRECATION_WARNINGS` before including meshy.

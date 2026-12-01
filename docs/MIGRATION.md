@@ -6,8 +6,8 @@ application, and a coding agent doing the same job. The last section is a
 checklist an agent can follow mechanically.
 
 Nothing in 1.1 was removed. Code written for 1.0.x still compiles. One
-function is deprecated and warns, and six behaviors changed in ways a caller
-can observe. Each is listed below with what it did before, what it does now,
+function is deprecated and warns, and a number of behaviors changed in ways
+a caller can observe. Each is listed below with what it did before, what it does now,
 and the edit to make.
 
 ## At a glance
@@ -23,6 +23,11 @@ and the edit to make.
 | 7 | `meshCryptCtr` / `meshEncrypt` / `meshDecrypt` with a bad key length | Behavior change | Use key lengths 0, 16 or 32 only |
 | 8 | Secondary channel with PSK `{0x00}` | Behavior change | None, unless you relied on it inheriting the primary key |
 | 9 | Auto-ACK hop fields, `ROLE_ROUTER_LATE` relay delay | On-air change | None in code; expect different timing and ACK reach |
+| 10 | Packet ids and backoff delays | Behavior change | None, unless a test depends on fixed ids: use `id_gen.reseed()` |
+| 11 | `MeshRxResult::is_own_echo`; own packets are flagged duplicates | New field | None if you already skip duplicates |
+| 12 | `MeshNodeKeyStore` when full | Behavior change | Handle a false return from `setKey`; `removeKey` to make room |
+| 13 | `meshParsePacket` on frames over 255 bytes; `addChannel` on an unstorable PSK | Behavior change | Handle the error return |
+| 14 | `MeshPosition::precision_bits` | Behavior change | None; it now holds the real value |
 
 ## 1. `meshBuildRelay` needs your node number
 
@@ -223,6 +228,65 @@ router's relay now goes out between 7616 and 14756 ms after reception,
 instead of between 448 and 7588 ms. `meshRebroadcastWindowMs` returns the
 bounds for a role.
 
+## 10. Packet ids and backoff delays are random per boot
+
+In 1.0.x the first packet id after `MeshSession::init` was the same on
+every boot, and so were the backoff delays, because both came from
+`std::rand()`. The AES-CTR nonce is built from the packet id, so a rebooted
+node reused keystream. Ids now start from a value drawn from the library's
+DRBG and count up from there; backoff slots are drawn from it too.
+
+Nothing changes for an application. A test that expects particular ids
+should set them:
+
+```cpp
+session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, node);
+session.id_gen.reseed(0x1000);          // next ids: 0x1000, 0x1001, ...
+```
+
+If you seeded `std::rand()` yourself to work around this, you can stop. To
+supply your own random source, define `MESH_RANDOM_U32_OVERRIDE` before
+including meshy as the name of a function returning `uint32_t`.
+
+## 11. Your own packets are recognized when they come back
+
+A broadcast you send is usually heard again from each neighbour that relays
+it. In 1.0.x the first such copy looked like a new message from yourself.
+The TX builders now record what they build, and `processRx` sets both
+`is_own_echo` and `is_duplicate` for those copies. If you deliver only when
+`rx.decrypted && !rx.is_duplicate`, your own messages no longer appear as
+received. `is_own_echo` is also evidence of delivery: some node received
+the packet and relayed it.
+
+If you build frames with `meshBuildPacket` directly, call
+`session.noteOutboundPacket(id)` for each one you send.
+
+## 12. The key store keeps verified keys
+
+A key is verified when the application stored it (`setKey`, `pinKey`,
+`replaceKey`) or when a PKI packet from that node has passed authentication
+under it. Keys learned from NODEINFO start unverified. When the 64 slots
+are full, a new key evicts the oldest unverified one. In 1.0.x it evicted
+the oldest key of any kind.
+
+The visible change: if all 64 keys are verified, `setKey` and `replaceKey`
+for a new node return false and `pinKey` returns `MESH_KEY_PIN_FULL`. Call
+`removeKey` for a peer you no longer need first.
+
+## 13. More inputs are refused instead of adjusted
+
+`meshParsePacket`, and with it `processRx`, returns false for a buffer
+longer than 255 bytes; it used to truncate. `addChannel` returns -1 for a
+PSK longer than 34 bytes or a null PSK pointer with a non-zero length; it
+used to register the channel with no key.
+
+## 14. `precision_bits` now holds the real value
+
+`meshDecodePosition` read `precision_bits` from protobuf field 12. Live
+position packets carry it in field 23, so the field was always 0. It now
+reads field 23. No code change is needed, but code that treated 0 as "full
+precision" will now see values such as 13 or 32.
+
 ## The single ACK slot
 
 This is not new, but it is now documented in the header: the pending
@@ -270,7 +334,23 @@ search pattern and the edit. Do not edit files under `include/meshy/`.
 8. Search for `pendingAckBytes(`. Confirm it is read after every `processRx`
    call and before the next one.
 
-9. Build with deprecation warnings enabled and confirm none remain. If the
+9. Search for `srand(` near meshy session setup. If it exists only to make
+   packet ids differ between boots, it is no longer needed; leave it if
+   anything else in the project uses `rand()`. Search tests for hard-coded
+   packet ids and add `id_gen.reseed(<first id>)` after `init` where a test
+   expects a particular sequence.
+
+10. Where received messages are shown to a user, confirm the condition is
+    `decrypted && !is_duplicate`. That also hides the node's own messages
+    when they are relayed back. Do not add a separate comparison of
+    `packet.from` with the node number unless the project needs it for
+    something else.
+
+11. Search for `setKey(`, `pinKey(` and `replaceKey(` again and make sure a
+    false or `MESH_KEY_PIN_FULL` result is handled; the store can now be
+    full. Search for `addChannel(` and make sure -1 is handled.
+
+12. Build with deprecation warnings enabled and confirm none remain. If the
    project has tests that pin frame bytes, expect auto-ACK frames for
    multi-hop packets to differ in the flags byte (header byte 12) and relay
    frames to differ in byte 15.

@@ -73,12 +73,18 @@ print(f"lines the serial link corrupted (skipped by the replay): {len(bad)}")
 # ---- device vs host ----------------------------------------------------------
 strip = lambda s: re.sub(r" us=\d+$", "", s)
 dev_mesh_lines = {int(kv(l)["n"]): strip(l) for l in dev if l.startswith("MESH ")}
+# Captures made before the own-echo flag existed have no own= field. Compare those without it.
+legacy = bool(dev_mesh_lines) and not any(" own=" in l for l in dev_mesh_lines.values())
+if legacy:
+    host_mesh = {n: re.sub(r" own=\d", "", l) for n, l in host_mesh.items()}
 dev_app_lines = {int(kv(l)["n"]): l for l in dev if l.startswith("APP ")}
 common = sorted(set(dev_mesh_lines) & set(host_mesh))
 mesh_diff = [n for n in common if dev_mesh_lines[n] != host_mesh[n]]
 app_common = sorted(set(dev_app_lines) & set(host_app))
 app_diff = [n for n in app_common if dev_app_lines[n] != host_app[n]]
 print(f"\n== device vs host (same frames through the desktop build)")
+if legacy:
+    print("(capture predates the own= field; compared without it)")
 print(f"MESH lines compared: {len(common)}, differing: {len(mesh_diff)}")
 print(f"APP lines compared:  {len(app_common)}, differing: {len(app_diff)}")
 for n in (mesh_diff + app_diff)[:5]:
@@ -126,6 +132,14 @@ print(f"first copies: {len(first)}; marked should_rebroadcast: {sum(I(d, 'relay'
 bad_relay = [d for d in M if I(d, "relay") and (I(d, "dup") or I(d, "hl") == 0 or I(d, "relay_len") != int(rx[I(d, 'n')]["len"]))]
 print("relay decisions that break the rule (duplicate, no hops left, or wrong length):", len(bad_relay))
 print("auto-ACKs built (addressed to us, never sent):", sum(1 for d in M if I(d, "ack_len")))
+host_kv = [kv(l) for l in host if l.startswith("MESH ")]
+sent = [kv(l) for l in dev if l.startswith("TX ") and kv(l).get("sent") == "1"]
+if sent:
+    sent_ids = {t["id"] for t in sent}
+    ours = [h for h in host_kv if h["id"] in sent_ids]
+    print(f"packets we transmitted: {len(sent)}; copies of them heard back: {len(ours)}; "
+          f"recognized as our own echo (desktop replay): {sum(1 for h in ours if h.get('own') == '1')}; "
+          f"flagged duplicate: {sum(1 for h in ours if h.get('dup') == '1')}; marked for relay: {sum(1 for h in ours if h.get('relay') == '1')}")
 print("key mismatches reported:", sum(I(d, "keymis") for d in M))
 keys = [int(s["keys"]) for s in stats if "keys" in s]
 print("public keys pinned by the end of the capture:", keys[-1] if keys else "n/a")
@@ -187,7 +201,7 @@ def fields(b):
 
 KNOWN = {  # field -> wire type that meshy's decoder reads
     "Data": {1: 0, 2: 2, 3: 0, 4: 5, 5: 5, 6: 5, 9: 0},
-    3: {1: 5, 2: 5, 3: 0, 4: 5, 9: 0, 12: 0},
+    3: {1: 5, 2: 5, 3: 0, 4: 5, 9: 0, 23: 0},
     4: {1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 0, 7: 0, 8: 2, 9: 0},
     67: {1: 5, 2: 2},
     5: {3: 0},

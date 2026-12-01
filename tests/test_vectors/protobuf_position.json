@@ -8,7 +8,7 @@
       "time": 305419896,
       "altitude_hae": -7,
       "precision_bits": 13,
-      "encoded_hex": "0d60343c0215a0d9b5f8182a2578563412480d600d",
+      "encoded_hex": "0d60343c0215a0d9b5f8182a2578563412480db8010d",
       "note": "alt=42 is plain varint; prior buggy code zigzag-decoded this and would have returned 21",
       "prior_buggy_altitude": 21
     },
@@ -20,7 +20,7 @@
       "time": 0,
       "altitude_hae": 0,
       "precision_bits": 0,
-      "encoded_hex": "0d000000001500000000189cffffffffffffffff01250000000048006000"
+      "encoded_hex": "0d000000001500000000189cffffffffffffffff0125000000004800b80100"
     },
     {
       "name": "northpole_zero_alt",
@@ -30,7 +30,40 @@
       "time": 4294967295,
       "altitude_hae": 9999,
       "precision_bits": 32,
-      "encoded_hex": "0d00e9a4351500000000180025ffffffff489e9c016020"
+      "encoded_hex": "0d00e9a4351500000000180025ffffffff489e9c01b80120"
+    },
+    {
+      "name": "precision_is_field_23_not_field_12",
+      "latitude_i": 377000000,
+      "longitude_i": -1224000000,
+      "altitude": 10,
+      "time": 1700000000,
+      "altitude_hae": 0,
+      "precision_bits": 15,
+      "encoded_hex": "0d4090781615003e0bb7180a2500f153656007b8010f",
+      "note": "Both field 12 (value 7) and field 23 (value 15) are present. precision_bits is field 23; field 12 is not read."
+    },
+    {
+      "name": "field_12_alone_is_not_precision",
+      "latitude_i": 377000000,
+      "longitude_i": -1224000000,
+      "altitude": 10,
+      "time": 1700000000,
+      "altitude_hae": 0,
+      "precision_bits": 0,
+      "encoded_hex": "0d4090781615003e0bb7180a2500f15365600d",
+      "note": "Only field 12 is present. It is skipped like any other unknown field, so precision_bits stays 0."
+    },
+    {
+      "name": "shape_seen_on_air_with_unknown_fields",
+      "latitude_i": 377000000,
+      "longitude_i": -1224000000,
+      "altitude": 25,
+      "time": 1700000123,
+      "altitude_hae": -24,
+      "precision_bits": 13,
+      "encoded_hex": "0d4090781615003e0bb71819257bf15365482f2802586278008001e8ffc90498010cb8010d",
+      "note": "The field layout of position packets observed on a live mesh (fields 1, 2, 3, 4, 5, 9, 11, 15, 16, 19, 23) with made-up values. Fields meshy does not know are skipped."
     }
   ]
 }

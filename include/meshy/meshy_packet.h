@@ -94,9 +94,17 @@ static inline void meshWriteU32LE(uint8_t* p, uint32_t v) {
 
 // ---------- Parse / build ----------------------------------------------------
 
+// Parses a raw frame. Returns false if it is shorter than a header or longer
+// than MESH_MAX_PAYLOAD (255) bytes.
+//
+// [VAL-7]: a longer buffer is refused, not truncated. A LoRa radio cannot
+// deliver more than 255 bytes, so anything longer is a caller error, and a
+// truncated frame would only be handed on to fail decryption or, worse,
+// decode as something it is not.
 static inline bool meshParsePacket(const uint8_t* raw, size_t len, MeshRxPacket* pkt) {
     if (raw == nullptr || pkt == nullptr) return false;
     if (len < MESH_HEADER_LEN) return false;
+    if (len > MESH_MAX_PAYLOAD) return false;
 
     pkt->to   = meshReadU32LE(raw + 0);
     pkt->from = meshReadU32LE(raw + 4);
@@ -111,13 +119,7 @@ static inline bool meshParsePacket(const uint8_t* raw, size_t len, MeshRxPacket*
     pkt->next_hop    = raw[14];
     pkt->relay_node  = raw[15];
 
-    size_t payload_len = len - MESH_HEADER_LEN;
-    if (payload_len > MESH_RX_PAYLOAD_CAPACITY) {
-        // Truncate; this is defensive — the LoRa PHY shouldn't deliver more
-        // than 239 bytes of payload given a 255-byte max frame, but if a
-        // caller passes a longer buffer we don't overflow.
-        payload_len = MESH_RX_PAYLOAD_CAPACITY;
-    }
+    size_t payload_len = len - MESH_HEADER_LEN;   // at most MESH_RX_PAYLOAD_CAPACITY, by the check above
     if (payload_len > 0) {
         std::memcpy(pkt->payload, raw + MESH_HEADER_LEN, payload_len);
     }

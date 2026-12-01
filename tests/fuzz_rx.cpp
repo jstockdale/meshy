@@ -66,17 +66,22 @@ void setUp(MeshSession& s, MeshRole role) {
     s.channels.addChannel("inherit", nullptr, 0, /*primary=*/false);
     s.pki.load(keys().our_pub, keys().our_priv);
     s.node_keys.setKey(kPeer, keys().peer_pub);
+    // Packet ids start from a random value; pin them so a finding replays.
+    s.id_gen.reseed(0x00010000u);
 }
 
 // Everything the library promises about a processRx result, checked on every
 // input.
 void checkRx(MeshSession& s, const uint8_t* raw, size_t raw_len, bool parsed, const MeshRxResult& r) {
     if (!parsed) {
-        REQUIRE(raw_len < MESH_HEADER_LEN);
+        REQUIRE(raw_len < MESH_HEADER_LEN || raw_len > MESH_MAX_PAYLOAD);
         REQUIRE(s.pendingAckLen() == 0);
         return;
     }
-    REQUIRE(raw_len >= MESH_HEADER_LEN);
+    REQUIRE(raw_len >= MESH_HEADER_LEN && raw_len <= MESH_MAX_PAYLOAD);
+    if (r.is_own_echo) {
+        REQUIRE(r.is_duplicate && r.packet.from == kUs && !r.should_rebroadcast);
+    }
     REQUIRE(r.packet.payload_len <= MESH_RX_PAYLOAD_CAPACITY);
     REQUIRE(s.pendingAckLen() <= MESH_MAX_PAYLOAD);
 
@@ -104,13 +109,9 @@ void checkRx(MeshSession& s, const uint8_t* raw, size_t raw_len, bool parsed, co
         REQUIRE(r.packet.to != kUs && r.packet.from != kUs && r.packet.hop_limit > 0);
         uint8_t relay[MESH_MAX_PAYLOAD];
         size_t  n = s.buildRelay(relay, raw, raw_len);
-        if (raw_len <= MESH_MAX_PAYLOAD) {
-            REQUIRE(n == raw_len);
-            REQUIRE((relay[12] & MESH_FLAGS_HOP_LIMIT_MASK) == r.packet.hop_limit - 1);
-            REQUIRE(relay[15] == static_cast<uint8_t>(kUs & 0xFFu));
-        } else {
-            REQUIRE(n == 0);
-        }
+        REQUIRE(n == raw_len);
+        REQUIRE((relay[12] & MESH_FLAGS_HOP_LIMIT_MASK) == r.packet.hop_limit - 1);
+        REQUIRE(relay[15] == static_cast<uint8_t>(kUs & 0xFFu));
     }
 }
 
@@ -200,6 +201,12 @@ void fuzzTxRoundTrip(const uint8_t* data, size_t size, bool dm) {
     REQUIRE(n <= MESH_MAX_PAYLOAD);
     for (size_t i = n; i < sizeof(frame); ++i) REQUIRE(frame[i] == 0xEE);
     if (n == 0) return;
+
+    // The sender hearing its own frame back must know it for its own.
+    MeshRxResult own{};
+    REQUIRE(a.processRx(frame, n, -80.0f, 5.0f, &own));
+    REQUIRE(own.is_own_echo && own.is_duplicate && !own.should_rebroadcast);
+    REQUIRE(a.pendingAckLen() == 0);
 
     // Receiver: for the DM case it is the peer, holding our public key.
     MeshSession b;

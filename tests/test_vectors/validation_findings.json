@@ -1,0 +1,309 @@
+{
+  "note": "Locks the fixes for defects found by on-device and on-air validation (docs/VALIDATION.md) and the known issues carried over from the audit pass. Dispatched on `kind`. Expected bytes were computed independently of the library.",
+  "vectors": [
+    {
+      "name": "val3_packet_id_base_does_not_follow_std_rand",
+      "kind": "packet_id_seeding",
+      "srand_seed": 12345,
+      "generators": 64,
+      "expected_first_ids_distinct": true,
+      "expected_any_first_id_zero": false,
+      "expected_same_base_after_same_srand": false,
+      "note": "Seeding the C library generator identically before two init() calls must not give the same packet ids. It did when ids came from std::rand()."
+    },
+    {
+      "name": "val3_packet_id_sequence_skips_zero",
+      "kind": "packet_id_sequence",
+      "reseed": 4294967294,
+      "expected_ids": [
+        4294967294,
+        4294967295,
+        1,
+        2,
+        3
+      ],
+      "note": "Ids count up from the base and wrap past zero without returning it."
+    },
+    {
+      "name": "val3_packet_id_reseed_zero_is_moved_to_one",
+      "kind": "packet_id_sequence",
+      "reseed": 0,
+      "expected_ids": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "name": "val3_relay_backoff_does_not_follow_std_rand_role_client",
+      "kind": "backoff_seeding",
+      "function": "rebroadcast",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_CLIENT",
+      "snr": 10.0,
+      "srand_seed": 777,
+      "draws": 48,
+      "expected_same_sequence_after_same_srand": false
+    },
+    {
+      "name": "val3_relay_backoff_does_not_follow_std_rand_role_router_late",
+      "kind": "backoff_seeding",
+      "function": "rebroadcast",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_ROUTER_LATE",
+      "snr": 10.0,
+      "srand_seed": 777,
+      "draws": 48,
+      "expected_same_sequence_after_same_srand": false
+    },
+    {
+      "name": "val3_tx_backoff_does_not_follow_std_rand",
+      "kind": "backoff_seeding",
+      "function": "tx",
+      "preset": "MODEM_LONG_FAST",
+      "role": "ROLE_CLIENT",
+      "snr": 100.0,
+      "srand_seed": 777,
+      "draws": 48,
+      "expected_same_sequence_after_same_srand": false,
+      "note": "snr carries the channel utilisation percentage for the tx function."
+    },
+    {
+      "name": "val4_own_broadcast_heard_back_is_an_echo",
+      "kind": "own_echo",
+      "our_node": 305419896,
+      "first_packet_id": 168496141,
+      "text": "echo test",
+      "expected_tx_frame_hex": "ffffffff785634120d0c0b0a6308000090ee2a35a015237ce546c3b4e6",
+      "rx_frame_hex": "ffffffff785634120d0c0b0a6208009490ee2a35a015237ce546c3b4e6",
+      "expected_decrypted": true,
+      "expected_is_own_echo": true,
+      "expected_is_duplicate": true,
+      "expected_should_rebroadcast": false,
+      "note": "We build a text broadcast, a relay sends it on with one hop used and its own relay_node, and we hear that. It is ours: flagged as an echo and as a duplicate, never relayed."
+    },
+    {
+      "name": "val4_frame_claiming_our_address_with_unknown_id_is_not_an_echo",
+      "kind": "own_echo",
+      "our_node": 305419896,
+      "first_packet_id": 168496141,
+      "text": "echo test",
+      "expected_tx_frame_hex": "ffffffff785634120d0c0b0a6308000090ee2a35a015237ce546c3b4e6",
+      "rx_frame_hex": "ffffffff78563412ff0c0b0a620800942ff2aaa629c1fe9680f9915927",
+      "expected_decrypted": true,
+      "expected_is_own_echo": false,
+      "expected_is_duplicate": false,
+      "expected_should_rebroadcast": false,
+      "note": "Same sender address, but an id we never built. Not an echo of anything we sent."
+    },
+    {
+      "name": "val4_other_node_with_the_same_id_is_not_an_echo",
+      "kind": "own_echo",
+      "our_node": 305419896,
+      "first_packet_id": 168496141,
+      "text": "echo test",
+      "expected_tx_frame_hex": "ffffffff785634120d0c0b0a6308000090ee2a35a015237ce546c3b4e6",
+      "rx_frame_hex": "ffffffff214365870d0c0b0a6208009409ad1465db314b403813b72d24",
+      "expected_decrypted": true,
+      "expected_is_own_echo": false,
+      "expected_is_duplicate": false,
+      "expected_should_rebroadcast": true,
+      "note": "Another node happens to use the same packet id. Ids are per sender, so this is a new packet."
+    },
+    {
+      "name": "val4_own_dm_and_note_outbound",
+      "kind": "own_echo_dm",
+      "our_node": 305419896,
+      "peer_node": 2271560481,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "peer_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "first_packet_id": 202374880,
+      "manual_packet_id": 12648430,
+      "expected_is_own_echo": true,
+      "expected_is_duplicate": true,
+      "expected_decrypted": false,
+      "note": "A PKI direct message we sent, heard back from a relay: we cannot decrypt it (it is encrypted to the peer) but it is still recognised as ours. Also checks noteOutboundPacket for frames built with the low-level API."
+    },
+    {
+      "name": "val5_key_set_by_application_survives_flood",
+      "kind": "key_store_flood",
+      "capacity": 64,
+      "victim_node": 2271560481,
+      "victim_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "victim_added_by": "setKey",
+      "flood_node_base": 268435456,
+      "flood_count": 200,
+      "expected_victim_key_present": true,
+      "expected_flood_learned": 200,
+      "expected_count_after": 64,
+      "note": "A key the application stored is never evicted by keys learned from NODEINFO."
+    },
+    {
+      "name": "val5_learned_key_proven_by_pki_survives_flood",
+      "kind": "key_store_flood",
+      "capacity": 64,
+      "victim_node": 2271560481,
+      "victim_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "victim_added_by": "learnKey+markVerified",
+      "flood_node_base": 268435456,
+      "flood_count": 200,
+      "expected_victim_key_present": true,
+      "expected_flood_learned": 200,
+      "expected_count_after": 64,
+      "note": "A learned key that has since authenticated a PKI packet is kept."
+    },
+    {
+      "name": "val5_unverified_learned_key_is_still_fifo",
+      "kind": "key_store_flood",
+      "capacity": 64,
+      "victim_node": 2271560481,
+      "victim_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "victim_added_by": "learnKey",
+      "flood_node_base": 268435456,
+      "flood_count": 64,
+      "expected_victim_key_present": false,
+      "expected_flood_learned": 64,
+      "expected_count_after": 64,
+      "note": "Limit of trust on first use: a learned key that has never authenticated anything can be pushed out by 64 newer ones."
+    },
+    {
+      "name": "val5_store_full_of_verified_keys_refuses_new_ones",
+      "kind": "key_store_full",
+      "capacity": 64,
+      "node_base": 536870912,
+      "expected_learn_result": "MESH_KEY_PIN_FULL",
+      "expected_set_key_succeeds": false,
+      "expected_count_after": 64,
+      "expected_replace_existing_succeeds": true,
+      "note": "When every slot holds a verified key nothing is evicted. New keys are refused until the application removes one."
+    },
+    {
+      "name": "val5_authenticated_pki_packet_marks_key_verified",
+      "kind": "pki_marks_key_verified",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "rx_frame_hex": "78563412214365870df0ad0b69000099cd3448ff0019dca57987a9f347c32e1504030201",
+      "expected_verified_before": false,
+      "expected_verified_after": true,
+      "note": "The sender's key was learned from a NODEINFO, so it starts unverified. A PKI packet that passes authentication under that key proves the sender holds the private half."
+    },
+    {
+      "name": "val5_forged_pki_packet_does_not_mark_key_verified",
+      "kind": "pki_marks_key_verified",
+      "our_node": 305419896,
+      "their_node": 2271560481,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "rx_frame_hex": "78563412214365870df0ad0b69000099cd3448ff0119dca57987a9f347c32e1504030201",
+      "expected_verified_before": false,
+      "expected_verified_after": false,
+      "note": "One ciphertext bit flipped: authentication fails, so the key stays unverified."
+    },
+    {
+      "name": "val5_nodeinfo_claiming_our_own_address_is_not_learned",
+      "kind": "nodeinfo_key_state",
+      "our_node": 305419896,
+      "sender_node": 305419896,
+      "rx_frame_hex": "ffffffff7856341277070000620800555b1cc813621b3668431a1fb798b36ee5b3cfc33147944023e0e8d2173b177cea80d7e5b45dbaa646ed7e66c458d76df2e5",
+      "expected_key_stored": false,
+      "expected_verified": false,
+      "note": "We hold our own key. A NODEINFO carrying our address is our echo or a forgery; either way nothing is pinned."
+    },
+    {
+      "name": "val5_key_learned_from_nodeinfo_starts_unverified",
+      "kind": "nodeinfo_key_state",
+      "our_node": 305419896,
+      "sender_node": 2271560481,
+      "rx_frame_hex": "ffffffff214365877807000062080055b41dee845840a32664b33827da192be68a2b225ca651006421721273028af46ef6d2610fd943876cde66357273c8cc0d9d",
+      "expected_key_stored": true,
+      "expected_verified": false,
+      "note": "A NODEINFO is not authenticated, so the key it carries is pinned but not verified."
+    },
+    {
+      "name": "val6_add_channel_psk_len_34",
+      "kind": "channel_psk_bounds",
+      "psk_len": 34,
+      "null_psk": false,
+      "expected_index": 0,
+      "expected_count": 1,
+      "expected_key_len": 32
+    },
+    {
+      "name": "val6_add_channel_psk_len_35",
+      "kind": "channel_psk_bounds",
+      "psk_len": 35,
+      "null_psk": false,
+      "expected_index": -1,
+      "expected_count": 0,
+      "expected_key_len": 0
+    },
+    {
+      "name": "val6_add_channel_psk_len_255",
+      "kind": "channel_psk_bounds",
+      "psk_len": 255,
+      "null_psk": false,
+      "expected_index": -1,
+      "expected_count": 0,
+      "expected_key_len": 0
+    },
+    {
+      "name": "val6_add_channel_psk_len_5_null_pointer",
+      "kind": "channel_psk_bounds",
+      "psk_len": 5,
+      "null_psk": true,
+      "expected_index": -1,
+      "expected_count": 0,
+      "expected_key_len": 0
+    },
+    {
+      "name": "val6_add_channel_psk_len_0_null_pointer",
+      "kind": "channel_psk_bounds",
+      "psk_len": 0,
+      "null_psk": true,
+      "expected_index": 0,
+      "expected_count": 1,
+      "expected_key_len": 0
+    },
+    {
+      "name": "val6_add_channel_psk_len_0",
+      "kind": "channel_psk_bounds",
+      "psk_len": 0,
+      "null_psk": false,
+      "expected_index": 0,
+      "expected_count": 1,
+      "expected_key_len": 0
+    },
+    {
+      "name": "val7_process_rx_rejects_256_byte_frame",
+      "kind": "oversize_frame",
+      "our_node": 305419896,
+      "frame_len": 256,
+      "frame_hex": "ffffffff214365870403020163080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected_parse_succeeds": false,
+      "expected_process_rx_returns": false,
+      "expected_relay_len": 0
+    },
+    {
+      "name": "val7_process_rx_accepts_255_byte_frame",
+      "kind": "oversize_frame",
+      "our_node": 305419896,
+      "frame_len": 255,
+      "frame_hex": "ffffffff2143658705030201639900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected_parse_succeeds": true,
+      "expected_process_rx_returns": true,
+      "expected_relay_len": 255
+    },
+    {
+      "name": "val8_rng_seed_failure_is_reported_and_retried",
+      "kind": "rng_seed_failure",
+      "failing_attempts": 200,
+      "expected_initialized_while_failing": false,
+      "expected_initialized_after_recovery": true
+    }
+  ]
+}
