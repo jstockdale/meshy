@@ -30,6 +30,7 @@ the library is the working tree that became the fix commit.
 | `precision_bits` on live position packets, decoded on the device | Non-zero on 41 of 41 |
 | Live frames, device against desktop | Identical: 72 of 72 headers, 62 of 62 payloads |
 | Our own packets in the earlier transmit captures, replayed through the fixed build | 10 of 10 relayed copies recognized as our own |
+| Our own packets, live on the device (two new broadcasts, 2026-12-01) | 4 of 4 relayed copies recognized as our own |
 | Transmit keystroke sent to the receive-only build | Ignored; nothing transmitted |
 
 **Packet ids and backoff (F2).** The receive-only firmware, which no longer
@@ -42,14 +43,25 @@ position packets, and `precision_bits` was 13, 14, 15, 19 or 32 on every
 one. Replaying the first run's captures through the fixed desktop build
 gives the same picture for the 82 positions in them.
 
-**Own packets (F3).** Nothing was transmitted in this re-test. Instead the
-two transmit captures from the first run, which contain ten relayed copies
-of this node's own packets as other stations sent them, were replayed
-through the fixed build with the session told what it had sent. All ten
-were flagged `is_own_echo` and `is_duplicate`, and none was marked for
-relay. On the device the same behavior is covered by the `val4_*` vectors,
-which are among the 274. It has not been observed live on the device,
-because that needs a new transmission.
+**Own packets (F3).** First without transmitting: the two transmit captures
+from the first run, which contain ten relayed copies of this node's own
+packets as other stations sent them, were replayed through the fixed build
+with the session told what it had sent. All ten were flagged `is_own_echo`
+and `is_duplicate`, and none was marked for relay. On the device the same
+behavior is covered by the `val4_*` vectors, which are among the 274.
+
+Then live, on 2026-12-01, once two more transmissions had been approved.
+The transmit build of the fixed firmware sent two text broadcasts 80
+seconds apart, "nice evening" and "testing 1 2 3 ... is this thing mesh?".
+Two stations relayed each one, and every relayed copy matched what was sent
+apart from the hop count and `relay_node`. On the device all four copies
+were flagged `is_own_echo` and `is_duplicate`, including the first copy of
+each, which is the one the unfixed code took for a new message, and none
+was marked for relay. The desktop replay agreed with the device on all 52
+frames of that capture. The two packet ids were consecutive from a random
+start that differed from every earlier boot. Predicted against measured
+airtime: 140 ms and 145 ms for the 32-byte frame, 191 ms and 196 ms for
+the 57-byte one.
 
 **On-device run.**
 
@@ -69,7 +81,7 @@ minutes, 62 decrypted, no decoder failure, 18 relay frames checked byte for
 byte, duplicate flags exact (45 of 45).
 
 Still not tested: everything listed under [Not tested](#not-tested) in the
-first run, plus own-echo recognition observed live on the device.
+first run.
 
 
 ## Run of 2026-11-30

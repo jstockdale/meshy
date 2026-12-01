@@ -342,8 +342,9 @@ boots gave five different starting packet ids and five different backoff
 samples; and in a live capture all 41 position packets decoded a non-zero
 precision on the device, with the desktop build agreeing on all 72 frames.
 Replaying the earlier transmit captures through the fixed build recognizes
-all 10 relayed copies of our own packets as echoes. Details are in
-`docs/VALIDATION.md`.
+all 10 relayed copies of our own packets as echoes, and a live check on
+2026-12-01 saw the device do the same for 4 of 4 relayed copies of two new
+broadcasts. Details are in `docs/VALIDATION.md`.
 
 Decisions made in this pass:
 
