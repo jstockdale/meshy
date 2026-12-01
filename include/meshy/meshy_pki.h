@@ -85,7 +85,7 @@ using PkiEntropyFn = int (*)(void*, unsigned char*, size_t);
 // `s` is ready to use.
 //
 // [VAL-8]: on failure the DRBG context is freed again and `s` is left
-// uninitialized, so a later call can simply try again. Before 1.1 every
+// uninitialized, so a later call can simply try again. Up to 1.0.1 every
 // call after a failed seed re-initialized both contexts on top of the old
 // ones without freeing them, which on a target where mbedtls contexts own a
 // mutex leaked one per call.
@@ -494,7 +494,7 @@ enum MeshKeyPinResult : uint8_t {
 //
 // When the store is full, a new key evicts the oldest unverified one. If
 // every slot is verified nothing is evicted and the new key is refused
-// (MESH_KEY_PIN_FULL) until the application removes one. Before 1.1 any new
+// (MESH_KEY_PIN_FULL) until the application removes one. Up to 1.0.1 any new
 // key evicted the oldest entry, so 64 forged NODEINFO broadcasts could push
 // out a pinned key and the forger could then pin their own for that node.
 //
@@ -528,7 +528,7 @@ struct MeshNodeKeyStore {
     // already was) the pinned key for node_num; false if a different key is
     // pinned, pubkey is null, or the node is new and every slot already
     // holds a verified key. The store is unchanged when this returns false.
-    // Before 1.1 this overwrote the stored key unconditionally; use
+    // Up to 1.0.1 this overwrote the stored key unconditionally; use
     // replaceKey() where that is what you mean.
     bool setKey(uint32_t node_num, const uint8_t pubkey[32]) {
         MeshKeyPinResult r = pinKey(node_num, pubkey);

@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 Fixes from a protocol and wire-compatibility audit of 1.0.1 (findings
-AUD-01 to AUD-11), plus one bug found while validating it (VAL-1). This
-changes bytes on the air and the public API, so the next release is 1.1.0.
-Code written for 1.0.x still compiles; see
-[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 243/243 vectors.
+AUD-01 to AUD-11), one bug found while validating it (VAL-1), and the
+defects found by running the result on a device and on the air (VAL-2 to
+VAL-8). These are on `main` and have no version number yet; `VERSION`
+still reads 1.0.1. They change bytes on the air and the public API, so the
+release that carries them needs at least a minor version bump. Code
+written for 1.0.x still compiles; see part 3 of
+[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 274/274 vectors.
 
 ### Security
 
@@ -154,8 +157,9 @@ Code written for 1.0.x still compiles; see
   `PbCursor::readBytesStrict`, `MeshChannelTable::resolveInheritedKeys`,
   `MeshChannel::inherits_primary`, `MESH_MAX_FRAME_PAYLOAD`,
   `MESH_PKI_MAX_PLAINTEXT`, `MESHY_DEPRECATED`.
-- `docs/MIGRATION.md`, with a checklist for coding agents, and a
-  migration section in the README.
+- `docs/MIGRATION.md`: how to upgrade from the pre-release name and
+  repository, from 1.0.0 and from 1.0.1, with a checklist for coding
+  agents; and an "Upgrading" section in the README.
 - `examples/04_relay.cpp`.
 - 138 conformance vectors, 274 in total:
   `tests/test_vectors/audit_findings.json` (106),

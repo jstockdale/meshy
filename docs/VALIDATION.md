@@ -107,8 +107,8 @@ Hardware: LilyGO T-Display-P4 V1. ESP32-P4 revision v1.0, 16 MB flash,
 SX1262 radio with a TCXO, internal antenna. Console over the board's
 USB-UART bridge at 115200 baud.
 
-Software: meshy's headers as of `main` at `14278d6` (the audit fixes,
-unreleased 1.1), built with ESP-IDF v5.4.1 and its mbedtls 3.6.2, with hardware AES, SHA and ECC
+Software: meshy's headers as of `main` at `14278d6` (the audit fixes, made after
+1.0.1 and not in a tagged release), built with ESP-IDF v5.4.1 and its mbedtls 3.6.2, with hardware AES, SHA and ECC
 enabled in the mbedtls configuration. The desktop side of each comparison
 was the same commit built with g++ 15 and mbedtls 3.6.5.
 
@@ -211,7 +211,7 @@ remaining were marked `should_rebroadcast` and none of the 21 with a hop
 limit of 0 were. None of the 220 later copies was marked, and none of this
 node's own four packets. 9 of the frames marked for relay were ones meshy
 could not decrypt, which is the
-case AUD-02 fixed: before 1.1 those would not have been relayed. Each relay
+case AUD-02 fixed: up to 1.0.1 those would not have been relayed. Each relay
 frame meshy built differed from its input only in the hop count and in
 `relay_node`, which carried this node's low byte.
 

@@ -10,9 +10,11 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 > Meshtastic LLC; it is used here only to name the protocol with which
 > this library is wire-compatible (nominative use).
 
-- **Status**: 1.0.1 released; 1.1 in progress on this branch.
-  **274 / 274 conformance vectors pass.** Upgrading from 1.0.x? See
-  [Migrating from 1.0.x](#migrating-from-10x).
+- **Status**: 1.0.1 is the latest tagged release. `main` also carries the
+  audit and on-device validation fixes made since, which are not in a
+  tagged release yet.
+  **274 / 274 conformance vectors pass.** Coming from the pre-release name,
+  1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
 - **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim).
@@ -36,23 +38,6 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 
 For features deferred to follow-up passes (full ReliableRouter,
 NextHopRouter, traceroute, MQTT bridge, etc.) see [ROADMAP.md](ROADMAP.md).
-
-## Renamed from the pre-release name
-
-This project was developed under a working name that referenced the
-Meshtastic trademark; at 1.0.0 it was renamed to `meshy`. If you have an
-existing checkout against the pre-release name, run the included codemod
-on your source tree:
-
-<!-- MESHY-MIGRATE-IGNORE -->
-```sh
-scripts/migrate_from_meshtastic_lite.sh --dry-run path/to/your/code
-scripts/migrate_from_meshtastic_lite.sh path/to/your/code
-```
-
-See [scripts/README.md](scripts/README.md) for what it rewrites and how
-to exclude files. Public API symbols (`MeshSession`, `meshBuildPacket`,
-etc.) are unchanged — only the library's own name moved.
 
 ## Quick start
 
@@ -171,13 +156,53 @@ vectors covering every normative behavior. See
 the corrected behaviors that this library implements (and that earlier
 implementations got wrong).
 
-## Migrating from 1.0.x
+## Upgrading
 
-1.1 fixes the findings of a protocol and wire-compatibility audit. Nothing
-was removed and code written for 1.0.x still compiles, but one function is
-deprecated and several behaviors changed. The full guide, with before and
-after code for each item and a step-by-step checklist written for coding
-agents, is [docs/MIGRATION.md](docs/MIGRATION.md). The short version:
+[docs/MIGRATION.md](docs/MIGRATION.md) is the full guide, with before and
+after code for each change and a step-by-step checklist written for coding
+agents. Where to start depends on what your project uses now.
+
+### From the pre-release name and repository
+
+Before 1.0.0 this library was developed under a working name that
+referenced the Meshtastic trademark. It was renamed to `meshy` and its
+repository is <https://github.com/jstockdale/meshy>. Only the library's own
+name moved: the repository, the include path (`<meshy/meshy.h>`), the CMake
+package and target (`meshy::meshy`) and the `MESHY_` build options. Public
+API symbols (`MeshSession`, `meshBuildPacket`, etc.) are unchanged.
+
+First replace your copy of the library (a submodule, copied headers or a
+dependency URL) with one from the new repository. Then run the rename
+codemod on your own source tree:
+
+<!-- MESHY-MIGRATE-IGNORE -->
+```sh
+scripts/migrate_from_meshtastic_lite.sh --dry-run path/to/your/code
+scripts/migrate_from_meshtastic_lite.sh path/to/your/code
+```
+
+The dry run lists what it would change and what it would leave for you to
+review. Part 1 of the guide has the steps in full, and
+[scripts/README.md](scripts/README.md) says what the script rewrites and
+how to exclude files.
+
+### From 1.0.0 to 1.0.1
+
+1.0.1 changed no wire format and no public API, so application code needs
+no edits. It is the first release that builds against mbedtls 3.x, which
+ESP-IDF 5.4 ships. The CMake options became `MESHY_BUILD_TESTS` and
+`MESHY_BUILD_EXAMPLES`, and `find_package(meshy)` works from an installed
+prefix. Part 2 of the guide lists what to check in your build.
+
+### From 1.0.1 to the current `main`
+
+`main` has fixes made after 1.0.1, from a protocol and wire-compatibility
+audit and from testing on a device and on the air. They are listed under
+"Unreleased" in [CHANGELOG.md](CHANGELOG.md) and are not in a tagged
+release yet, so this part applies if you build from `main` and not if you
+use the `v1.0.1` tag. Nothing was removed and code written for 1.0.x still
+compiles, but one function is deprecated and several behaviors changed.
+Part 3 of the guide covers each one. The short version:
 
 | If your code... | Do this |
 |---|---|
@@ -196,7 +221,8 @@ To silence the deprecation warning while you migrate, define
 
 If you are a coding agent integrating or upgrading meshy in another
 project: read [docs/MIGRATION.md](docs/MIGRATION.md) and follow its
-"Checklist for coding agents" section, then build with warnings enabled.
+"Checklist for coding agents" section, which starts by working out which
+of the three cases above applies, then build with warnings enabled.
 [docs/API.md](docs/API.md) lists every public symbol and marks the
 deprecated ones. Do not edit files under `include/meshy/` in the
 integrating project.
@@ -214,7 +240,7 @@ include/meshy/    public headers
 tests/            conformance test runner + JSON vectors; tests/device runs on hardware
 examples/         minimal usage examples
 scripts/          rename codemod for pre-1.0 users
-docs/             API reference
+docs/             API reference, upgrade guide, validation report
 ```
 
 ## Documentation
@@ -223,6 +249,6 @@ docs/             API reference
 - [ROADMAP.md](ROADMAP.md) — what's deferred
 - [CHANGELOG.md](CHANGELOG.md) — version history
 - [docs/API.md](docs/API.md) — public API reference
-- [docs/MIGRATION.md](docs/MIGRATION.md) — upgrading from 1.0.x, for people and coding agents
+- [docs/MIGRATION.md](docs/MIGRATION.md) — upgrading from the pre-release name, 1.0.0 or 1.0.1, for people and coding agents
 - [docs/VALIDATION.md](docs/VALIDATION.md) — on-device and on-air test results
 - [CONTRIBUTING.md](CONTRIBUTING.md) — cleanroom contribution rules

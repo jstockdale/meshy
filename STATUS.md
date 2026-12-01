@@ -4,7 +4,7 @@
 The first part of this file is the status of the 1.0.0 implementation pass
 and is kept as written, apart from two decisions that the audit pass
 superseded (marked below). The audit pass has its own section at the end:
-[Audit pass (1.1)](#audit-pass-11).
+[Audit pass (after 1.0.1)](#audit-pass-after-101).
 
 ## Result
 
@@ -78,7 +78,7 @@ These are the implementation-defined choices — none affect wire interop.
 1. **Auto-ACK plumbing**: pull-model. After `MeshSession::processRx`,
    `pendingAckBytes()` / `pendingAckLen()` expose the queued ACK bytes
    for the caller to TX. A subsequent `processRx` discards an unsent ACK.
-   (Kept in 1.1, now stated in the header and locked by
+   (Kept by the audit pass, now stated in the header and locked by
    `aud05_pending_ack_is_a_single_slot`.)
 2. **`now_ms` source**: `std::chrono::steady_clock` by default. Override
    with `#define MESH_NOW_MS_OVERRIDE my_function` before include. ESP-IDF
@@ -86,7 +86,7 @@ These are the implementation-defined choices — none affect wire interop.
 3. **`MeshPacketIdGen::next()`**: counter + random base, with explicit
    guarantee of never returning 0 (id=0 has special meaning in dedup
    tracking and in `request_id`). Random base is `std::rand()`-seeded.
-   **Superseded in 1.1 by VAL-3:** `std::rand()` is never seeded, so the
+   **Superseded after 1.0.1 by VAL-3:** `std::rand()` is never seeded, so the
    base was the same on every boot. It now comes from the library DRBG.
 4. **`MeshChannelTable::init(preset)`**: zeros count, sets preset, does
    *not* auto-add a default channel. Caller calls `addDefaultChannel()`
@@ -101,7 +101,7 @@ These are the implementation-defined choices — none affect wire interop.
 7. **Auto-ACK direction matches RX direction**: PKI-arrived → PKI-encrypted
    ACK back; channel-PSK-arrived → same-channel-PSK-encrypted ACK back.
    ACK frames go out with `hop_limit=0` (direct only — multi-hop ACK
-   awaits Tier-1 roadmap work). **Superseded in 1.1 by AUD-01:** the ACK
+   awaits Tier-1 roadmap work). **Superseded after 1.0.1 by AUD-01:** the ACK
    carries a hop budget; see the audit section.
 8. **Channel-name effective resolution**: empty user-set name falls back
    to the preset's canonical name (`LongFast`, etc.) for both wire-hash
@@ -133,13 +133,14 @@ implicit-ACK detection, hop-aware ACK destination, RouteDiscovery decode,
 Position/Telemetry encoders, `relay_node` byte management, hop-limit
 upgrade optimization, full ReliableRouter, NextHopRouter, traceroute,
 NeighborInfo, admin port, MQTT bridge, duty-cycle enforcement.
-(Hop-aware ACK destination and `relay_node` stamping were done in 1.1.)
+(Hop-aware ACK destination and `relay_node` stamping were done after
+1.0.1, in the audit pass.)
 
 The library exposes the hooks (auto-ACK pull buffer, dedup history,
 public RX result fields like `should_rebroadcast` and `ack_for_packet_id`)
 that those higher-level features will compose against.
 
-## Audit pass (1.1)
+## Audit pass (after 1.0.1)
 
 **243 of 243 conformance vectors pass**: the original 136 plus 107 that lock
 this pass. Zero failures, zero skips, on gcc and clang with `-Werror`,
@@ -288,7 +289,8 @@ for the validation findings" below.**
 
 ## On-device and on-air validation (2026-11-30)
 
-The 1.1 code was run on a LilyGO T-Display-P4 (ESP32-P4, SX1262) and against
+The code as the audit pass left it (`main` at `14278d6`) was run on a LilyGO
+T-Display-P4 (ESP32-P4, SX1262) and against
 Bay Mesh on US Medium Fast. All 243 vectors pass on the device. 363 live
 frames from 108 nodes were decoded on the device with no decoder failure and
 identically to the desktop build. Four text broadcasts built by
@@ -386,3 +388,18 @@ Decisions made in this pass:
 7. **The radio test firmware no longer seeds `std::rand()`.** The
    workaround is gone, so the device tests now exercise the library fix.
 
+
+## Version labels in the docs (2026-12-01)
+
+The docs written during the audit and validation passes called those
+changes "1.1". No such version exists: `VERSION` is 1.0.1, the changes are
+under "Unreleased" in the changelog, and `v1.0.1` is the only tag. The docs
+and the header comments now say "after 1.0.1" or "on `main`", which is true
+today and stays true whatever number the release that carries them gets.
+
+`docs/MIGRATION.md` was reorganized into three parts at the same time: the
+rename from the pre-release name and repository, 1.0.0 to 1.0.1, and 1.0.1
+to the current `main`. The first two were missing or scattered; the third
+is the old guide under an accurate heading. `/release` gained a step that
+puts the version number into the places that say "not in a tagged release
+yet".

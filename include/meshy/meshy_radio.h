@@ -219,7 +219,7 @@ struct MeshDelayWindow {
 // [AUD-06]: ROUTER_LATE starts one slot past that ceiling. Every ROUTER_LATE
 // delay is therefore later than every CLIENT delay, whatever SNR either node
 // saw, which is what lets clients hear each other and stand down before the
-// late router fills in. Before 1.1 the two roles drew from the same window.
+// late router fills in. Up to 1.0.1 the two roles drew from the same window.
 static inline MeshDelayWindow meshRebroadcastWindowMs(MeshModemPreset preset, MeshRole role, float snr) {
     if (role == ROLE_CLIENT_MUTE) return MeshDelayWindow{ UINT32_MAX, UINT32_MAX };
 
@@ -435,7 +435,7 @@ static inline size_t meshBuildRelay(uint8_t* out_buf,
                                          static_cast<uint8_t>(our_node_num & 0xFFu));
 }
 
-// DEPRECATED since 1.1: leaves relay_node as received, so downstream nodes
+// DEPRECATED after 1.0.1: leaves relay_node as received, so downstream nodes
 // see the previous hop's byte instead of ours. Use the four-argument
 // overload above, or MeshSession::buildRelay(). See docs/MIGRATION.md.
 MESHY_DEPRECATED("meshBuildRelay(out, raw, len) does not stamp relay_node; "
@@ -457,7 +457,7 @@ static inline size_t meshBuildRelay(uint8_t* out_buf,
 //                                started: MESH_HOP_RELIABLE
 //   hop_start < hop_limit        not a consistent pair: MESH_HOP_RELIABLE
 //
-// Before 1.1 every ACK went out with 0, so relays dropped it and a sender
+// Up to 1.0.1 every ACK went out with 0, so relays dropped it and a sender
 // more than one hop away never saw it.
 static inline uint8_t meshAckHopBudget(uint8_t hop_start, uint8_t hop_limit) {
     if (hop_start == 0 || hop_start < hop_limit) return MESH_HOP_RELIABLE;
@@ -554,7 +554,7 @@ struct MeshSession {
     // Every builder writes one complete frame to `out` and returns its
     // length, or 0 if the frame could not be built. `out` must hold
     // MESH_MAX_PAYLOAD (255) bytes. [AUD-07]: a message too large for one
-    // frame returns 0; before 1.1 buildTx could write 256 bytes and
+    // frame returns 0; up to 1.0.1 buildTx could write 256 bytes and
     // buildDmTx up to 268.
 
     size_t buildTx(uint8_t channel_idx, uint32_t to,
@@ -696,7 +696,7 @@ struct MeshSession {
     // on, and PKI DMs between other nodes, which only the recipient can
     // open. result->should_rebroadcast is therefore decided from the header,
     // our role and the packet history alone, and is valid whenever this
-    // returns true. Before 1.1 an undecryptable frame returned false with
+    // returns true. Up to 1.0.1 an undecryptable frame returned false with
     // should_rebroadcast left at false, so it was never relayed.
     //
     // Any ACK still waiting in the pending-ACK slot is discarded on entry;

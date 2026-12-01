@@ -100,6 +100,10 @@ idf_component.yml   ESP Component Registry manifest
 - Internal helpers live in namespace `meshy_detail`.
 - "Meshtastic" in prose names the protocol (nominative use). README
   carries the trademark disclaimer.
+- Versions: `VERSION` and the tags say what exists. In docs and comments,
+  describe unreleased work as "after 1.0.1" (the last release) or "on
+  `main`", never by the number you expect it to get. `/release` puts the
+  number in.
 - Files containing the string `MESHY-MIGRATE-IGNORE` are skipped by the
   rename codemod. Keep the marker in files that intentionally mention
   the old name or upstream repo paths (CHANGELOG, CONTRIBUTING, this
@@ -114,9 +118,10 @@ an entry to `tests/mutation_check.py` that puts the bug back, and
 confirm your vector catches it.
 
 When a public symbol is replaced, keep the old one compiling, tag it
-`MESHY_DEPRECATED("... use X")`, and add a before/after section and a
-checklist step to `docs/MIGRATION.md`. That file is written for coding
-agents as much as for people; keep its checklist mechanical. In the runner, read
+`MESHY_DEPRECATED("... use X")`, and add a before/after section to part 3
+of `docs/MIGRATION.md` and a step to group C of its checklist. That file
+is written for coding agents as much as for people; keep its checklist
+mechanical. In the runner, read
 required fields with `v.at()`; `v.contains()` is only for choosing
 between vector shapes. An optional-check pattern is how two of the
 1.0.0 fixes nearly shipped unverified.

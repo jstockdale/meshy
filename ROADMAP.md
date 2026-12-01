@@ -14,13 +14,13 @@ that sent a `want_ack` packet keeps waiting for an explicit ACK even
 when the message actually got through. Adds an outbound-queue
 abstraction that's also a prerequisite for full ReliableRouter.
 
-The detection half exists as of 1.1: `processRx` sets `is_own_echo`
+The detection half exists on `main`, after 1.0.1: `processRx` sets `is_own_echo`
 when it hears a packet this session built. What is missing is the
 queue that would act on it, cancelling a pending retransmission.
 
 ### Unverified keys can still be flushed
 
-Verified keys are never evicted (1.1), but a key that was only learned
+Verified keys are never evicted (after 1.0.1), but a key that was only learned
 from a NODEINFO and never proven can be pushed out by 64 newer ones and
 re-learned from a forged NODEINFO. That is the limit of trust on first
 use. Ways to narrow it: persist verified keys across reboots, rate-limit
@@ -53,7 +53,7 @@ battery/voltage/uptime telemetry.
 ### Recording who relayed a packet
 
 Relayed frames now carry the relayer's low byte in `relay_node`
-(done in 1.1). What is still missing is the receiving side: nothing
+(done after 1.0.1). What is still missing is the receiving side: nothing
 records the `relay_node` values seen for a packet, which traceroute
 and next-hop routing will need.
 
