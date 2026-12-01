@@ -209,7 +209,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes.
 
 ```
 include/meshy/    public headers
-tests/            conformance test runner + JSON vectors
+tests/            conformance test runner + JSON vectors; tests/device runs on hardware
 examples/         minimal usage examples
 scripts/          rename codemod for pre-1.0 users
 docs/             API reference
@@ -222,4 +222,5 @@ docs/             API reference
 - [CHANGELOG.md](CHANGELOG.md) — version history
 - [docs/API.md](docs/API.md) — public API reference
 - [docs/MIGRATION.md](docs/MIGRATION.md) — upgrading from 1.0.x, for people and coding agents
+- [docs/VALIDATION.md](docs/VALIDATION.md) — on-device and on-air test results
 - [CONTRIBUTING.md](CONTRIBUTING.md) — cleanroom contribution rules

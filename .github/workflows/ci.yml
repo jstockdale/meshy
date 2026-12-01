@@ -43,6 +43,10 @@ jobs:
           for e in examples/build/*; do echo "== $e"; "$e"; done
       - name: Header hygiene (standalone includes, multi-file link, deprecation)
         run: CXX=${{ matrix.cxx }} tests/test_headers.sh include
+      - name: Host replay tool for device captures builds
+        run: |
+          ${{ matrix.cxx }} $WARN -I include tests/device/tools/replay.cpp -o /tmp/replay \
+            -lmbedtls -lmbedcrypto -lmbedx509
       # Examples rather than the runner: they include nothing but meshy, so
       # this tests the library under newer standards, not a third-party header.
       - name: Library compiles and runs as C++20 and C++23
@@ -127,6 +131,37 @@ jobs:
           cd tests/idf_smoke
           idf.py set-target ${{ matrix.target }}
           idf.py build
+
+  # The hardware test projects in tests/device. CI has no board attached, so
+  # this only proves they still build for the target: the on-device vector
+  # runner (the whole conformance runner, compiled for esp32p4) and the
+  # T-Display-P4 radio listener, receive-only and with its test transmitter.
+  # Running them is a manual step; see tests/device/README.md.
+  device-tests-build:
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.4.1
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nlohmann/json for the on-device runner
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y nlohmann-json3-dev
+      - name: Build the on-device conformance runner (esp32p4)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/vectors
+          idf.py set-target esp32p4
+          idf.py build
+      - name: Build the T-Display-P4 radio listener, receive-only and with test transmit
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/t_display_p4_radio
+          idf.py set-target esp32p4
+          idf.py build
+          idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
 
   cmake:
     runs-on: ubuntu-24.04
@@ -220,13 +255,14 @@ jobs:
         run: tests/check_docs.sh tests/run_vectors tests/test_vectors
       - name: No upstream identifiers in library code
         run: |
-          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ examples/; then
+          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ tests/device/ examples/; then
             echo "upstream-looking identifier found; see CONTRIBUTING.md"; exit 1
           fi
       - name: Every source file carries an SPDX license line
         run: |
           missing=$(grep -L 'SPDX-License-Identifier: BSD-3-Clause' \
-                      include/meshy/*.h tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp || true)
+                      include/meshy/*.h tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp \
+                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py || true)
           if [ -n "$missing" ]; then echo "missing SPDX line:"; echo "$missing"; exit 1; fi
       - name: Rename codemod is a no-op on this tree
         run: |

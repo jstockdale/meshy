@@ -15,6 +15,16 @@
 /sdkconfig.old
 /managed_components/
 /dependencies.lock
+# ESP-IDF test projects built in place
+/tests/idf_smoke/build/
+/tests/idf_smoke/sdkconfig
+/tests/idf_smoke/sdkconfig.old
+/tests/idf_smoke/components/
+/tests/device/*/build/
+/tests/device/*/sdkconfig
+/tests/device/*/sdkconfig.old
+/tests/device/*/dependencies.lock
+/tests/device/*/managed_components/
 
 # Tooling
 /compile_commands.json

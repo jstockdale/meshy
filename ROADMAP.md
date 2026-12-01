@@ -53,9 +53,27 @@ out and then pin their own for that node. Options: never evict an
 entry the application marked as verified, or evict by least recent
 use with a cap on unverified entries.
 
+### `Position.precision_bits` field number
+
+On a live mesh every position packet carries its precision in protobuf
+field 23; none uses field 12, which is what `meshDecodePosition` reads
+(130 of 130 packets in the run recorded in `docs/VALIDATION.md`). meshy
+reports `precision_bits = 0` for all of them. The vectors lock field 12,
+so confirm the field number against the wire specification, then change
+the decoder and the vectors together.
+
+### Recognize our own packets when they come back
+
+`buildTx` does not enter the packets it builds into the packet history,
+so the first rebroadcast heard of one's own message looks like a new
+message from oneself (`is_duplicate` false). Recording outbound ids
+fixes that and is the first half of implicit-ACK detection.
+
 ### Seed packet ids from the DRBG
 
-`MeshPacketIdGen` takes its starting value from `std::rand()`, which
+Confirmed on an ESP32-P4: three resets gave the same packet ids and a
+byte-identical first frame each time. `MeshPacketIdGen` takes its starting
+value from `std::rand()`, which
 returns the same sequence on every boot unless the application calls
 `srand`. Packet ids then repeat across reboots, and the AES-CTR nonce
 is built from the packet id and the sender, so the same keystream is
