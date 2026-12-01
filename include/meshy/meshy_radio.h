@@ -3,8 +3,8 @@
 // meshy_radio.h — radio config, airtime/CSMA, packet history,
 // and the MeshSession that ties RX/TX state together.
 
-#ifndef MESHTASTIC_LITE_RADIO_H
-#define MESHTASTIC_LITE_RADIO_H
+#ifndef MESHY_RADIO_H
+#define MESHY_RADIO_H
 
 #include "meshy_config.h"
 #include "meshy_packet.h"
@@ -622,4 +622,4 @@ private:
     }
 };
 
-#endif // MESHTASTIC_LITE_RADIO_H
+#endif // MESHY_RADIO_H

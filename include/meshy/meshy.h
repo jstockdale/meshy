@@ -3,8 +3,8 @@
 // meshy.h — umbrella include for the meshy header-only library.
 // Pulls in the full public API surface in dependency order.
 
-#ifndef MESHTASTIC_LITE_H
-#define MESHTASTIC_LITE_H
+#ifndef MESHY_H
+#define MESHY_H
 
 #include "meshy_config.h"
 #include "meshy_packet.h"
@@ -14,4 +14,4 @@
 #include "meshy_pki.h"
 #include "meshy_radio.h"
 
-#endif // MESHTASTIC_LITE_H
+#endif // MESHY_H

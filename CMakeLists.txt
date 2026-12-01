@@ -1,13 +1,27 @@
+# -----------------------------------------------------------------------------
+# ESP-IDF component mode
+#
+# When this directory is used as an ESP-IDF component (dropped into
+# components/, or pulled via idf_component.yml), register a header-only
+# component and stop. Everything below is for desktop / standalone CMake.
+# -----------------------------------------------------------------------------
+
+if(ESP_PLATFORM)
+    idf_component_register(INCLUDE_DIRS "include"
+                           REQUIRES mbedtls)
+    return()
+endif()
+
 cmake_minimum_required(VERSION 3.13)
 
 # Read VERSION file for the project version.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MESHTASTIC_LITE_VERSION_RAW)
-string(STRIP "${MESHTASTIC_LITE_VERSION_RAW}" MESHTASTIC_LITE_VERSION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MESHY_VERSION_RAW)
+string(STRIP "${MESHY_VERSION_RAW}" MESHY_VERSION)
 
 project(meshy
-    VERSION ${MESHTASTIC_LITE_VERSION}
+    VERSION ${MESHY_VERSION}
     DESCRIPTION "Header-only C++17 cleanroom library wire-compatible with the Meshtastic protocol (unaffiliated)"
-    HOMEPAGE_URL ""
+    HOMEPAGE_URL "https://github.com/jstockdale/meshy"
     LANGUAGES CXX)
 
 # -----------------------------------------------------------------------------
@@ -24,36 +38,33 @@ target_include_directories(meshy INTERFACE
 target_compile_features(meshy INTERFACE cxx_std_17)
 
 # -----------------------------------------------------------------------------
-# mbedtls dependency
+# mbedtls dependency (desktop builds)
 #
-# ESP-IDF callers don't need this section — they get mbedtls via the
-# component system. Off-target consumers (Linux, validation tests) need
-# system mbedtls.
+# Linked by library name rather than by the absolute path find_library
+# returns, so the exported target in an installed package stays valid if
+# the system's mbedtls moves.
 # -----------------------------------------------------------------------------
 
-if(NOT ESP_PLATFORM)
-    find_library(MBEDTLS_LIB     mbedtls)
-    find_library(MBEDCRYPTO_LIB  mbedcrypto)
-    find_library(MBEDX509_LIB    mbedx509)
-    if(MBEDTLS_LIB AND MBEDCRYPTO_LIB AND MBEDX509_LIB)
-        target_link_libraries(meshy INTERFACE
-            ${MBEDTLS_LIB} ${MBEDCRYPTO_LIB} ${MBEDX509_LIB})
-    else()
-        message(WARNING
-            "mbedtls libraries not found; consumers must link them explicitly. "
-            "On Debian/Ubuntu: apt-get install libmbedtls-dev")
-    endif()
+find_library(MBEDTLS_LIB     mbedtls)
+find_library(MBEDCRYPTO_LIB  mbedcrypto)
+find_library(MBEDX509_LIB    mbedx509)
+if(MBEDTLS_LIB AND MBEDCRYPTO_LIB AND MBEDX509_LIB)
+    target_link_libraries(meshy INTERFACE mbedtls mbedcrypto mbedx509)
+else()
+    message(WARNING
+        "mbedtls libraries not found; consumers must link them explicitly. "
+        "On Debian/Ubuntu: apt-get install libmbedtls-dev")
 endif()
 
 # -----------------------------------------------------------------------------
-# Tests (built only at the top-level project)
+# Tests and examples (built only when meshy is the top-level project)
 # -----------------------------------------------------------------------------
 
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
-    option(MESHTASTIC_LITE_BUILD_TESTS    "Build the conformance test runner" ON)
-    option(MESHTASTIC_LITE_BUILD_EXAMPLES "Build the example programs"        OFF)
+    option(MESHY_BUILD_TESTS    "Build the conformance test runner" ON)
+    option(MESHY_BUILD_EXAMPLES "Build the example programs"        OFF)
 
-    if(MESHTASTIC_LITE_BUILD_TESTS)
+    if(MESHY_BUILD_TESTS)
         find_path(NLOHMANN_JSON_INCLUDE nlohmann/json.hpp)
         if(NLOHMANN_JSON_INCLUDE)
             add_executable(run_vectors tests/run_vectors.cpp)
@@ -69,7 +80,7 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         endif()
     endif()
 
-    if(MESHTASTIC_LITE_BUILD_EXAMPLES)
+    if(MESHY_BUILD_EXAMPLES)
         foreach(ex 01_decode_frame 02_build_text_broadcast 03_session_round_trip)
             add_executable(${ex} examples/${ex}.cpp)
             target_link_libraries(${ex} PRIVATE meshy)
@@ -78,11 +89,13 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
 endif()
 
 # -----------------------------------------------------------------------------
-# Install / export
+# Install / export — supports find_package(meshy) from an installed prefix
 # -----------------------------------------------------------------------------
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+
+set(MESHY_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/meshy)
 
 install(DIRECTORY include/meshy
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -93,7 +106,10 @@ install(TARGETS meshy
 install(EXPORT meshyTargets
         FILE meshyTargets.cmake
         NAMESPACE meshy::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/meshy)
+        DESTINATION ${MESHY_CMAKE_DIR})
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/meshyConfig.cmake"
+     "include(\"\${CMAKE_CURRENT_LIST_DIR}/meshyTargets.cmake\")\n")
 
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/meshyConfigVersion.cmake"
@@ -101,5 +117,6 @@ write_basic_package_version_file(
     COMPATIBILITY SameMajorVersion)
 
 install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/meshyConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/meshyConfigVersion.cmake"
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/meshy)
+    DESTINATION ${MESHY_CMAKE_DIR})

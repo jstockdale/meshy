@@ -1,0 +1,30 @@
+# Build outputs
+/build/
+/build-*/
+/cmake-build-*/
+/examples/build/
+/tests/run_vectors
+*.o
+*.a
+*.so
+*.dSYM/
+
+# ESP-IDF
+/sdkconfig
+/sdkconfig.old
+/managed_components/
+/dependencies.lock
+
+# Tooling
+/compile_commands.json
+/.cache/
+.vscode/
+.idea/
+.DS_Store
+
+# Claude Code: personal settings stay local, shared settings are committed
+/.claude/settings.local.json
+
+# Release artifacts
+/meshy-*.tar.gz
+/meshy-*.zip

@@ -6,6 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- MESHY-MIGRATE-IGNORE -->
+## Unreleased
+
+Nothing yet.
+
+## [1.0.1] — 2026-11-30
+
+Fixes building against mbedtls 3.x, finishes the rename, and fixes
+packaging. No wire-format or public API changes; 136/136 vectors
+unchanged.
+
+### Fixed
+
+- **meshy 1.0.0 didn't compile against mbedtls 3.x**, which includes
+  ESP-IDF 5.4. `meshGenerateKeyPair` read the private `X` field of an
+  `mbedtls_ecp_point`; it now uses `mbedtls_ecp_point_write_binary`.
+  The `MBEDTLS_ALLOW_PRIVATE_ACCESS` define that was meant to cover this
+  never took effect and is gone. Key generation is now checked against
+  the RFC 7748 public keys, and CI builds against mbedtls 3.6.
+- Leftover uppercase names from the rename: include guards are now
+  `MESHY_*_H` and the CMake options are `MESHY_BUILD_TESTS` and
+  `MESHY_BUILD_EXAMPLES` (previously `MESHTASTIC_LITE_*`). Build scripts
+  that pass `-DMESHTASTIC_LITE_BUILD_*` need updating; the codemod
+  handles it.
+- `find_package(meshy)` now works from an installed prefix. 1.0.0
+  installed the targets and version files but no `meshyConfig.cmake`.
+- The installed CMake target links mbedtls by name instead of a path
+  baked in at configure time.
+- Codemod (`scripts/migrate_from_meshtastic_lite.sh`): handles
+  `MESHTASTIC_LITE_*`; works with macOS's BSD sed (1.0.0 left `file-e`
+  backups); rewrites build/config files (`.sh`, `platformio.ini`, CI
+  YAML, ...) conservatively, renaming only unambiguous old-library
+  references and listing the rest for review; skips `.git` and nested
+  repositories such as submodules; never renames the target directory
+  itself; reports leftovers by file and line.
+
+### Added
+
+- ESP-IDF component support: the repo root registers as a header-only
+  component (`REQUIRES mbedtls`), plus `idf_component.yml` for the
+  component manager.
+- CI: gcc and clang with `-Werror`, ASan/UBSan, CMake install plus
+  `find_package` consumer, runner tamper test, codemod and cleanroom-hook
+  tests, version-sync and upstream-identifier checks.
+- Claude Code project setup: `CLAUDE.md`, a cleanroom hook that blocks
+  fetching upstream Meshtastic source, `/new-vector` and `/release`
+  commands.
+- Issue and PR templates, `.gitignore`, `.editorconfig`.
+
 ## [1.0.0] — 2026-11-29
 
 First public release.
@@ -108,11 +156,5 @@ ROUTER_LATE participation on a sub-GHz mesh.
   internally. The clamp is idempotent on already-clamped scalars, so
   the same code is correct on both versions.
 
-## Unreleased
-
-Tier-1 roadmap items: implicit-ACK detection, hop-aware ACK destination,
-RouteDiscovery decode for traceroute participation, Position and
-DeviceMetrics encoders, `relay_node` byte management, hop-limit upgrade
-optimization. See [ROADMAP.md](ROADMAP.md).
-
-[1.0.0]: #100--2026-11-29
+[1.0.1]: https://github.com/jstockdale/meshy/releases/tag/v1.0.1
+[1.0.0]: https://github.com/jstockdale/meshy/releases/tag/v1.0.0

@@ -15,8 +15,8 @@
 // but the discipline matters for forward compatibility with larger
 // payloads, and the spec locks the 4-byte form.
 
-#ifndef MESHTASTIC_LITE_CRYPTO_H
-#define MESHTASTIC_LITE_CRYPTO_H
+#ifndef MESHY_CRYPTO_H
+#define MESHY_CRYPTO_H
 
 #include "meshy_packet.h"   // for meshWriteU32LE
 #include <cstdint>
@@ -150,4 +150,4 @@ static inline bool meshEncrypt(const MeshCryptoKey* key,
     return meshDecrypt(key, fromNode, packetId, data, len);
 }
 
-#endif // MESHTASTIC_LITE_CRYPTO_H
+#endif // MESHY_CRYPTO_H

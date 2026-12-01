@@ -9,8 +9,8 @@
 // Symbols whose values affect on-air interop are marked NORMATIVE in the spec.
 // The tables below are the wire-locked values that other nodes will expect.
 
-#ifndef MESHTASTIC_LITE_CONFIG_H
-#define MESHTASTIC_LITE_CONFIG_H
+#ifndef MESHY_CONFIG_H
+#define MESHY_CONFIG_H
 
 #include <cstdint>
 #include <cstddef>
@@ -174,4 +174,4 @@ constexpr uint8_t  MESH_CW_MIN          = 3;     // contention window low
 constexpr uint8_t  MESH_CW_MAX          = 8;     // contention window high
 constexpr uint8_t  MESH_NUM_SYM_CAD     = 2;     // SX126x CAD symbol count
 
-#endif // MESHTASTIC_LITE_CONFIG_H
+#endif // MESHY_CONFIG_H

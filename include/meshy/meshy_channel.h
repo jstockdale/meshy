@@ -11,8 +11,8 @@
 // [FIX-4]: when the channel has no key (length 0), the hash is the XOR of
 // the name bytes alone — key bytes do not contribute.
 
-#ifndef MESHTASTIC_LITE_CHANNEL_H
-#define MESHTASTIC_LITE_CHANNEL_H
+#ifndef MESHY_CHANNEL_H
+#define MESHY_CHANNEL_H
 
 #include "meshy_config.h"
 #include "meshy_crypto.h"
@@ -246,4 +246,4 @@ struct MeshChannelTable {
     }
 };
 
-#endif // MESHTASTIC_LITE_CHANNEL_H
+#endif // MESHY_CHANNEL_H

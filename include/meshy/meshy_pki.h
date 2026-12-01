@@ -20,8 +20,8 @@
 // the caller's `uint32_t (*rand_fn)(void)` and appended to the wire so the
 // receiver can rebuild the same nonce.
 
-#ifndef MESHTASTIC_LITE_PKI_H
-#define MESHTASTIC_LITE_PKI_H
+#ifndef MESHY_PKI_H
+#define MESHY_PKI_H
 
 #include "meshy_config.h"
 #include "meshy_packet.h"
@@ -36,10 +36,8 @@
 #endif
 
 #if MESH_CRYPTO_USE_MBEDTLS
-  // Allow direct field access in mbedtls 3.x; harmless macro in 2.x.
-  #ifndef MBEDTLS_ALLOW_PRIVATE_ACCESS
-  #define MBEDTLS_ALLOW_PRIVATE_ACCESS
-  #endif
+  // Public mbedtls API only. mbedtls 3.x makes struct fields such as
+  // mbedtls_ecp_point::X private, so never read them directly.
   #include <mbedtls/ccm.h>
   #include <mbedtls/ecp.h>
   #include <mbedtls/ecdh.h>
@@ -169,14 +167,20 @@ static inline bool meshDeriveSharedKey(const uint8_t our_priv[32],
     return true;
 }
 
-static inline bool meshGenerateKeyPair(uint8_t public_key[32],
-                                       uint8_t private_key[32]) {
+namespace meshy_detail {
+
+// x25519 public key for a private key (scalar times the base point).
+// The private key is clamped on a copy first, per RFC 7748. Exercised by
+// the pki_dh vectors; meshGenerateKeyPair is a thin wrapper around it.
+static inline bool x25519PublicFromPrivate(const uint8_t private_key[32],
+                                           uint8_t public_key[32]) {
 #if MESH_CRYPTO_USE_MBEDTLS
-    auto& rng = meshy_detail::pkiRngState();
+    auto& rng = pkiRngState();
     if (!rng.initialized) return false;
 
-    if (mbedtls_ctr_drbg_random(&rng.drbg, private_key, 32) != 0) return false;
-    meshy_detail::x25519Clamp(private_key);
+    uint8_t clamped[32];
+    std::memcpy(clamped, private_key, 32);
+    x25519Clamp(clamped);
 
     // pub = priv * G. mbedtls's Curve25519 group has the base point pre-loaded.
     mbedtls_ecp_group grp;
@@ -188,16 +192,37 @@ static inline bool meshGenerateKeyPair(uint8_t public_key[32],
     bool ok = false;
     do {
         if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519) != 0) break;
-        if (mbedtls_mpi_read_binary_le(&d, private_key, 32) != 0) break;
+        if (mbedtls_mpi_read_binary_le(&d, clamped, 32) != 0) break;
         if (mbedtls_ecp_mul(&grp, &Q, &d, &grp.G,
                             mbedtls_ctr_drbg_random, &rng.drbg) != 0) break;
-        if (mbedtls_mpi_write_binary_le(&Q.X, public_key, 32) != 0) break;
+        // For Montgomery curves this writes the 32-byte little-endian X
+        // coordinate, i.e. the standard x25519 public key encoding.
+        size_t olen = 0;
+        if (mbedtls_ecp_point_write_binary(&grp, &Q, MBEDTLS_ECP_PF_UNCOMPRESSED,
+                                           &olen, public_key, 32) != 0) break;
+        if (olen != 32) break;
         ok = true;
     } while (0);
     mbedtls_ecp_point_free(&Q);
     mbedtls_mpi_free(&d);
     mbedtls_ecp_group_free(&grp);
     return ok;
+#else
+    (void)public_key; (void)private_key;
+    return false;
+#endif
+}
+
+} // namespace meshy_detail
+
+static inline bool meshGenerateKeyPair(uint8_t public_key[32],
+                                       uint8_t private_key[32]) {
+#if MESH_CRYPTO_USE_MBEDTLS
+    auto& rng = meshy_detail::pkiRngState();
+    if (!rng.initialized) return false;
+    if (mbedtls_ctr_drbg_random(&rng.drbg, private_key, 32) != 0) return false;
+    meshy_detail::x25519Clamp(private_key);
+    return meshy_detail::x25519PublicFromPrivate(private_key, public_key);
 #else
     (void)public_key; (void)private_key;
     return false;
@@ -451,4 +476,4 @@ static inline bool meshLearnNodeKey(const MeshRxPacket* p,
     return store->setKey(p->from, u.public_key);
 }
 
-#endif // MESHTASTIC_LITE_PKI_H
+#endif // MESHY_PKI_H

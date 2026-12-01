@@ -10,7 +10,7 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 > Meshtastic LLC; it is used here only to name the protocol with which
 > this library is wire-compatible (nominative use).
 
-- **Status**: 1.0.0 — first release. **136 / 136 conformance vectors pass.**
+- **Status**: 1.0.1. **136 / 136 conformance vectors pass.**
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
 - **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim).
@@ -107,15 +107,40 @@ apt-get install -y g++ libmbedtls-dev nlohmann-json3-dev
 make test
 ```
 
-### Use from CMake
+### Use from ESP-IDF
+
+The repo root is an ESP-IDF component. Put it under your project's
+`components/` directory:
+
+```sh
+git submodule add https://github.com/jstockdale/meshy.git components/meshy
+```
+
+or pull it through the component manager in `main/idf_component.yml`:
+
+```yaml
+dependencies:
+  meshy:
+    git: https://github.com/jstockdale/meshy.git
+    version: v1.0.1
+```
+
+Then add `meshy` to `REQUIRES` (or `PRIV_REQUIRES`) in the
+`idf_component_register()` call of whichever component includes it.
+It's header-only and pulls in IDF's own mbedtls.
+
+### Use from desktop CMake
+
+As a subdirectory:
 
 ```cmake
-add_subdirectory(meshy-1.0.0)
+add_subdirectory(meshy)
 target_link_libraries(your_app PRIVATE meshy::meshy)
 ```
 
-The library exports an INTERFACE target — no build step, just include
-paths and the mbedtls dependency.
+Or install it (`cmake -S . -B build && cmake --install build`) and use
+`find_package(meshy REQUIRED)` with the same `meshy::meshy` target.
+The target carries the include path, C++17, and the mbedtls link.
 
 ## Wire compatibility
 
@@ -136,9 +161,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes.
 
 ```
 include/meshy/    public headers
-tests/                 conformance test runner + JSON vectors
-examples/              minimal usage examples
-docs/                  API reference
+tests/            conformance test runner + JSON vectors
+examples/         minimal usage examples
+scripts/          rename codemod for pre-1.0 users
+docs/             API reference
 ```
 
 ## Documentation

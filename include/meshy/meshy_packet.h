@@ -14,8 +14,8 @@
 // The header struct's memory layout is wire-normative: the packed attribute
 // is required, and sizeof() == 16 is asserted at compile time.
 
-#ifndef MESHTASTIC_LITE_PACKET_H
-#define MESHTASTIC_LITE_PACKET_H
+#ifndef MESHY_PACKET_H
+#define MESHY_PACKET_H
 
 #include "meshy_config.h"
 #include <cstdint>
@@ -155,4 +155,4 @@ static inline size_t meshBuildPacket(uint8_t* out,
     return MESH_HEADER_LEN + payload_len;
 }
 
-#endif // MESHTASTIC_LITE_PACKET_H
+#endif // MESHY_PACKET_H

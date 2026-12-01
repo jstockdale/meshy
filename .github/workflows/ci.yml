@@ -1,0 +1,141 @@
+# MESHY-MIGRATE-IGNORE (this file names upstream identifiers on purpose)
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.cxx }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev clang
+      - name: Conformance vectors
+        run: make test CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+      - name: Examples build and run
+        run: |
+          make examples CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+          for e in examples/build/*; do echo "== $e"; "$e"; done
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev
+      - name: Conformance vectors under ASan + UBSan
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          make test CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          make examples CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          for e in examples/build/*; do "$e" > /dev/null; done
+
+  # ubuntu-24.04 only has mbedtls 2.28. ESP-IDF 5.4 uses mbedtls 3.x, which
+  # makes struct fields private; 1.0.0 shipped reading one and broke there.
+  mbedtls3:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y g++ make cmake libmbedtls-dev nlohmann-json3-dev
+          grep -m1 'define MBEDTLS_VERSION_STRING ' /usr/include/mbedtls/build_info.h
+      - name: Conformance vectors against mbedtls 3.x
+        run: make test CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+      - name: Examples against mbedtls 3.x
+        run: |
+          make examples CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+          for e in examples/build/*; do "$e" > /dev/null; done
+      - name: CMake build against mbedtls 3.x
+        run: |
+          cmake -S . -B build
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+  cmake:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev cmake
+      - name: Configure, build, ctest
+        run: |
+          cmake -S . -B build -DMESHY_BUILD_EXAMPLES=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Install and consume via find_package
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/prefix"
+          mkdir -p "$RUNNER_TEMP/consumer"
+          cat > "$RUNNER_TEMP/consumer/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.13)
+          project(consumer CXX)
+          find_package(meshy REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE meshy::meshy)
+          EOF
+          cat > "$RUNNER_TEMP/consumer/main.cpp" <<'EOF'
+          #include <meshy/meshy.h>
+          int main() { MeshSession s; s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1); return 0; }
+          EOF
+          cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/consumer/build" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build "$RUNNER_TEMP/consumer/build"
+          "$RUNNER_TEMP/consumer/build/consumer"
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev
+      - name: Version files agree
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          grep -q "^version: \"$v\"" idf_component.yml || { echo "idf_component.yml version != VERSION ($v)"; exit 1; }
+      - name: Runner fails loudly on a tampered vector
+        run: |
+          make
+          cp tests/test_vectors/protobuf_position.json /tmp/orig.json
+          sed -i 's/"altitude": 42/"altitude": 21/' tests/test_vectors/protobuf_position.json
+          if tests/run_vectors tests/test_vectors > /tmp/out.txt; then
+            echo "runner passed a tampered vector"; exit 1
+          fi
+          grep -q 'FAIL protobuf_position:san_francisco_pos' /tmp/out.txt
+          cp /tmp/orig.json tests/test_vectors/protobuf_position.json
+      - name: No upstream identifiers in library code
+        run: |
+          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp examples/; then
+            echo "upstream-looking identifier found; see CONTRIBUTING.md"; exit 1
+          fi
+      - name: Rename codemod is a no-op on this tree
+        run: |
+          out=$(scripts/migrate_from_meshtastic_lite.sh --dry-run .)
+          echo "$out"
+          echo "$out" | grep -q 'would rewrite 0 files'
+          echo "$out" | grep -q 'would rename 0 files'
+      - name: Rename codemod fixture tests
+        run: tests/test_codemod.sh scripts/migrate_from_meshtastic_lite.sh include "$RUNNER_TEMP/codemod"
+      - name: Cleanroom hook tests
+        run: tests/test_cleanroom_hook.sh .claude/hooks/cleanroom-guard.sh

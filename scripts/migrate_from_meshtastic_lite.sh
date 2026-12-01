@@ -4,39 +4,50 @@
 # migrate_from_meshtastic_lite.sh
 #
 # Rewrite a source tree that depends on the pre-release meshtastic-lite
-# library to the renamed meshy library (1.0.0 and later).
+# library so it builds against meshy (1.0.0 and later).
 #
 # Usage:
-#   scripts/migrate_from_meshtastic_lite.sh [--dry-run] <path-to-source-tree>
+#   scripts/migrate_from_meshtastic_lite.sh [--dry-run] <path-to-your-project>
 #
-# What it does (in order):
+# Run with --dry-run first. It prints every file it would rewrite or
+# rename, and every place it found an old name but left it alone.
 #
-#   1.  s/meshtastic_lite_detail/meshy_detail/g      (namespace fixup)
-#   2.  s/meshtastic::lite/meshy::meshy/g            (CMake target alias)
-#   3.  s/meshtastic-lite/meshy/g                    (package / dir name)
-#   4.  s/meshtastic/meshy/g                         (everything else)
+# Source and docs (.h .hpp .hh .c .cpp .cc .cxx .ino .md .txt .json
+# .cmake, Makefile, CMakeLists.txt) get the full rename, most specific
+# rule first:
 #
-# What it does NOT touch:
+#   MESHTASTIC_LITE_          -> MESHY_          CMake options, include guards
+#   meshtastic_lite_detail    -> meshy_detail    internal namespace
+#   meshtastic::lite          -> meshy::meshy    CMake target
+#   meshtastic-lite           -> meshy           package / directory name
+#   meshtastic_lite           -> meshy           old CMake target name
+#   meshtastic                -> meshy           include paths, everything else
 #
-#   * The string "Meshtastic" (capitalized) — it's the trademark name of
-#     the upstream protocol, and references to it are nominative use.
-#     If your comments say "Meshtastic protocol" they stay that way.
+# Build and config files (.sh .bash .zsh .ini .toml .yml .yaml .cfg .mk
+# .conf, Dockerfile, Kconfig*) get only the first five rules. Those files
+# often mention upstream Meshtastic on purpose (pip install meshtastic,
+# a PlatformIO dependency, a CI step), so a bare "meshtastic" there is
+# reported for you to review instead of rewritten.
 #
-#   * Public API symbols (MeshSession, meshBuildPacket, MESH_SYNC_WORD,
-#     MeshRxResult, etc.) — the "Mesh" prefix stays. "Mesh" alone is a
-#     generic networking term, not the trademark.
+# Never touched:
+#   - "Meshtastic" capitalized: the protocol's name, used nominatively.
+#   - Public API symbols (MeshSession, meshBuildPacket, MESH_SYNC_WORD):
+#     unchanged in meshy.
+#   - Other files types (.py, .js, ...): reported if they mention an old
+#     name, never rewritten.
+#   - .git/, build/, build-*/, cmake-build-*/, node_modules/, .venv/,
+#     venv/, dist/, target/, out/, files over 4 MiB, binary files.
+#   - Nested git repositories (submodules, vendored clones). If you
+#     vendor meshtastic-lite itself, replace that copy with meshy rather
+#     than rewriting it.
+#   - Files containing the marker MESHY-MIGRATE-IGNORE anywhere.
+#   - The directory you point the script at (only things inside it).
 #
-# File types rewritten: .h .hpp .c .cpp .cc .cxx .md .txt .json .cmake
-# plus Makefile, CMakeLists.txt. Add more by editing EXTENSIONS below.
+# Idempotent: a second run reports nothing to do.
 #
-# Skips: .git/, build/, build-*/, cmake-build-*/, node_modules/, .venv/,
-# dist/, target/, out/, any file larger than 4 MiB (probably generated).
+# Works with bash 3.2 (macOS default) and GNU or BSD sed.
 #
-# Idempotent: safe to run twice. Running on an already-migrated tree is
-# a no-op.
-#
-# Exit codes: 0 on success, 1 on bad usage, 2 if the target path doesn't
-# exist.
+# Exit codes: 0 success, 1 usage error, 2 target doesn't exist.
 
 set -euo pipefail
 
@@ -45,157 +56,210 @@ if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=1
     shift
 fi
-
 if [[ $# -ne 1 ]]; then
-    echo "usage: $0 [--dry-run] <path-to-source-tree>" >&2
+    echo "usage: $0 [--dry-run] <path-to-your-project>" >&2
     exit 1
 fi
-
 TARGET="$1"
-if [[ ! -e "$TARGET" ]]; then
-    echo "error: $TARGET does not exist" >&2
+if [[ "$TARGET" != "/" ]]; then TARGET="${TARGET%/}"; fi
+if [[ ! -d "$TARGET" ]]; then
+    echo "error: $TARGET is not a directory" >&2
     exit 2
 fi
 
-echo "meshy migration tool — rewriting $TARGET"
-if (( DRY_RUN )); then
-    echo "(dry run: no files will be modified)"
-fi
-echo
-
-# File extensions we touch (no leading dot, newline-separated for grep -E)
-# Add more extensions here if your tree has files the script skipped.
-TOUCH_RE='\.(h|hpp|hh|c|cpp|cc|cxx|md|txt|json|cmake)$|/Makefile$|/CMakeLists\.txt$'
-
-# Directories we skip
+SRC_RE='\.(h|hpp|hh|c|cpp|cc|cxx|ino|md|txt|json|cmake)$|(^|/)(Makefile|CMakeLists\.txt)$'
+CFG_RE='\.(sh|bash|zsh|ini|toml|yml|yaml|cfg|mk|conf)$|(^|/)(Dockerfile|Kconfig[^/]*)$'
 PRUNE_RE='(^|/)(\.git|build|build-[^/]*|cmake-build-[^/]*|node_modules|\.venv|venv|dist|target|out)(/|$)'
-
-# Opt-out marker: any file containing this string anywhere in its content
-# is skipped — useful for CHANGELOGs, migration docs, and the script itself
-# where references to "meshtastic-lite" are intentional history.
 IGNORE_MARKER='MESHY-MIGRATE-IGNORE'
 
-# Collect candidate files (NUL-delimited for safety against funny filenames)
-list_candidates() {
-    find "$TARGET" -type f -size -4M -print0 \
-        | while IFS= read -r -d '' f; do
-            # Strip the leading TARGET so prune matches work relative to the tree
-            rel="${f#$TARGET/}"
-            if [[ "$rel" =~ $PRUNE_RE ]]; then continue; fi
-            if [[ ! "$f" =~ $TOUCH_RE ]]; then continue; fi
-            if grep -qF "$IGNORE_MARKER" "$f" 2>/dev/null; then continue; fi
-            printf '%s\0' "$f"
-          done
+OLD_SPECIFIC='MESHTASTIC_LITE_|meshtastic(-lite|::lite|_lite)'
+OLD_ANY='MESHTASTIC_LITE_|meshtastic'
+
+# This script's own name contains "meshtastic_lite". References to it are
+# correct as-is, so it's swapped for a placeholder before the rules run
+# and restored after.
+SCRIPT_NAME='migrate_from_meshtastic_lite'
+HOLD='MESHY_MIGRATE_SCRIPT_NAME_HOLD'
+PROTECT=( -e "s/$SCRIPT_NAME/$HOLD/g" )
+RESTORE=( -e "s/$HOLD/$SCRIPT_NAME/g" )
+
+SED_SPECIFIC=(
+    "${PROTECT[@]}"
+    -e 's/MESHTASTIC_LITE_/MESHY_/g'
+    -e 's/meshtastic_lite_detail/meshy_detail/g'
+    -e 's/meshtastic::lite/meshy::meshy/g'
+    -e 's/meshtastic-lite/meshy/g'
+    -e 's/meshtastic_lite/meshy/g'
+    "${RESTORE[@]}"
+)
+SED_FULL=(
+    "${PROTECT[@]}"
+    -e 's/MESHTASTIC_LITE_/MESHY_/g'
+    -e 's/meshtastic_lite_detail/meshy_detail/g'
+    -e 's/meshtastic::lite/meshy::meshy/g'
+    -e 's/meshtastic-lite/meshy/g'
+    -e 's/meshtastic_lite/meshy/g'
+    -e 's/meshtastic/meshy/g'
+    "${RESTORE[@]}"
+)
+
+# --- nested git repositories (submodules, vendored clones) -----------------
+
+NESTED=()
+while IFS= read -r -d '' g; do
+    d=$(dirname "$g")
+    [[ "$d" == "$TARGET" ]] && continue
+    NESTED+=("$d")
+done < <(find "$TARGET" -name .git -prune -print0 2>/dev/null)
+
+in_nested() {
+    local f="$1" n
+    for n in ${NESTED[@]+"${NESTED[@]}"}; do
+        case "$f" in "$n"|"$n"/*) return 0 ;; esac
+    done
+    return 1
 }
 
-# ---------------------------------------------------------------------------
-# Pass 1 — content rewrite
-# ---------------------------------------------------------------------------
+rel() { printf '%s' "${1#$TARGET/}"; }
 
-MATCH_COUNT=0
-FILE_COUNT=0
-FILES_WITH_CHANGES=()
+pruned() {
+    [[ "$(rel "$1")" =~ $PRUNE_RE ]]
+}
 
-while IFS= read -r -d '' file; do
-    if grep -qE '(meshtastic_lite_detail|meshtastic::lite|meshtastic-lite|meshtastic)' "$file" 2>/dev/null; then
-        hits=$(grep -cE '(meshtastic_lite_detail|meshtastic::lite|meshtastic-lite|meshtastic)' "$file")
-        FILES_WITH_CHANGES+=("$file")
-        MATCH_COUNT=$(( MATCH_COUNT + hits ))
-        FILE_COUNT=$(( FILE_COUNT + 1 ))
+# --- pass 1: file contents --------------------------------------------------
 
-        if (( ! DRY_RUN )); then
-            # Order matters: most-specific first so the generic s///
-            # doesn't clobber the specific cases.
-            sed -i \
-                -e 's/meshtastic_lite_detail/meshy_detail/g' \
-                -e 's/meshtastic::lite/meshy::meshy/g' \
-                -e 's/meshtastic-lite/meshy/g' \
-                -e 's/meshtastic/meshy/g' \
-                "$file"
+REWRITTEN=()     # "path (kind, N lines)"
+REVIEW=()        # "path:line: text"
+UNTOUCHED=()     # "path" (file type we don't rewrite)
+MARKED=()        # "path"
+n_lines=0
+
+while IFS= read -r -d '' f; do
+    pruned "$f" && continue
+    in_nested "$f" && continue
+    grep -Iq . "$f" 2>/dev/null || continue          # skip binary / empty
+
+    if [[ "$f" =~ $SRC_RE ]]; then
+        kind=source; rules=( "${SED_FULL[@]}" )
+    elif [[ "$f" =~ $CFG_RE ]]; then
+        kind=config; rules=( "${SED_SPECIFIC[@]}" )
+    else
+        # grep without -q: an early exit would SIGPIPE sed and, under
+        # pipefail, turn a match into a failure.
+        if sed "${PROTECT[@]}" "$f" | grep -E "$OLD_SPECIFIC" >/dev/null; then
+            UNTOUCHED+=("$(rel "$f")")
         fi
-    fi
-done < <(list_candidates)
-
-echo "content rewrite: $MATCH_COUNT occurrences across $FILE_COUNT files"
-if (( FILE_COUNT > 0 && FILE_COUNT <= 20 )); then
-    for f in "${FILES_WITH_CHANGES[@]}"; do
-        echo "    $f"
-    done
-elif (( FILE_COUNT > 20 )); then
-    for f in "${FILES_WITH_CHANGES[@]:0:10}"; do
-        echo "    $f"
-    done
-    echo "    ... and $(( FILE_COUNT - 10 )) more"
-fi
-echo
-
-# ---------------------------------------------------------------------------
-# Pass 2 — path rewrite (files and directories)
-# ---------------------------------------------------------------------------
-#
-# Depth-first so we rename leaves before their parents and don't move the
-# ground out from under ourselves.
-
-PATH_RENAMES=0
-while IFS= read -r -d '' path; do
-    base=$(basename "$path")
-    dir=$(dirname "$path")
-
-    # Skip anything with the ignore marker inside it (files only; dirs can't carry one)
-    if [[ -f "$path" ]] && grep -qF "$IGNORE_MARKER" "$path" 2>/dev/null; then
         continue
     fi
 
-    case "$base" in
-        *meshtastic-lite*|*meshtastic*)
-            new_base="${base//meshtastic-lite/meshy}"
-            new_base="${new_base//meshtastic/meshy}"
-            if [[ "$new_base" != "$base" ]]; then
-                PATH_RENAMES=$(( PATH_RENAMES + 1 ))
-                echo "    rename: $path"
-                echo "         →  $dir/$new_base"
-                if (( ! DRY_RUN )); then
-                    mv -- "$path" "$dir/$new_base"
-                fi
-            fi
-            ;;
-    esac
-done < <(find "$TARGET" -depth \( -name '*meshtastic*' -o -name '*meshtastic-lite*' \) -print0)
-
-echo "path rewrite: $PATH_RENAMES file/directory renames"
-echo
-
-# ---------------------------------------------------------------------------
-# Residue check
-# ---------------------------------------------------------------------------
-
-if (( ! DRY_RUN )); then
-    # xargs returns 123 when some grep calls find no matches; expected, swallow.
-    residue=$( ( find "$TARGET" -type f -print0 \
-        | while IFS= read -r -d '' f; do
-              rel="${f#$TARGET/}"
-              [[ "$rel" =~ $PRUNE_RE ]] && continue
-              printf '%s\0' "$f"
-          done \
-        | xargs -0 grep -lE 'meshtastic(_lite)?' 2>/dev/null || true ) \
-        | wc -l )
-    residue=${residue:-0}
-    if (( residue > 0 )); then
-        echo "warning: $residue files still contain the token 'meshtastic'."
-        echo "         These may be:"
-        echo "           - capitalized 'Meshtastic' (protocol-name mentions, left intentionally)"
-        echo "           - file types this script doesn't touch (add them to EXTENSIONS)"
-        echo "         Run with --dry-run and grep yourself to check."
-        echo
-        echo "         grep -rnE 'meshtastic(_lite)?' $TARGET"
-    else
-        echo "clean: no lowercase 'meshtastic' tokens remain."
+    if grep -qF "$IGNORE_MARKER" "$f" 2>/dev/null; then
+        if grep -qE "$OLD_ANY" "$f" 2>/dev/null; then MARKED+=("$(rel "$f")"); fi
+        continue
     fi
+
+    # Count lines the rules actually change (diff marks them with '>').
+    hits=$(sed "${rules[@]}" "$f" | diff "$f" - | grep -c '^>' || true)
+    if (( hits > 0 )); then
+        n_lines=$(( n_lines + hits ))
+        REWRITTEN+=("$(rel "$f") ($kind, $hits lines)")
+        if (( ! DRY_RUN )); then
+            # `-i.suffix` is the in-place form GNU and BSD sed both accept.
+            sed -i.meshy-bak "${rules[@]}" "$f" && rm -f -- "$f.meshy-bak"
+        fi
+    fi
+
+    # Old names our rules leave behind (simulated in dry-run) go to review.
+    # References to this script are correct and not reported.
+    while IFS= read -r hit; do
+        REVIEW+=("$(rel "$f"):$hit")
+    done < <(sed "${rules[@]}" "$f" | sed "${PROTECT[@]}" \
+                 | grep -nE "$OLD_ANY" | sed "${RESTORE[@]}" | cut -c1-110 || true)
+done < <(find "$TARGET" -type f -size -4M -print0)
+
+# --- pass 2: file and directory names ---------------------------------------
+
+RENAMES=()
+while IFS= read -r -d '' p; do
+    [[ "$p" == "$TARGET" ]] && continue
+    pruned "$p" && continue
+    in_nested "$p" && continue
+    if [[ -f "$p" ]] && grep -qF "$IGNORE_MARKER" "$p" 2>/dev/null; then continue; fi
+    base=$(basename "$p"); dir=$(dirname "$p")
+    new="${base//meshtastic-lite/meshy}"
+    new="${new//meshtastic_lite/meshy}"
+    # Bare "meshtastic" in a name is renamed only where it can only mean the
+    # library: source-type files, and the include/meshtastic directory.
+    # Anything else (tools/pull_meshtastic_cli.py, ...) may be about upstream.
+    if [[ -f "$p" && "$p" =~ $SRC_RE ]] || \
+       [[ -d "$p" && "$base" == "meshtastic" && "$(basename "$dir")" == "include" ]]; then
+        new="${new//meshtastic/meshy}"
+    elif [[ "$new" == "$base" ]]; then
+        REVIEW+=("$(rel "$p"): name kept (may refer to upstream)")
+        continue
+    fi
+    [[ "$new" == "$base" ]] && continue
+    if [[ -e "$dir/$new" ]]; then
+        REVIEW+=("$(rel "$p"): not renamed, $(rel "$dir/$new") already exists")
+        continue
+    fi
+    RENAMES+=("$(rel "$p") -> $new")
+    if (( ! DRY_RUN )); then mv -- "$p" "$dir/$new"; fi
+done < <(find "$TARGET" -depth -name '*meshtastic*' -print0)
+
+# --- report -----------------------------------------------------------------
+
+verb_c="rewrote";  verb_r="renamed"
+if (( DRY_RUN )); then verb_c="would rewrite"; verb_r="would rename"; fi
+
+list() {   # list <max> items...
+    local max=$1; shift
+    local i=0 x
+    for x in "$@"; do
+        if (( i < max )); then echo "    $x"; fi
+        i=$(( i + 1 ))
+    done
+    if (( i > max )); then echo "    ... and $(( i - max )) more"; fi
+}
+
+echo "meshy migration: $TARGET$( (( DRY_RUN )) && echo '  (dry run, nothing changed)')"
+echo
+echo "$verb_c ${#REWRITTEN[@]} files, $n_lines lines"
+(( ${#REWRITTEN[@]} )) && list 25 "${REWRITTEN[@]}"
+echo
+echo "$verb_r ${#RENAMES[@]} files/directories"
+(( ${#RENAMES[@]} )) && list 25 "${RENAMES[@]}"
+
+if (( ${#REVIEW[@]} )); then
     echo
-    echo "Done. Review the diff before committing:"
-    echo "    cd $TARGET && git diff --stat"
+    echo "left alone, review by hand (${#REVIEW[@]}):"
+    echo "  lowercase 'meshtastic' in config files is kept in case it refers to"
+    echo "  upstream (pip install meshtastic, a PlatformIO dep, ...). Change it"
+    echo "  yourself if it meant meshtastic-lite."
+    list 25 "${REVIEW[@]}"
+fi
+if (( ${#UNTOUCHED[@]} )); then
+    echo
+    echo "file types this script doesn't rewrite, but which mention meshtastic-lite:"
+    list 25 "${UNTOUCHED[@]}"
+fi
+if (( ${#NESTED[@]} )); then
+    echo
+    echo "skipped nested git repositories (update vendored copies separately):"
+    NESTED_REL=()
+    for n in "${NESTED[@]}"; do NESTED_REL+=("$(rel "$n")"); done
+    list 25 "${NESTED_REL[@]}"
+fi
+if (( ${#MARKED[@]} )); then
+    echo
+    echo "skipped files marked $IGNORE_MARKER:"
+    list 25 "${MARKED[@]}"
 fi
 
+echo
 if (( DRY_RUN )); then
-    echo "(dry run complete — rerun without --dry-run to apply changes)"
+    echo "Rerun without --dry-run to apply."
+elif (( ${#REWRITTEN[@]} + ${#RENAMES[@]} )); then
+    echo "Done. Review with: git -C \"$TARGET\" diff --stat"
+else
+    echo "Nothing to do."
 fi

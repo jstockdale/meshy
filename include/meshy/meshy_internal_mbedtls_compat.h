@@ -7,8 +7,8 @@
 // mbedtls_sha256_ret(). The library targets the 3.x name; this shim
 // remaps it for older mbedtls so off-target validation builds succeed.
 
-#ifndef MESHTASTIC_LITE_MBEDTLS_COMPAT_H
-#define MESHTASTIC_LITE_MBEDTLS_COMPAT_H
+#ifndef MESHY_MBEDTLS_COMPAT_H
+#define MESHY_MBEDTLS_COMPAT_H
 
 #include <mbedtls/version.h>
 
@@ -26,4 +26,4 @@
   }
 #endif
 
-#endif // MESHTASTIC_LITE_MBEDTLS_COMPAT_H
+#endif // MESHY_MBEDTLS_COMPAT_H

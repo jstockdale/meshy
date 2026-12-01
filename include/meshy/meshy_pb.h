@@ -9,8 +9,8 @@
 // Encoders emit fields in field-number order. Decoders accept any order and
 // skip unknown fields cleanly.
 
-#ifndef MESHTASTIC_LITE_PB_H
-#define MESHTASTIC_LITE_PB_H
+#ifndef MESHY_PB_H
+#define MESHY_PB_H
 
 #include "meshy_packet.h"
 #include <cstdint>
@@ -708,4 +708,4 @@ static inline size_t meshEncodeRouting(uint8_t* buf, size_t cap, const MeshRouti
     return w.written();
 }
 
-#endif // MESHTASTIC_LITE_PB_H
+#endif // MESHY_PB_H

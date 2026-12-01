@@ -573,6 +573,25 @@ static void runPkiDh(const json& j, Stats& stats) {
             uint8_t shared_b[32];
             CHECK(meshX25519DH(bob_priv.data(), alice_pub.data(), shared_b), "reverse-DH failed");
             CHECK(std::memcmp(shared_b, exp_shared.data(), 32) == 0, "DH not commutative");
+
+            // Public-from-private derivation (the code path meshGenerateKeyPair
+            // uses) must reproduce both published public keys.
+            uint8_t derived_pub[32];
+            CHECK(meshy_detail::x25519PublicFromPrivate(alice_priv.data(), derived_pub),
+                  "x25519PublicFromPrivate failed (alice)");
+            CHECK(std::memcmp(derived_pub, alice_pub.data(), 32) == 0,
+                  "derived public key mismatch (alice)");
+            CHECK(meshy_detail::x25519PublicFromPrivate(bob_priv.data(), derived_pub),
+                  "x25519PublicFromPrivate failed (bob)");
+            CHECK(std::memcmp(derived_pub, peer_pub.data(), 32) == 0,
+                  "derived public key mismatch (bob)");
+
+            // A freshly generated keypair must agree with a known one.
+            uint8_t gen_pub[32], gen_priv[32], s1[32], s2[32];
+            CHECK(meshGenerateKeyPair(gen_pub, gen_priv), "meshGenerateKeyPair failed");
+            CHECK(meshX25519DH(gen_priv, alice_pub.data(), s1), "DH(generated, alice) failed");
+            CHECK(meshX25519DH(alice_priv.data(), gen_pub, s2), "DH(alice, generated) failed");
+            CHECK(std::memcmp(s1, s2, 32) == 0, "generated keypair does not agree with alice");
         }
 
         ok(tag); ++stats.passed;

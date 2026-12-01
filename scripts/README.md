@@ -3,78 +3,66 @@
 
 ## `migrate_from_meshtastic_lite.sh`
 
-Codemod for downstream projects that depended on the pre-release name
-`meshtastic-lite`. Renames every token in your source tree to the
-released name `meshy`.
+Moves a project that used the pre-release `meshtastic-lite` name onto
+`meshy`. Point it at your project, not at meshy:
 
 ```sh
-# Preview what would change (recommended first step):
 scripts/migrate_from_meshtastic_lite.sh --dry-run path/to/your/project
-
-# Apply the changes:
 scripts/migrate_from_meshtastic_lite.sh path/to/your/project
+git -C path/to/your/project diff
 ```
 
-### What it rewrites
+The dry run lists every file it would rewrite or rename, and every
+leftover it decided not to touch, so start there.
 
-File contents, in this order (most-specific first so later substitutions
-don't clobber earlier ones):
+### What gets rewritten
 
-| Before                         | After              | Why                                    |
-|---                             |---                 |---                                     |
-| `meshtastic_lite_detail`       | `meshy_detail`     | Internal namespace — "lite" doesn't fit anymore |
-| `meshtastic::lite`             | `meshy::meshy`     | CMake target alias                     |
-| `meshtastic-lite`              | `meshy`            | Package name (CMake `find_package`, docs) |
-| `meshtastic`                   | `meshy`            | Everything else — include paths, dir names |
+Source and docs (`.h .hpp .hh .c .cpp .cc .cxx .ino .md .txt .json
+.cmake`, `Makefile`, `CMakeLists.txt`) get the full rename, most
+specific rule first:
 
-File and directory names are renamed by the same rules.
+| Old                      | New             |
+|---                       |---              |
+| `MESHTASTIC_LITE_`       | `MESHY_`        |
+| `meshtastic_lite_detail` | `meshy_detail`  |
+| `meshtastic::lite`       | `meshy::meshy`  |
+| `meshtastic-lite`        | `meshy`         |
+| `meshtastic_lite`        | `meshy`         |
+| `meshtastic`             | `meshy`         |
 
-### What it does **not** touch
+Build and config files (`.sh .bash .zsh .ini .toml .yml .yaml .cfg .mk
+.conf`, `Dockerfile`, `Kconfig*`) get every rule except the last. A bare
+`meshtastic` in a `platformio.ini` or CI file is as likely to mean the
+upstream project (`pip install meshtastic`, a PlatformIO dependency) as
+this library, so those are listed under "review by hand" instead.
 
-- **`Meshtastic`** (capitalized) in prose — that's the trademark name of
-  the upstream protocol. Our docs refer to it as nominative use ("the
-  Meshtastic protocol"), which is explicitly allowed; your project
-  probably does too and should continue to.
-- **Public API symbols** — `MeshSession`, `meshBuildPacket`,
-  `MESH_SYNC_WORD`, `MeshRxResult`, etc. all retain the `Mesh`/`mesh`
-  prefix. "Mesh" alone is a generic networking term; only the full
-  "Meshtastic" was the trademark concern.
-- **Files carrying the `MESHY-MIGRATE-IGNORE` marker.** Drop that string
-  anywhere in a file's contents (as a comment is fine) and the script
-  will skip it entirely — content and rename both. Useful for your own
-  CHANGELOGs or migration docs that intentionally mention the old name.
+File and directory names follow the same split: `include/meshtastic/`
+and source files are renamed, anything else only if its name contains
+`meshtastic-lite` or `meshtastic_lite`.
 
-### File types
+### What's left alone
 
-By default: `.h .hpp .hh .c .cpp .cc .cxx .md .txt .json .cmake` plus
-`Makefile` and `CMakeLists.txt`. Files over 4 MiB are skipped (probably
-generated). Edit `TOUCH_RE` at the top of the script to add more.
+- `Meshtastic` capitalized. It's the protocol's name.
+- Public API symbols. `MeshSession`, `meshBuildPacket`,
+  `MESH_SYNC_WORD` and the rest are unchanged in meshy.
+- Other file types (`.py`, `.js`, ...). Reported if they mention
+  `meshtastic-lite`, never rewritten.
+- Nested git repositories, including submodules. If you vendor
+  meshtastic-lite itself, replace that copy with meshy instead of
+  rewriting it.
+- `.git`, `build*`, `cmake-build-*`, `node_modules`, `.venv`, `venv`,
+  `dist`, `target`, `out`, binary files, and files over 4 MiB.
+- Any file containing the text `MESHY-MIGRATE-IGNORE`. Put it in a
+  comment in files that should keep mentioning the old name, like a
+  changelog.
+- The directory you pass in. Only things inside it are renamed.
+- References to this script by name.
 
-### Directories skipped
+### Other details
 
-`.git`, `build`, `build-*`, `cmake-build-*`, `node_modules`, `.venv`,
-`venv`, `dist`, `target`, `out`. Edit `PRUNE_RE` to add more.
+Running it twice is safe; the second run has nothing to do. It works
+with macOS's bash 3.2 and with both GNU and BSD sed. Exit status is 0 on
+success, 1 for a usage error, 2 if the target isn't a directory.
 
-### Idempotent
-
-Running the script twice is safe — the second run reports 0 changes.
-
-### Exit codes
-
-- `0`: success (dry-run or real)
-- `1`: usage error
-- `2`: target path doesn't exist
-
-### After migration
-
-```sh
-cd path/to/your/project
-git diff --stat       # review what changed
-make                  # or your usual build
-```
-
-If anything still references `meshtastic` after the script runs, the
-tail of the script's output tells you (the "warning: N files still
-contain..." line). Those are either intentional prose mentions of
-"Meshtastic" the protocol, files in extensions not covered by
-`TOUCH_RE`, or files you explicitly marked `MESHY-MIGRATE-IGNORE`.
+`tests/test_codemod.sh` exercises all of the above against a fixture
+project and runs in CI.
