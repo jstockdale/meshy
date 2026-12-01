@@ -1,0 +1,283 @@
+<!-- MESHY-MIGRATE-IGNORE -->
+# On-device and on-air validation
+
+What has been tested on real hardware and against a live mesh, how, and what
+came out. `make test` and CI cover the library on a desktop and prove it
+compiles for the target. This document covers what those cannot: the code
+running on an ESP32-P4, receiving and transmitting on a network of nodes
+running other firmware.
+
+The harnesses that produced these results are in
+[tests/device](../tests/device/README.md). Nothing here is a claim about
+hardware or conditions other than the ones listed.
+
+## Run of 2026-11-30
+
+### Summary
+
+| Test | Result |
+|---|---|
+| Builds and runs as an ESP-IDF component on the target | Pass |
+| Conformance vectors executed on the device | 243 of 243 pass |
+| Live reception on Bay Mesh, decoded by meshy on the device | 363 frames from 108 nodes; no decoder failure |
+| Same frames decoded by the desktop build | Identical: 363 of 363 headers, 330 of 330 payloads |
+| Relay frames meshy built for that traffic | 118 checked byte for byte, none wrong |
+| Transmit: four text broadcasts | All four rebroadcast by other stations, payloads byte-identical; one needed a second attempt |
+| Predicted airtime against measured transmit time | Within 6 ms on five transmissions |
+
+Four findings came out of the run. They are listed under
+[Findings](#findings); two are defects in meshy.
+
+### Setup
+
+Hardware: LilyGO T-Display-P4 V1. ESP32-P4 revision v1.0, 16 MB flash,
+SX1262 radio with a TCXO, internal antenna. Console over the board's
+USB-UART bridge at 115200 baud.
+
+Software: meshy's headers as of `main` at `14278d6` (the audit fixes,
+unreleased 1.1), built with ESP-IDF v5.4.1 and its mbedtls 3.6.2, with hardware AES, SHA and ECC
+enabled in the mbedtls configuration. The desktop side of each comparison
+was the same commit built with g++ 15 and mbedtls 3.6.5.
+
+Network: Bay Mesh, the San Francisco Bay Area community mesh. Its published
+settings were read from the network's own site before tuning: region US,
+modem preset Medium Fast, frequency slot 45, default primary channel name,
+key `AQ==`. meshy derives the same thing from `REGION_US`,
+`MODEM_MEDIUM_FAST` and `addDefaultChannel()`: channel number 44 of 104
+counting from zero, 913.125 MHz, 250 kHz bandwidth, spreading factor 9,
+coding rate 4/5, sync word 0x2B, channel hash byte 0x1F.
+
+The radio driver is test code in the listener firmware, written from the
+Semtech SX1261/2 datasheet. It is not part of meshy. Board wiring came from
+LilyGO's device-driver repository.
+
+### 1. Target build and smoke test
+
+`tests/idf_smoke`, the application CI builds, was flashed and run. It sends
+a broadcast and a PKI direct message between two sessions in memory and
+checks the relay frame and the ACK. Output: `meshy smoke: PASS`. No compiler
+warning came from meshy code under ESP-IDF's flags.
+
+### 2. Conformance vectors on the device
+
+`tests/device/vectors` compiles `tests/run_vectors.cpp` unmodified for the
+target and feeds its handlers all 21 vector files from flash.
+
+```
+target esp32p4, chip rev v1.0, 2 core(s); ESP-IDF v5.4.1; mbedtls 3.6.2
+sizeof(MeshSession)=5352 sizeof(MeshRxResult)=560 sizeof(size_t)=4
+243 passed, 0 failed, 0 skipped
+21 vector file(s), total 3917 ms
+=== DEVICE RUN PASS ===
+```
+
+The set of passing vector names is the same as the desktop run's. This
+covers every audit fix (AUD-01 to AUD-11) and the protobuf length-overflow
+fix on a 32-bit target, where `size_t` is 4 bytes and the wraparound
+arithmetic differs from a desktop.
+
+### 3. Radio bring-up
+
+Checks made before trusting anything received: the I/O expander answered at
+its address; the radio returned its version string; with no TCXO control the
+radio reported an oscillator start error, and with DIO3 supplying 1.8 V the
+error cleared and calibration completed with no error flags; the sync word
+register read back as written (0x24 0xB4 for sync word 0x2B); the radio
+reported receive mode. Noise floor on the internal antenna: about -112 dBm.
+
+### 4. Live reception
+
+Four captures over about 23 minutes, receive path only, every frame passed
+to `MeshSession::processRx` on the device.
+
+| Measure | Value |
+|---|---|
+| Frames received with a good CRC | 363 |
+| Frames the radio rejected (CRC or header error) | 50 |
+| Distinct sending nodes | 108 |
+| Distinct packets | 143 |
+| Decrypted on the default channel | 330 |
+| Not decryptable (other channels: 12 different channel bytes) | 33 |
+| Application decoder failures | 0 |
+| Frames whose hop fields were inconsistent | 0 |
+
+Decrypted payloads by port: position 130, node info 77, telemetry 66, text
+44, traceroute 6, routing 1, and 6 on port 65, which meshy has no name for.
+All 66 telemetry packets decoded, and the device-metrics fields seen on the
+air (1 to 5) are all ones meshy reads. All 77 node-info packets decoded, including the `macaddr`,
+`role` and `is_unmessagable` fields added by FIX-5.
+
+Most signals were weak (median RSSI -111 dBm, median SNR -11 dB, which is
+near the demodulation limit for this preset), with one strong relay nearby.
+Every frame in the captures had been relayed at least once.
+
+### 5. Device against desktop
+
+Each capture was replayed on a desktop: the raw frames from the device's log
+went through a desktop `MeshSession` configured the same way, and the two
+sets of results were compared line by line.
+
+| Compared | Lines | Differences |
+|---|---|---|
+| Header and session results (`MESH`) | 363 | 0 |
+| Decoded payloads (`APP`) | 330 | 0 |
+| Relay frames rebuilt and checked on the desktop | 118 | 0 wrong |
+
+So a 32-bit RISC-V build using hardware AES and a 64-bit ARM build using
+software AES agree on every frame of real traffic, including duplicate
+flags, relay decisions and pinned keys.
+
+### 6. Behavior on live traffic
+
+Duplicates: 220 frames were repeats of a packet already seen, and 220 were
+flagged `is_duplicate`. Without that flag an application would have
+delivered those messages more than once.
+
+Relay decisions: of the 139 first copies from other nodes, all 118 with hops
+remaining were marked `should_rebroadcast` and none of the 21 with a hop
+limit of 0 were. None of the 220 later copies was marked, and none of this
+node's own four packets. 9 of the frames marked for relay were ones meshy
+could not decrypt, which is the
+case AUD-02 fixed: before 1.1 those would not have been relayed. Each relay
+frame meshy built differed from its input only in the hop count and in
+`relay_node`, which carried this node's low byte.
+
+`relay_node` on the air: 258 of the 363 relayed frames carried a non-zero
+`relay_node`, and 105 carried zero. Most relays on this mesh stamp the byte,
+as AUD-04 now makes meshy do.
+
+Key pinning: 12 public keys were pinned in the longest capture, from
+node-info broadcasts carrying 32-byte keys. No key mismatch was reported in
+any capture.
+
+Nothing was addressed to this node, so no auto-ACK was built. The ACK path
+was not exercised on the air.
+
+`processRx` took a median of 239 microseconds per frame on the device and at
+most 629.
+
+### 7. Transmit
+
+A build with the test transmitter enabled sent four text broadcasts on the
+default channel at +22 dBm, hop limit 3, about a minute apart, each after a
+listen-before-talk check. Frames were built by `MeshSession::buildTextTx`.
+The test is whether other stations rebroadcast them: a station only relays a
+frame it received intact and accepted.
+
+| Message | Frame | Heard back from | Delay to each copy | Hop limit of each copy |
+|---|---|---|---|---|
+| "Hello world ... er ... mesh!" | 48 bytes | 2 relays | 9.9 s, 13.1 s | 2, 1 |
+| "hope everyone's having a nice night out there" | 65 bytes | none, then 2 relays on a second attempt | 4.4 s, 9.4 s | 2, 1 |
+| "tx test" | 27 bytes | 3 relays | 0.9 s, 8.3 s, 9.4 s | 2, 1, 0 |
+| "thx 73" | 26 bytes | 3 relays | 0.4 s, 2.5 s, 3.9 s | 2, 0, 1 |
+
+Every copy heard back matched what was sent in every byte except the hop
+count and `relay_node`. For two of the messages the copies show the hop
+limit stepping 2, 1, 0, so the frame travelled three hops out. meshy decoded
+its own packets when they came back, flagged the later copies as duplicates,
+and marked none of them for relay.
+
+The second message was not heard back on its first transmission. The
+listen-before-talk reading at that moment was -105 dBm, 7 dB above the noise
+floor, and the nearby relay spent the following twenty seconds forwarding a
+burst of other packets, so the likeliest cause is a collision at the relay
+with a transmission this node could barely hear. The channel check in the
+test firmware was then tightened (300 ms with no preamble detected and RSSI
+within 4 dB of the floor, instead of 80 ms within 10 dB) and the message was
+sent once more under a new packet id; two stations relayed it. Whether the
+first copy reached anyone is not known.
+
+Airtime: `meshPacketAirtimeMs` against the time from the transmit command to
+the radio's transmit-done interrupt.
+
+| Frame | Predicted | Measured |
+|---|---|---|
+| 48 bytes | 170 ms | 176 ms |
+| 65 bytes | 211 ms | 217 ms, 217 ms |
+| 27 bytes | 130 ms | 135 ms |
+| 26 bytes | 119 ms | 125 ms |
+
+The measured figure includes the command and the polling interval, which
+accounts for the constant 5 to 6 ms.
+
+### 8. Cost of the PKI path
+
+On the ESP32-P4 at 360 MHz, an x25519 operation takes about 67 ms. The
+hardware ECC option was enabled in mbedtls, but a figure that size suggests
+Curve25519 is still computed in software. Building a PKI direct message costs one operation (68 ms).
+Receiving one and building its ACK costs two (135 ms), during which
+`processRx` does not return. A channel message costs about 160 microseconds
+to build and 180 to receive.
+
+### Findings
+
+**F1. `Position.precision_bits` is read from the wrong field. Defect.**
+All 130 position packets received carried a varint in protobuf field 23 with
+values such as 12, 13, 15, 19 and 32, which is what a precision in bits looks
+like. None carried field 12, which is the field `meshDecodePosition` reads
+into `precision_bits`. meshy therefore reported `precision_bits = 0` for
+every live position. The vectors in `protobuf_position.json` lock field 12,
+so this needs the field number confirmed against the wire specification
+before the decoder and the vectors change. Not fixed here.
+
+**F2. Packet ids and backoff delays repeat on every boot. Defect, confirmed
+on hardware.** Three resets of the same firmware produced the same first
+three packet ids each time and a byte-identical first frame. The AES-CTR
+nonce is the packet id and the sender, so a rebooted node reuses keystream
+under the same channel key, and its first packets carry ids its neighbours
+have already seen. The relay and transmit backoff draws were identical on
+every boot too, so two nodes powered up together choose the same slots. The
+cause is `std::rand()`, which nothing seeds. The library's own DRBG gave
+different output on every boot. The test firmware seeds `std::rand()` from
+the hardware RNG before creating a session, and its packet ids did differ
+between its two transmit runs. Already in `ROADMAP.md`; not fixed here.
+
+**F3. A node's own packets are not recognized when they come back.
+Limitation.** `buildTx` does not record the packets it builds in the packet
+history, so the first rebroadcast heard of one's own message arrives as a
+new, decrypted message from oneself with `is_duplicate` false. An
+application has to compare `packet.from` with its own node number. This is
+also what implicit-ACK detection, the first roadmap item, would build on.
+
+**F4. The channel check in the test firmware was too lenient at first.
+Test harness, not meshy.** Described under Transmit. LoRa frames can sit
+below the noise floor, so an RSSI threshold alone does not show that a
+channel is free. meshy supplies the backoff timing; channel sensing is the
+caller's job, and a caller should use the radio's preamble or
+channel-activity detection.
+
+Two observations that are not defects: 6 packets arrived on port 65, which
+`MeshPortNum` does not name, and were passed through undecoded as intended;
+and telemetry packets that carry something other than device metrics decode
+with `has_device_metrics` false, as documented.
+
+### Not tested
+
+- A PKI direct message from or to a node running other firmware. That needs
+  this node to announce its public key and a peer to address it. PKI was
+  exercised only between two meshy sessions and by the vectors.
+- The auto-ACK on the air, and so the hop budget from AUD-01 as another
+  implementation sees it. No frame was addressed to this node.
+- `ROLE_ROUTER_LATE` timing against other nodes. The window from AUD-06 is
+  checked by vectors only, and its width did not come from a specification.
+- Relaying. Relay frames were built and checked but never transmitted.
+- Any preset other than Medium Fast, any region other than US, the external
+  antenna, and transmit power or spectrum, which need instruments.
+- Runs longer than ten minutes, and behavior under memory pressure.
+- mbedtls 2.28 on a device. CI covers it on a desktop.
+
+### Privacy
+
+The captures contain other people's node names, messages and positions.
+They are not in this repository, and nothing in this document identifies a
+node other than the one under test. The analysis tool prints aggregates
+only.
+
+### Reproducing this
+
+See [tests/device/README.md](../tests/device/README.md). In short: flash
+`tests/device/vectors` and read the summary line; flash
+`tests/device/t_display_p4_radio`, capture its console, then run
+`tests/device/tools/replay.cpp` and `analyze.py` over the capture. The
+transmit test used that firmware built with `-DMESHY_DEVICE_ALLOW_TX=1` and
+with the four messages above in place of its default test strings.

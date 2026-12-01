@@ -126,6 +126,20 @@ Code written for 1.0.x still compiles; see
   tag and checks the tag against `VERSION`, `idf_component.yml` and this
   file.
 
+- Hardware tests in `tests/device/`: `vectors/` runs the whole conformance
+  suite on an ESP32 from the firmware image; `t_display_p4_radio/` feeds
+  live LoRa frames from a LilyGO T-Display-P4 to `processRx` (receive-only
+  unless built with `-DMESHY_DEVICE_ALLOW_TX=1`); `tools/` captures the
+  console, replays a capture through the desktop build and compares the two.
+  CI builds all of it for esp32p4 in a new `device-tests-build` job.
+- `docs/VALIDATION.md`: results of the first on-device and on-air run. 243
+  of 243 vectors pass on an ESP32-P4; 363 live frames from 108 nodes decode
+  identically on the device and on a desktop; four transmitted messages
+  were rebroadcast by other stations.
+- `tests/run_vectors.cpp` can be embedded: with `RUN_VECTORS_NO_MAIN`
+  defined it provides the handlers and `dispatchVectors()` without `main`
+  or `<filesystem>`.
+
 ### Deprecated
 
 - `meshBuildRelay(out, raw, len)`. It does not set `relay_node`. Use

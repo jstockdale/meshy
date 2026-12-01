@@ -78,11 +78,13 @@ include/meshy/      public headers; dependency order is
                     config → packet → pb → crypto → channel → pki → radio
                     meshy.h is the umbrella include
 tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
-                    fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test)
+                    fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test),
+                    device/ (tests that run on real hardware; see its README)
 examples/           four minimal programs
 scripts/            migrate_from_meshtastic_lite.sh (rename codemod)
 docs/API.md         public API reference
 docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy
+docs/VALIDATION.md  what has been run on a device and on the air, and the results
 CMakeLists.txt      desktop build, install/export, and ESP-IDF component mode
 idf_component.yml   ESP Component Registry manifest
 .claude/            shared Claude Code settings, hook, slash commands
@@ -122,6 +124,13 @@ between vector shapes. An optional-check pattern is how two of the
 Next up on the roadmap: implicit-ACK detection (needs an outbound
 queue, which full ReliableRouter will reuse) and RouteDiscovery decode
 for `route_request` / `route_reply`.
+
+Hardware tests are in `tests/device/` and are run by hand; CI only builds
+them. After a change to the RX or TX path, rerun them if a board is
+available and add a dated section to `docs/VALIDATION.md`. Never commit a
+capture of live traffic: it contains other people's names, messages and
+positions. `tests/device/tools/analyze.py` prints aggregates that are safe
+to record.
 
 Known test gaps worth closing when you're nearby:
 

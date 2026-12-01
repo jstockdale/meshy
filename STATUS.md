@@ -263,7 +263,11 @@ Decided here, reversible:
 
 ### Known issues found in this pass and not fixed
 
-These are outside the eleven findings. They are in `ROADMAP.md`.
+These are outside the eleven findings. They are in `ROADMAP.md`. The first
+was later confirmed on hardware, and the on-device run added two more
+(`Position.precision_bits` read from the wrong field, and a node not
+recognizing its own packets when they are relayed back); see
+`docs/VALIDATION.md`.
 
 - **Packet ids repeat across reboots.** `MeshPacketIdGen::init` seeds from
   `std::rand()`, which is deterministic unless the application calls
@@ -279,4 +283,34 @@ These are outside the eleven findings. They are in `ROADMAP.md`.
   rejecting it.
 - If seeding the DRBG fails, `pkiRngState()` re-initializes its contexts on
   every call without freeing them.
+
+## On-device and on-air validation (2026-11-30)
+
+The 1.1 code was run on a LilyGO T-Display-P4 (ESP32-P4, SX1262) and against
+Bay Mesh on US Medium Fast. All 243 vectors pass on the device. 363 live
+frames from 108 nodes were decoded on the device with no decoder failure and
+identically to the desktop build. Four text broadcasts built by
+`buildTextTx` were transmitted and each was rebroadcast by other stations
+with its payload intact. Details, findings and what was not tested are in
+`docs/VALIDATION.md`; the harnesses are in `tests/device/`.
+
+Decisions made for that work, all reversible:
+
+1. **The radio driver is test code.** `tests/device/t_display_p4_radio`
+   contains a minimal SX1262 driver written from the Semtech datasheet. It
+   stays out of `include/`; meshy remains a protocol library with no
+   hardware dependency.
+2. **Transmit is off unless built in.** The radio firmware cannot key the
+   transmitter without `-DMESHY_DEVICE_ALLOW_TX=1`, and with it sends only
+   fixed text broadcasts. It never sends the ACKs or relay frames meshy
+   builds.
+3. **The runner is reused, not copied.** The device build compiles
+   `tests/run_vectors.cpp` itself with `RUN_VECTORS_NO_MAIN`, and its
+   name-to-handler table moved into `dispatchVectors()` so there is one
+   copy.
+4. **Captures stay out of the repository.** They hold other people's names,
+   messages and positions. Only aggregate results are recorded.
+5. **The test firmware seeds `std::rand()` from the hardware RNG.** That
+   works around the repeating packet ids for the test; the library defect
+   is still open.
 

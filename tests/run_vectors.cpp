@@ -13,6 +13,11 @@
 // no vectors at all. Both used to pass silently (a file was reported as
 // SKIPPED and the exit code stayed 0), which let a new vector file ship
 // without ever being run.
+//
+// Embedding: define RUN_VECTORS_NO_MAIN before including this file to get
+// the handlers and dispatchVectors() without main() or any use of
+// <filesystem>. tests/device/vectors does that to run the same handlers on
+// an ESP32, feeding them JSON parsed from flash.
 
 #include <meshy/meshy.h>
 
@@ -22,8 +27,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
+#ifndef RUN_VECTORS_NO_MAIN
+  #include <filesystem>
+  #include <fstream>
+#endif
 #include <string>
 #include <vector>
 
@@ -35,7 +42,9 @@
 #endif
 
 using nlohmann::json;
+#ifndef RUN_VECTORS_NO_MAIN
 namespace fs = std::filesystem;
+#endif
 
 // ---------- helpers ----------------------------------------------------------
 
@@ -1785,23 +1794,9 @@ static void runAuditFindings(const json& j, Stats& stats) {
 
 // ---------- dispatcher -------------------------------------------------------
 
-static void runFile(const fs::path& path, Stats& stats) {
-    std::ifstream in(path);
-    if (!in) {
-        std::printf("FAIL %s  reason=could not open\n", path.string().c_str());
-        ++stats.failed;
-        return;
-    }
-    json j;
-    try {
-        in >> j;
-    } catch (const std::exception& e) {
-        std::printf("FAIL %s  reason=json parse: %s\n", path.string().c_str(), e.what());
-        ++stats.failed;
-        return;
-    }
-
-    const std::string name = path.filename().string();
+// Run the handler for one vector file, given its file name and parsed JSON.
+// This is the only place that maps file names to handlers.
+static void dispatchVectors(const std::string& name, const json& j, Stats& stats) {
     if      (name == "protobuf_primitives.json") runProtobufPrimitives(j, stats);
     else if (name == "packet_header.json")        runPacketHeader(j, stats);
     else if (name == "protobuf_data.json")        runProtobufData(j, stats);
@@ -1831,6 +1826,26 @@ static void runFile(const fs::path& path, Stats& stats) {
     }
 }
 
+#ifndef RUN_VECTORS_NO_MAIN
+
+static void runFile(const fs::path& path, Stats& stats) {
+    std::ifstream in(path);
+    if (!in) {
+        std::printf("FAIL %s  reason=could not open\n", path.string().c_str());
+        ++stats.failed;
+        return;
+    }
+    json j;
+    try {
+        in >> j;
+    } catch (const std::exception& e) {
+        std::printf("FAIL %s  reason=json parse: %s\n", path.string().c_str(), e.what());
+        ++stats.failed;
+        return;
+    }
+    dispatchVectors(path.filename().string(), j, stats);
+}
+
 int main(int argc, char** argv) {
     fs::path dir = (argc > 1) ? argv[1] : "tests/test_vectors";
     if (!fs::exists(dir)) {
@@ -1854,3 +1869,5 @@ int main(int argc, char** argv) {
     }
     return (stats.failed == 0 && stats.skipped == 0) ? 0 : 1;
 }
+
+#endif // RUN_VECTORS_NO_MAIN
