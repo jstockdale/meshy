@@ -5,14 +5,26 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  # release.yml runs this whole workflow against a tag before anything ships.
+  workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WARN: "-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+
 jobs:
+  # The conformance vectors, on both compilers, warnings as errors.
   test:
     name: test (${{ matrix.cxx }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -24,14 +36,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev clang
       - name: Conformance vectors
-        run: make test CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+        run: make test CXX=${{ matrix.cxx }} CXXFLAGS="$WARN"
       - name: Examples build and run
         run: |
-          make examples CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+          make examples CXX=${{ matrix.cxx }} CXXFLAGS="$WARN"
           for e in examples/build/*; do echo "== $e"; "$e"; done
+      - name: Header hygiene (standalone includes, multi-file link, deprecation)
+        run: CXX=${{ matrix.cxx }} tests/test_headers.sh include
+      # Examples rather than the runner: they include nothing but meshy, so
+      # this tests the library under newer standards, not a third-party header.
+      - name: Library compiles and runs as C++20 and C++23
+        run: |
+          for std in c++20 c++23; do
+            make -B examples CXX=${{ matrix.cxx }} CXXFLAGS="-std=$std -Wall -Wextra -Wpedantic -Werror -O1 -g"
+            for e in examples/build/*; do "$e" > /dev/null; done
+            CXXSTD=$std CXX=${{ matrix.cxx }} tests/test_headers.sh include | tail -1
+          done
 
   sanitizers:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      SAN: "-fsanitize=address,undefined -fno-omit-frame-pointer"
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
@@ -39,18 +66,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev
       - name: Conformance vectors under ASan + UBSan
-        env:
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: make test CXXFLAGS="$WARN $SAN"
+      - name: Examples under ASan + UBSan
         run: |
-          make test CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
-          make examples CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          make examples CXXFLAGS="$WARN $SAN"
           for e in examples/build/*; do "$e" > /dev/null; done
+      - name: Fuzz corpus replay under ASan + UBSan
+        run: make fuzz-replay
 
   # ubuntu-24.04 only has mbedtls 2.28. ESP-IDF 5.4 uses mbedtls 3.x, which
   # makes struct fields private; 1.0.0 shipped reading one and broke there.
   mbedtls3:
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
@@ -59,19 +88,49 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y g++ make cmake libmbedtls-dev nlohmann-json3-dev
           grep -m1 'define MBEDTLS_VERSION_STRING ' /usr/include/mbedtls/build_info.h
       - name: Conformance vectors against mbedtls 3.x
-        run: make test CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+        run: make test CXXFLAGS="$WARN"
       - name: Examples against mbedtls 3.x
         run: |
-          make examples CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g"
+          make examples CXXFLAGS="$WARN"
           for e in examples/build/*; do "$e" > /dev/null; done
+      - name: Header hygiene against mbedtls 3.x
+        run: tests/test_headers.sh include
       - name: CMake build against mbedtls 3.x
         run: |
           cmake -S . -B build
           cmake --build build
           ctest --test-dir build --output-on-failure
 
+  # The real target. Builds meshy as an ESP-IDF component with the ESP-IDF
+  # toolchain, ESP-IDF's mbedtls and ESP-IDF's warning flags. The desktop
+  # jobs cannot stand in for this: 1.0.0 passed every desktop check and did
+  # not compile here.
+  esp-idf:
+    name: esp-idf (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.4.1
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32p4, esp32s3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage meshy as a component, as the component manager would ship it
+        run: |
+          mkdir -p tests/idf_smoke/components/meshy
+          cp -r include CMakeLists.txt idf_component.yml tests/idf_smoke/components/meshy/
+      - name: Build for ${{ matrix.target }}
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/idf_smoke
+          idf.py set-target ${{ matrix.target }}
+          idf.py build
+
   cmake:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
@@ -102,33 +161,73 @@ jobs:
           cmake --build "$RUNNER_TEMP/consumer/build"
           "$RUNNER_TEMP/consumer/build/consumer"
 
-  hygiene:
+  # Tests of the tests. A green vector run only means something if the
+  # runner checks what the vectors say and the vectors notice a broken
+  # library; these two steps prove each half.
+  integrity:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
         run: |
           sudo apt-get update
           sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev
-      - name: Version files agree
+      - name: Build the runner
+        run: make CXXFLAGS="$WARN"
+      - name: Runner refuses to pass when it should not
+        run: tests/test_runner.sh tests/run_vectors tests/test_vectors
+      - name: Tamper sweep (every expected value in every vector is checked)
+        run: make tamper
+      - name: Mutation check (putting a known bug back makes a vector fail)
+        run: make mutation
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
         run: |
-          v=$(tr -d '[:space:]' < VERSION)
-          grep -q "^version: \"$v\"" idf_component.yml || { echo "idf_component.yml version != VERSION ($v)"; exit 1; }
-      - name: Runner fails loudly on a tampered vector
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev clang
+      - name: Fuzz the RX path, decoders and TX builders (ASan + UBSan)
+        run: make fuzz FUZZ_SECONDS=120
+      - name: Keep any finding
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: |
+            tests/build/crash-*
+            tests/build/timeout-*
+            tests/build/leak-*
+            tests/build/oom-*
+          if-no-files-found: ignore
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
         run: |
-          make
-          cp tests/test_vectors/protobuf_position.json /tmp/orig.json
-          sed -i 's/"altitude": 42/"altitude": 21/' tests/test_vectors/protobuf_position.json
-          if tests/run_vectors tests/test_vectors > /tmp/out.txt; then
-            echo "runner passed a tampered vector"; exit 1
-          fi
-          grep -q 'FAIL protobuf_position:san_francisco_pos' /tmp/out.txt
-          cp /tmp/orig.json tests/test_vectors/protobuf_position.json
+          sudo apt-get update
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev
+      - name: Build the runner
+        run: make CXXFLAGS="$WARN"
+      - name: Docs, version files and example lists agree with the tree
+        run: tests/check_docs.sh tests/run_vectors tests/test_vectors
       - name: No upstream identifiers in library code
         run: |
-          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp examples/; then
+          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ examples/; then
             echo "upstream-looking identifier found; see CONTRIBUTING.md"; exit 1
           fi
+      - name: Every source file carries an SPDX license line
+        run: |
+          missing=$(grep -L 'SPDX-License-Identifier: BSD-3-Clause' \
+                      include/meshy/*.h tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp || true)
+          if [ -n "$missing" ]; then echo "missing SPDX line:"; echo "$missing"; exit 1; fi
       - name: Rename codemod is a no-op on this tree
         run: |
           out=$(scripts/migrate_from_meshtastic_lite.sh --dry-run .)

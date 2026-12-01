@@ -1,6 +1,11 @@
 <!-- MESHY-MIGRATE-IGNORE -->
 # meshy cleanroom — Agent B status
 
+The first part of this file is the status of the 1.0.0 implementation pass
+and is kept as written, apart from two decisions that the audit pass
+superseded (marked below). The audit pass has its own section at the end:
+[Audit pass (1.1)](#audit-pass-11).
+
 ## Result
 
 **136 of 136 conformance vectors pass.** Zero failures, zero skips.
@@ -73,6 +78,8 @@ These are the implementation-defined choices — none affect wire interop.
 1. **Auto-ACK plumbing**: pull-model. After `MeshSession::processRx`,
    `pendingAckBytes()` / `pendingAckLen()` expose the queued ACK bytes
    for the caller to TX. A subsequent `processRx` discards an unsent ACK.
+   (Kept in 1.1, now stated in the header and locked by
+   `aud05_pending_ack_is_a_single_slot`.)
 2. **`now_ms` source**: `std::chrono::steady_clock` by default. Override
    with `#define MESH_NOW_MS_OVERRIDE my_function` before include. ESP-IDF
    callers will likely use `esp_timer_get_time() / 1000`.
@@ -92,7 +99,8 @@ These are the implementation-defined choices — none affect wire interop.
 7. **Auto-ACK direction matches RX direction**: PKI-arrived → PKI-encrypted
    ACK back; channel-PSK-arrived → same-channel-PSK-encrypted ACK back.
    ACK frames go out with `hop_limit=0` (direct only — multi-hop ACK
-   awaits Tier-1 roadmap work).
+   awaits Tier-1 roadmap work). **Superseded in 1.1 by AUD-01:** the ACK
+   carries a hop budget; see the audit section.
 8. **Channel-name effective resolution**: empty user-set name falls back
    to the preset's canonical name (`LongFast`, etc.) for both wire-hash
    and DJB2 channel-num computation.
@@ -123,7 +131,152 @@ implicit-ACK detection, hop-aware ACK destination, RouteDiscovery decode,
 Position/Telemetry encoders, `relay_node` byte management, hop-limit
 upgrade optimization, full ReliableRouter, NextHopRouter, traceroute,
 NeighborInfo, admin port, MQTT bridge, duty-cycle enforcement.
+(Hop-aware ACK destination and `relay_node` stamping were done in 1.1.)
 
 The library exposes the hooks (auto-ACK pull buffer, dedup history,
 public RX result fields like `should_rebroadcast` and `ack_for_packet_id`)
 that those higher-level features will compose against.
+
+## Audit pass (1.1)
+
+**243 of 243 conformance vectors pass**: the original 136 plus 107 that lock
+this pass. Zero failures, zero skips, on gcc and clang with `-Werror`,
+under ASan and UBSan, and as C++17, C++20 and C++23.
+
+The input was a protocol and wire-compatibility audit of 1.0.1 with eleven
+findings, AUD-01 to AUD-11, and a set of test vectors. Each finding was
+reproduced against the unmodified 1.0.1 headers before anything was
+changed. All eleven reproduced as observations. Nine recommendations were
+implemented as written or with the adjustments noted below; two were
+changed after validation (AUD-05, AUD-06), and one more bug was found on
+the way (VAL-1).
+
+Cleanroom: nothing upstream was consulted. Validation used this repository,
+the audit and vectors supplied in the session, RFC 7748, and the mbedtls and
+ESP-IDF documentation. Expected bytes in the new vectors were computed with
+an independent implementation (hand-assembled frames and protobuf, Python
+`cryptography` for x25519, SHA-256, AES-CTR and AES-CCM), not by running
+the library.
+
+### [AUD-N] items
+
+| Item | What it locks | Vectors that prove it |
+|---|---|---|
+| AUD-01 | Auto-ACK `hop_limit` = `hop_start` = hops the packet took; 0 if heard direct; `MESH_HOP_RELIABLE` if `hop_start` is 0 or inconsistent. Channel and PKI paths. | `aud01_multihop_ack_preserves_hop_budget`, `aud01_direct_ack_stays_zero_hop`, `aud01_unknown_hop_start_uses_default`, `aud01_ack_hop_budget_*`, `aud01_pki_ack_carries_hop_budget`, and the unchanged `ack_round_trip` |
+| AUD-02 | `should_rebroadcast` is decided before decryption; `processRx` returns true for any parsed frame | `aud02_rebroadcast_undecrypted_foreign_channel`, `aud02_rebroadcast_third_party_pki_dm`, six more `aud02_*` |
+| AUD-03 | Key store trusts on first use; a different key is refused and flagged | `aud03_tofu_rejects_conflicting_node_key`, `aud03_spoofed_nodeinfo_does_not_replace_pinned_key` |
+| AUD-04 | A relayed frame carries the relayer's low byte in `relay_node` | `aud04_relay_updates_relay_node_byte`, `aud04_relay_preserves_everything_else`, `aud04_relay_refused_*` |
+| AUD-05 | A repeated `want_ack` packet is flagged `is_duplicate` and ACKed again; the pending ACK is one slot | `aud05_duplicate_want_ack_is_reacked`, `aud05_duplicate_broadcast_is_flagged`, `aud05_pending_ack_is_a_single_slot` |
+| AUD-06 | `ROLE_ROUTER_LATE` relays strictly after every `ROLE_CLIENT`, at any SNR on either side | `aud06_router_late_strictly_after_worst_case_client`, three more `aud06_router_late_*`, `aud06_window_*` |
+| AUD-07 | No builder produces more than a 255-byte frame; oversized input returns 0 and writes nothing | `aud07_build_packet_*`, `aud07_buildtx_*`, `aud07_builddmtx_*`, `aud07_pki_encrypt_plaintext_*` |
+| AUD-08 | Oversized `Data.payload` and `User.public_key` are rejected, not truncated | `aud08_decode_data_*`, `aud08_decode_user_*` |
+| AUD-09 | Secondary PSK: empty inherits, `{0x00}` does not, order of registration is irrelevant | `aud09_secondary_*` |
+| AUD-10 | Key length must be 0, 16 or 32; the channel hash never reads past the key | `aud10_crypt_ctr_rejects_*` |
+| AUD-11 | An extra nonce of 0 is a valid draw, not an error value | `pki_end_to_end:aud11_extra_nonce_zero_is_a_valid_draw` |
+| VAL-1 | Every protobuf length is checked against the bytes remaining | `val1_cursor_*`, `val1_data_*`, `val1_user_*`, `val1_telemetry_*`, `val1_routing_*`, `val1_position_*`, `val1_hostile_frame_on_default_channel_is_rejected_not_hung` |
+
+Tamper-verified: `tests/tamper_sweep.py` changes each of the 376
+`expected...` values across all vector files, one at a time, and the runner
+fails for every one. Mutation-verified: `tests/mutation_check.py` puts 23
+bugs back into a copy of the headers, one at a time, and a vector fails for
+every one. The zeroization half of AUD-11 has no vector; a wiped stack
+buffer is not observable from a test.
+
+### Decisions made in this pass
+
+Decided with the user:
+
+1. **AUD-01, packet heard directly.** The audit's code sample falls back to
+   `MESH_HOP_RELIABLE` whenever the hop count is zero, which would send a
+   3-hop ACK to a direct neighbour and change the locked `ack_round_trip`
+   vector. Kept at 0/0 for a known-direct packet (`hop_start == hop_limit`,
+   non-zero). `MESH_HOP_RELIABLE` is used only when `hop_start` is 0 or
+   less than `hop_limit`.
+2. **AUD-05, repeated `want_ack` packet.** The audit and its vector
+   suppress the second ACK. Declined: a sender that missed the ACK
+   retransmits under the same packet id, and a receiver that stays silent
+   leaves it reporting a delivered message as failed. Repeats are ACKed
+   again and flagged `is_duplicate`. The supplied vector was replaced by
+   `aud05_duplicate_want_ack_is_reacked`. The cost is extra ACK airtime
+   when several relays deliver the same packet.
+3. **AUD-06, the delay itself.** Neither the audit's example offset
+   (24 slots) nor a later suggested one (25 slots) is past the `ROLE_CLIENT`
+   window: that window is `2^cw` slots wide, so it runs to 271 slots, and a
+   25-slot `ROLE_ROUTER_LATE` beat a `ROLE_CLIENT` in only 4.3% of 200,000
+   draws. Both sources agree on the requirement, strictly after the
+   worst-case `ROLE_CLIENT`, and that is what was implemented: an offset
+   of `2*CW_MAX + 2^CW_MAX` slots plus the same SNR-weighted draw
+   `ROLE_CLIENT` uses. On LongFast that is 7616 to 14756 ms. **This number
+   did not come from a specification.** If the wire spec gives a formula,
+   it is a one-line change in `meshRebroadcastWindowMs` and the `aud06_*`
+   vectors carry explicit numbers to update.
+4. **Public API.** Additive. Old calls compile; `meshBuildRelay(out, raw,
+   len)` is deprecated; `rand_fn` keeps its signature. The audit suggested
+   `bool (*)(void*, uint8_t*, size_t)` for the RNG callback; instead the
+   one internal caller that can fail (the auto-ACK) draws from the DRBG
+   through a function that reports failure, and a public `rand_fn`
+   returning 0 is an ordinary value.
+
+Decided here, reversible:
+
+5. **AUD-02 return value.** `processRx` returns true for any frame that
+   parses. Returning false while setting `should_rebroadcast` would have
+   kept the old return contract, but callers that bail out on false would
+   then never relay. The 1.0 README and examples already test
+   `rx.decrypted` separately.
+6. **AUD-03 API shape.** `setKey` keeps its signature and becomes the
+   trust-on-first-use insert, as the supplied vector requires.
+   `replaceKey` and `removeKey` are the explicit ways to change a pinned
+   key. Eviction when the store is full is unchanged (FIFO); see known
+   issues.
+7. **AUD-07 guards are layered.** The frame limit is enforced in
+   `meshBuildPacket`, the PKI limit in `meshPkiEncrypt` and again in the
+   shared encrypt core, and the session builders size their `Data` buffers
+   to match. Removing any single layer changes nothing observable; the
+   mutation check removes the PKI ones together.
+8. **AUD-08 scope.** Strict for `Data.payload` and `User.public_key`, as
+   the audit asks. `User.macaddr` and the display strings still truncate.
+9. **AUD-10 extended to two neighbours of `meshCryptCtr`:** the channel
+   hash clamps its read to the key buffer, and the TX builders test
+   `key.length != 0` rather than `> 0` so a negative length fails closed
+   instead of sending plaintext.
+10. **Runner.** A vector file with no handler, an empty run, and an
+    unrecognized region, preset or role string are failures. These were
+    found by the tamper sweep and each was a way for a vector to pass
+    without being tested.
+
+### Audit statements that did not hold
+
+- AUD-06's example offset, as above.
+- AUD-08's impact for `Data.payload`: a payload over 240 bytes cannot
+  arrive through `processRx`, because a frame carries at most 239 bytes.
+  The truncation was reachable only by calling `meshDecodeData` directly.
+  The `public_key` half is reachable over the air and is the real issue.
+- AUD-11's first half is close to unreachable. `meshPkiEncrypt` derives the
+  shared key before it draws the nonce, and derivation already fails when
+  the DRBG is unavailable. The suggested `if (extra_nonce == 0) return 0`
+  would reject one legitimate draw in 2^32, so it was not adopted.
+- Names: the audit refers to `MeshChannelSet` and `MESH_DATA_MAX_PAYLOAD`,
+  which do not exist (`MeshChannelTable`; a literal 240), and recommends
+  tiers for `ROLE_ROUTER` and `ROLE_REPEATER`, which this library does not
+  have.
+
+### Known issues found in this pass and not fixed
+
+These are outside the eleven findings. They are in `ROADMAP.md`.
+
+- **Packet ids repeat across reboots.** `MeshPacketIdGen::init` seeds from
+  `std::rand()`, which is deterministic unless the application calls
+  `srand`. The AES-CTR nonce is the packet id plus the sender, so a
+  rebooted node reuses keystream under the same channel key. Two runs of
+  the same binary produced the same first id.
+- **The key store can be flushed.** 64 NODEINFO packets from invented node
+  numbers evict a pinned key (FIFO), after which a forged NODEINFO for that
+  node is a first use.
+- `MeshChannelTable::addChannel` treats a PSK longer than 34 bytes as no
+  PSK at all, so a primary channel given one is silently unencrypted.
+- `meshParsePacket` truncates a frame longer than 255 bytes instead of
+  rejecting it.
+- If seeding the DRBG fails, `pkiRngState()` re-initializes its contexts on
+  every call without freeing them.
+

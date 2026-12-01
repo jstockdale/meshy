@@ -9,14 +9,16 @@
 // per-file handler that drives the matching API, and prints OK/FAIL per
 // vector. Exits non-zero if any vector fails.
 //
-// Handlers for the crypto/session-level vectors are added incrementally as
-// the corresponding library headers come online; unhandled files are
-// reported as SKIPPED (not FAIL).
+// A vector file with no handler is a failure, and so is a run that executed
+// no vectors at all. Both used to pass silently (a file was reported as
+// SKIPPED and the exit code stayed 0), which let a new vector file ship
+// without ever being run.
 
 #include <meshy/meshy.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +26,13 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+  #include <unistd.h>
+  #define RUNNER_HAVE_ALARM 1
+#else
+  #define RUNNER_HAVE_ALARM 0
+#endif
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -686,6 +695,33 @@ static void runPkiEndToEnd(const json& j, Stats& stats) {
         CHECK(n == exp_wire.size(), "encrypted wire length mismatch");
         CHECK(std::memcmp(wire.data(), exp_wire.data(), n) == 0, "encrypted wire bytes mismatch");
 
+        // The vector also spells out the pieces of the wire layout,
+        // [ciphertext][tag(8)][extra_nonce(4 LE)], and the derived key.
+        // Check each one so none of them can drift from wire_payload_hex.
+        auto   exp_key      = hexDecode(v.at("derived_key_hex").get<std::string>());
+        auto   exp_ct       = hexDecode(v.at("ciphertext_only_hex").get<std::string>());
+        auto   exp_tag      = hexDecode(v.at("tag_hex").get<std::string>());
+        auto   exp_extra    = hexDecode(v.at("extra_nonce_le_hex").get<std::string>());
+        size_t exp_wire_len = v.at("wire_payload_len").get<size_t>();
+        size_t exp_overhead = v.at("expected_overhead").get<size_t>();
+
+        uint8_t derived[32];
+        CHECK(exp_key.size() == 32, "derived_key_hex must be 32 bytes");
+        CHECK(meshDeriveSharedKey(alice_priv.data(), bob_pub.data(), derived), "deriveSharedKey failed");
+        CHECK(std::memcmp(derived, exp_key.data(), 32) == 0, "derived key mismatch");
+        CHECK(exp_overhead == MESH_PKI_OVERHEAD, "expected_overhead != MESH_PKI_OVERHEAD");
+        CHECK(exp_wire_len == n, "wire_payload_len mismatch");
+        CHECK(n == plain.size() + exp_overhead, "wire length != plaintext length + overhead");
+        CHECK(exp_ct.size() == plain.size(), "ciphertext_only_hex length != plaintext length");
+        CHECK(std::memcmp(wire.data(), exp_ct.data(), exp_ct.size()) == 0, "ciphertext segment mismatch");
+        CHECK(exp_tag.size() == MESH_PKI_TAG_SIZE, "tag_hex must be 8 bytes");
+        CHECK(std::memcmp(wire.data() + plain.size(), exp_tag.data(), exp_tag.size()) == 0,
+              "tag segment mismatch");
+        CHECK(exp_extra.size() == 4, "extra_nonce_le_hex must be 4 bytes");
+        CHECK(std::memcmp(wire.data() + plain.size() + MESH_PKI_TAG_SIZE, exp_extra.data(), 4) == 0,
+              "extra_nonce segment mismatch");
+        CHECK(meshReadU32LE(exp_extra.data()) == extra_n, "extra_nonce_le_hex != extra_nonce");
+
         // Round-trip decrypt: bob_priv (if present) + alice_pub (if present).
         // The vector only carries alice's private and bob's public, so verify
         // by re-deriving and decrypting with the same shared key path.
@@ -706,40 +742,49 @@ static void runPkiEndToEnd(const json& j, Stats& stats) {
 
 // ---------- string → enum helpers --------------------------------------------
 
-static MeshRegion regionFromString(const std::string& s) {
-    if (s == "REGION_US")      return REGION_US;
-    if (s == "REGION_EU_433")  return REGION_EU_433;
-    if (s == "REGION_EU_868")  return REGION_EU_868;
-    if (s == "REGION_CN")      return REGION_CN;
-    if (s == "REGION_JP")      return REGION_JP;
-    if (s == "REGION_ANZ")     return REGION_ANZ;
-    if (s == "REGION_ANZ_433") return REGION_ANZ_433;
-    if (s == "REGION_KR")      return REGION_KR;
-    if (s == "REGION_TW")      return REGION_TW;
-    if (s == "REGION_IN")      return REGION_IN;
-    if (s == "REGION_NZ_865")  return REGION_NZ_865;
-    if (s == "REGION_TH")      return REGION_TH;
-    if (s == "REGION_RU")      return REGION_RU;
-    return REGION_UNSET;
+// These return false on a string they do not recognize. They used to fall
+// back to a default (REGION_UNSET, MODEM_LONG_FAST, ROLE_CLIENT), so a typo
+// in a vector quietly tested the default instead of what the vector named.
+
+static bool regionFromString(const std::string& s, MeshRegion* out) {
+    if      (s == "REGION_US")      *out = REGION_US;
+    else if (s == "REGION_EU_433")  *out = REGION_EU_433;
+    else if (s == "REGION_EU_868")  *out = REGION_EU_868;
+    else if (s == "REGION_CN")      *out = REGION_CN;
+    else if (s == "REGION_JP")      *out = REGION_JP;
+    else if (s == "REGION_ANZ")     *out = REGION_ANZ;
+    else if (s == "REGION_ANZ_433") *out = REGION_ANZ_433;
+    else if (s == "REGION_KR")      *out = REGION_KR;
+    else if (s == "REGION_TW")      *out = REGION_TW;
+    else if (s == "REGION_IN")      *out = REGION_IN;
+    else if (s == "REGION_NZ_865")  *out = REGION_NZ_865;
+    else if (s == "REGION_TH")      *out = REGION_TH;
+    else if (s == "REGION_RU")      *out = REGION_RU;
+    else if (s == "REGION_UNSET")   *out = REGION_UNSET;
+    else return false;
+    return true;
 }
 
-static MeshModemPreset presetFromString(const std::string& s) {
-    if (s == "MODEM_LONG_FAST")     return MODEM_LONG_FAST;
-    if (s == "MODEM_LONG_SLOW")     return MODEM_LONG_SLOW;
-    if (s == "MODEM_LONG_MODERATE") return MODEM_LONG_MODERATE;
-    if (s == "MODEM_LONG_TURBO")    return MODEM_LONG_TURBO;
-    if (s == "MODEM_MEDIUM_FAST")   return MODEM_MEDIUM_FAST;
-    if (s == "MODEM_MEDIUM_SLOW")   return MODEM_MEDIUM_SLOW;
-    if (s == "MODEM_SHORT_FAST")    return MODEM_SHORT_FAST;
-    if (s == "MODEM_SHORT_SLOW")    return MODEM_SHORT_SLOW;
-    if (s == "MODEM_SHORT_TURBO")   return MODEM_SHORT_TURBO;
-    return MODEM_LONG_FAST;
+static bool presetFromString(const std::string& s, MeshModemPreset* out) {
+    if      (s == "MODEM_LONG_FAST")     *out = MODEM_LONG_FAST;
+    else if (s == "MODEM_LONG_SLOW")     *out = MODEM_LONG_SLOW;
+    else if (s == "MODEM_LONG_MODERATE") *out = MODEM_LONG_MODERATE;
+    else if (s == "MODEM_LONG_TURBO")    *out = MODEM_LONG_TURBO;
+    else if (s == "MODEM_MEDIUM_FAST")   *out = MODEM_MEDIUM_FAST;
+    else if (s == "MODEM_MEDIUM_SLOW")   *out = MODEM_MEDIUM_SLOW;
+    else if (s == "MODEM_SHORT_FAST")    *out = MODEM_SHORT_FAST;
+    else if (s == "MODEM_SHORT_SLOW")    *out = MODEM_SHORT_SLOW;
+    else if (s == "MODEM_SHORT_TURBO")   *out = MODEM_SHORT_TURBO;
+    else return false;
+    return true;
 }
 
-static MeshRole roleFromString(const std::string& s) {
-    if (s == "ROLE_CLIENT_MUTE") return ROLE_CLIENT_MUTE;
-    if (s == "ROLE_ROUTER_LATE") return ROLE_ROUTER_LATE;
-    return ROLE_CLIENT;
+static bool roleFromString(const std::string& s, MeshRole* out) {
+    if      (s == "ROLE_CLIENT")      *out = ROLE_CLIENT;
+    else if (s == "ROLE_CLIENT_MUTE") *out = ROLE_CLIENT_MUTE;
+    else if (s == "ROLE_ROUTER_LATE") *out = ROLE_ROUTER_LATE;
+    else return false;
+    return true;
 }
 
 // ---------- djb2 -------------------------------------------------------------
@@ -760,8 +805,10 @@ static void runDjb2(const json& j, Stats& stats) {
 static void runFrequencyCalc(const json& j, Stats& stats) {
     for (const auto& v : j.at("vectors")) {
         std::string tag = "frequency_calc:" + v.at("name").get<std::string>();
-        MeshRegion      r = regionFromString(v.at("region").get<std::string>());
-        MeshModemPreset p = presetFromString(v.at("preset").get<std::string>());
+        MeshRegion      r = REGION_UNSET;
+        MeshModemPreset p = MODEM_LONG_FAST;
+        CHECK(regionFromString(v.at("region").get<std::string>(), &r), "unknown region string");
+        CHECK(presetFromString(v.at("preset").get<std::string>(), &p), "unknown preset string");
         std::string name  = v.at("channel_name").get<std::string>();
         int32_t slot      = v.at("slot_override").get<int32_t>();
         uint32_t exp_ch   = v.at("expected_channel_num").get<uint32_t>();
@@ -785,12 +832,13 @@ static void runFrequencyCalc(const json& j, Stats& stats) {
 static void runAirtime(const json& j, Stats& stats) {
     int idx = 0;
     for (const auto& v : j.at("vectors")) {
-        MeshModemPreset p = presetFromString(v.at("preset").get<std::string>());
         size_t   n = v.at("total_bytes").get<size_t>();
         uint32_t exp = v.at("expected_airtime_ms").get<uint32_t>();
         std::string tag = "airtime:" + v.at("preset").get<std::string>()
                         + "/" + std::to_string(n)
                         + "[" + std::to_string(idx++) + "]";
+        MeshModemPreset p = MODEM_LONG_FAST;
+        CHECK(presetFromString(v.at("preset").get<std::string>(), &p), "unknown preset string");
         uint32_t got = meshPacketAirtimeMs(p, n);
         // Allow 1 ms slack for float rounding between the spec generator and us.
         uint32_t diff = (got > exp) ? (got - exp) : (exp - got);
@@ -803,6 +851,12 @@ static void runAirtime(const json& j, Stats& stats) {
 // ---------- packet_history ---------------------------------------------------
 
 static void runPacketHistory(const json& j, Stats& stats) {
+    {
+        // The eviction scenario is written for this capacity.
+        std::string tag = "packet_history:max_history";
+        CHECK(j.at("max_history").get<int>() == MESH_CHANNELS_MAX_HISTORY,
+              "max_history != MESH_CHANNELS_MAX_HISTORY");
+    }
     for (const auto& sc : j.at("scenarios")) {
         std::string tag = "packet_history:" + sc.at("name").get<std::string>();
         MeshPacketHistory h{};
@@ -862,7 +916,8 @@ static void runRebroadcast(const json& j, Stats& stats) {
         p.to        = pkt.at("to").get<uint32_t>();
         p.hop_limit = static_cast<uint8_t>(pkt.at("hop_limit").get<int>());
         p.id        = pkt.at("id").get<uint32_t>();
-        MeshRole role  = roleFromString(sc.at("role").get<std::string>());
+        MeshRole role  = ROLE_CLIENT;
+        CHECK(roleFromString(sc.at("role").get<std::string>(), &role), "unknown role string");
         bool seen      = sc.at("seen_before").get<bool>();
         bool exp_relay = sc.at("expected_should_rebroadcast").get<bool>();
 
@@ -879,10 +934,12 @@ static void runRebroadcast(const json& j, Stats& stats) {
                             p.hop_limit, p.hop_limit,
                             /*want_ack=*/false, /*via_mqtt=*/false,
                             /*channel_hash=*/0, 0, 0, nullptr, 0);
-            size_t n = meshBuildRelay(buf_out, buf_in, sizeof(buf_in));
+            size_t n = meshBuildRelay(buf_out, buf_in, sizeof(buf_in), our_node);
             CHECK(n == MESH_HEADER_LEN, "relay build returned wrong length");
             uint8_t got_hop = buf_out[12] & MESH_FLAGS_HOP_LIMIT_MASK;
             CHECK(got_hop == exp_hop, "relay hop_limit not decremented correctly");
+            CHECK(buf_out[15] == static_cast<uint8_t>(our_node & 0xFFu),
+                  "relay_node not stamped with our low byte (AUD-04)");
         }
         ok(tag); ++stats.passed;
     }
@@ -945,6 +1002,14 @@ static void runAckRoundTrip(const json& j, Stats& stats) {
     CHECK(rx.packet.to   == our_node,   "RX to   != our_node");
     CHECK(rx.packet.want_ack, "RX want_ack should be true");
 
+    // Fields the vector restates about the original frame.
+    uint32_t orig_id   = j.at("original").at("id").get<uint32_t>();
+    auto     orig_data = hexDecode(j.at("original").at("data_payload_hex").get<std::string>());
+    CHECK(rx.packet.id == orig_id, "original id mismatch");
+    CHECK(rx.packet.payload_len == orig_data.size(), "original data payload length mismatch");
+    CHECK(std::memcmp(rx.packet.payload, orig_data.data(), orig_data.size()) == 0,
+          "original data payload mismatch");
+
     // Pending ACK should be queued.
     const uint8_t* ack_bytes = s.pendingAckBytes();
     size_t ack_len = s.pendingAckLen();
@@ -968,7 +1033,754 @@ static void runAckRoundTrip(const json& j, Stats& stats) {
     CHECK(inner_data.portnum    == PORT_ROUTING, "ACK portnum != ROUTING");
     CHECK(inner_data.request_id == exp_req_id,   "ACK request_id mismatch");
 
+    // ...and about the ACK: its Data bytes and the Routing bytes inside.
+    auto ack_data    = hexDecode(j.at("ack").at("data_payload_hex").get<std::string>());
+    auto ack_routing = hexDecode(j.at("ack").at("routing_payload_hex").get<std::string>());
+    CHECK(ack_parsed.payload_len == ack_data.size(), "ACK data payload length mismatch");
+    CHECK(std::memcmp(ack_parsed.payload, ack_data.data(), ack_data.size()) == 0,
+          "ACK data payload mismatch");
+    CHECK(inner_data.payload_len == ack_routing.size(), "ACK routing payload length mismatch");
+    CHECK(std::memcmp(inner_data.payload, ack_routing.data(), ack_routing.size()) == 0,
+          "ACK routing payload mismatch");
+
     ok(tag); ++stats.passed;
+}
+
+// ---------- audit_findings ---------------------------------------------------
+//
+// Locks the fixes for the protocol and wire-compatibility audit (AUD-01 to
+// AUD-11) and for the protobuf length-overflow bug found while validating it
+// (VAL-1). One file, dispatched on each vector's `kind`.
+//
+// Same rule as everywhere else in this runner: every field a handler reads
+// is required and read with v.at(). `kind` and `api` select between vector
+// shapes; nothing here makes an assertion optional.
+
+// A session with one unencrypted primary channel whose wire hash is
+// `ch_hash`, and whose packet-id generator hands out `first_id` next. The
+// channel name is two bytes that XOR to ch_hash (see runAckRoundTrip).
+static bool auditPlainSession(MeshSession& s, uint32_t our_node, MeshRole role,
+                              uint8_t ch_hash, uint32_t first_id) {
+    s.init(REGION_US, MODEM_LONG_FAST, role, our_node);
+    s.id_gen.counter     = 0;
+    s.id_gen.random_base = first_id;
+    char name[3] = { 'A', static_cast<char>('A' ^ ch_hash), '\0' };
+    int idx = s.channels.addChannel(name, /*psk=*/nullptr, /*psk_len=*/0, /*primary=*/true);
+    return idx >= 0 && s.channels.channels[idx].hash == ch_hash;
+}
+
+static uint32_t g_audit_rand_value = 0;
+static uint32_t auditRandFn() { return g_audit_rand_value; }
+
+// [AUD-01] Auto-ACK on the channel path carries a hop budget.
+static void auditMultihopAck(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node   = v.at("our_node").get<uint32_t>();
+    uint32_t their_node = v.at("their_node").get<uint32_t>();
+    uint8_t  ch_hash    = static_cast<uint8_t>(v.at("channel_hash_byte").get<int>());
+    uint32_t ack_id     = v.at("ack_id").get<uint32_t>();
+    auto     rx         = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    auto     exp_ack    = hexDecode(v.at("expected_ack_frame_hex").get<std::string>());
+    uint8_t  exp_limit  = static_cast<uint8_t>(v.at("expected_ack_hop_limit").get<int>());
+    uint8_t  exp_start  = static_cast<uint8_t>(v.at("expected_ack_hop_start").get<int>());
+
+    MeshSession s{};
+    CHECK(auditPlainSession(s, our_node, ROLE_CLIENT, ch_hash, ack_id), "session setup failed");
+
+    MeshRxResult rx_res{};
+    CHECK(s.processRx(rx.data(), rx.size(), -50.0f, 8.0f, &rx_res), "processRx returned false");
+    CHECK(rx_res.decrypted,                 "RX frame did not decrypt");
+    CHECK(rx_res.packet.from == their_node, "RX from != their_node");
+    CHECK(rx_res.packet.to   == our_node,   "RX to != our_node");
+
+    const uint8_t* ack = s.pendingAckBytes();
+    size_t         n   = s.pendingAckLen();
+    CHECK(ack != nullptr && n > 0, "no auto-ACK was queued");
+
+    MeshRxPacket p{};
+    CHECK(meshParsePacket(ack, n, &p), "ACK frame did not parse");
+    CHECK(p.hop_limit == exp_limit, "ACK hop_limit mismatch (AUD-01: hop budget)");
+    CHECK(p.hop_start == exp_start, "ACK hop_start mismatch (AUD-01: hop budget)");
+    CHECK(p.to == their_node && p.from == our_node, "ACK addressing mismatch");
+    CHECK(n == exp_ack.size(), "ACK length mismatch");
+    CHECK(std::memcmp(ack, exp_ack.data(), n) == 0, "ACK bytes mismatch (AUD-01)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-01] The budget rule itself.
+static void auditAckHopBudget(const json& v, const std::string& tag, Stats& stats) {
+    uint8_t hop_start = static_cast<uint8_t>(v.at("hop_start").get<int>());
+    uint8_t hop_limit = static_cast<uint8_t>(v.at("hop_limit").get<int>());
+    int     expected  = v.at("expected_budget").get<int>();
+    int     got       = meshAckHopBudget(hop_start, hop_limit);
+    CHECK(got == expected, "ACK hop budget mismatch (AUD-01): got " + std::to_string(got)
+                           + " expected " + std::to_string(expected));
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-01] Auto-ACK on the PKI path carries the same hop budget. The ACK's
+// extra nonce is random, so the header and the decrypted body are pinned.
+static void auditPkiAckHopBudget(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node   = v.at("our_node").get<uint32_t>();
+    uint32_t their_node = v.at("their_node").get<uint32_t>();
+    auto our_priv   = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto our_pub    = hexDecode(v.at("our_public_hex").get<std::string>());
+    auto their_priv = hexDecode(v.at("their_private_hex").get<std::string>());
+    auto their_pub  = hexDecode(v.at("their_public_hex").get<std::string>());
+    uint32_t ack_id = v.at("ack_id").get<uint32_t>();
+    auto rx         = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    auto exp_plain  = hexDecode(v.at("expected_rx_plaintext_hex").get<std::string>());
+    uint8_t exp_limit = static_cast<uint8_t>(v.at("expected_ack_hop_limit").get<int>());
+    uint8_t exp_start = static_cast<uint8_t>(v.at("expected_ack_hop_start").get<int>());
+    auto exp_ack_plain = hexDecode(v.at("expected_ack_plaintext_hex").get<std::string>());
+
+    CHECK(our_priv.size() == 32 && our_pub.size() == 32
+          && their_priv.size() == 32 && their_pub.size() == 32, "keys must be 32 bytes");
+
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    s.id_gen.counter     = 0;
+    s.id_gen.random_base = ack_id;
+    CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
+    s.pki.load(our_pub.data(), our_priv.data());
+    CHECK(s.node_keys.setKey(their_node, their_pub.data()), "could not pin the peer key");
+
+    MeshRxResult rx_res{};
+    CHECK(s.processRx(rx.data(), rx.size(), -50.0f, 8.0f, &rx_res), "processRx returned false");
+    CHECK(rx_res.decrypted, "PKI DM did not decrypt");
+    CHECK(rx_res.is_pki,    "PKI DM was not flagged is_pki");
+
+    MeshData exp_data{};
+    CHECK(meshDecodeData(exp_plain.data(), exp_plain.size(), &exp_data), "vector plaintext does not decode");
+    CHECK(rx_res.data.portnum == exp_data.portnum,         "decrypted portnum mismatch");
+    CHECK(rx_res.data.payload_len == exp_data.payload_len, "decrypted payload_len mismatch");
+    CHECK(std::memcmp(rx_res.data.payload, exp_data.payload, exp_data.payload_len) == 0,
+          "decrypted payload mismatch");
+
+    const uint8_t* ack = s.pendingAckBytes();
+    size_t         n   = s.pendingAckLen();
+    CHECK(ack != nullptr && n > 0, "no PKI auto-ACK was queued");
+
+    MeshRxPacket p{};
+    CHECK(meshParsePacket(ack, n, &p), "ACK frame did not parse");
+    CHECK(p.hop_limit == exp_limit, "PKI ACK hop_limit mismatch (AUD-01: hop budget)");
+    CHECK(p.hop_start == exp_start, "PKI ACK hop_start mismatch (AUD-01: hop budget)");
+    CHECK(p.to == their_node && p.from == our_node, "PKI ACK addressing mismatch");
+    CHECK(p.id == ack_id,       "PKI ACK id mismatch");
+    CHECK(p.channel_hash == 0,  "PKI ACK must use channel byte 0");
+    CHECK(!p.want_ack,          "an ACK must not itself ask for an ACK");
+    CHECK(p.payload_len == exp_ack_plain.size() + MESH_PKI_OVERHEAD, "PKI ACK payload length mismatch");
+
+    // Open the ACK the way the original sender would.
+    uint8_t opened[MESH_MAX_FRAME_PAYLOAD];
+    size_t  on = meshPkiDecrypt(their_priv.data(), our_pub.data(), our_node, ack_id,
+                                p.payload, p.payload_len, opened);
+    CHECK(on == exp_ack_plain.size(), "PKI ACK did not decrypt for the original sender");
+    CHECK(std::memcmp(opened, exp_ack_plain.data(), on) == 0, "PKI ACK body mismatch");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-02] Relay eligibility does not depend on decryption. Also carries the
+// duplicate-flag cases for [AUD-05] and the hostile-frame case for [VAL-1].
+static void auditBlindRebroadcast(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    MeshRole role     = ROLE_CLIENT;
+    CHECK(roleFromString(v.at("role").get<std::string>(), &role), "unknown role string");
+    auto     rx       = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    int      feeds    = v.at("feed_count").get<int>();
+    bool exp_ret   = v.at("expected_process_rx_returns").get<bool>();
+    bool exp_dec   = v.at("expected_decrypted").get<bool>();
+    bool exp_relay = v.at("expected_should_rebroadcast").get<bool>();
+    bool exp_dup   = v.at("expected_is_duplicate").get<bool>();
+    CHECK(feeds >= 1, "feed_count must be at least 1");
+
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, role, our_node);
+    CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
+    CHECK(s.pki.generate(), "pki.generate failed");
+
+    // Expectations describe the last delivery of the frame.
+    MeshRxResult r{};
+    bool ret = false;
+#if RUNNER_HAVE_ALARM
+    alarm(20);   // a decode loop that never returns must fail the run, not hang it
+#endif
+    for (int i = 0; i < feeds; ++i) {
+        ret = s.processRx(rx.data(), rx.size(), -50.0f, 8.0f, &r);
+    }
+#if RUNNER_HAVE_ALARM
+    alarm(0);
+#endif
+    CHECK(ret == exp_ret, "processRx return value mismatch (AUD-02: true for any parsed frame)");
+    CHECK(r.decrypted == exp_dec, "decrypted flag mismatch");
+    CHECK(r.should_rebroadcast == exp_relay,
+          "should_rebroadcast mismatch (AUD-02: decided from header, role and history, not decryption)");
+    CHECK(r.is_duplicate == exp_dup, "is_duplicate mismatch (AUD-05)");
+
+    uint8_t relay[MESH_MAX_PAYLOAD];
+    size_t  rn = r.should_rebroadcast ? s.buildRelay(relay, rx.data(), rx.size()) : 0;
+    if (exp_relay) {
+        CHECK(rn == rx.size(), "buildRelay refused a frame marked for rebroadcast");
+        CHECK(relay[15] == static_cast<uint8_t>(our_node & 0xFFu), "relay frame not stamped (AUD-04)");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-03] Trust on first use in the key store.
+static void auditTofuKeyPinning(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t peer = v.at("peer_node").get<uint32_t>();
+    auto first    = hexDecode(v.at("first_key_hex").get<std::string>());
+    auto conflict = hexDecode(v.at("conflicting_key_hex").get<std::string>());
+    bool exp_second   = v.at("expected_second_set_succeeds").get<bool>();
+    auto exp_stored   = hexDecode(v.at("expected_stored_after_conflict_hex").get<std::string>());
+    bool exp_repeat   = v.at("expected_repeat_first_set_succeeds").get<bool>();
+    bool exp_replace  = v.at("expected_replace_succeeds").get<bool>();
+    auto exp_replaced = hexDecode(v.at("expected_stored_after_replace_hex").get<std::string>());
+    bool exp_remove   = v.at("expected_remove_succeeds").get<bool>();
+    bool exp_reset    = v.at("expected_set_after_remove_succeeds").get<bool>();
+    auto exp_final    = hexDecode(v.at("expected_stored_after_remove_and_set_hex").get<std::string>());
+    CHECK(first.size() == 32 && conflict.size() == 32 && exp_stored.size() == 32
+          && exp_replaced.size() == 32 && exp_final.size() == 32, "keys must be 32 bytes");
+
+    MeshNodeKeyStore ks;
+    ks.init();
+    CHECK(ks.getKey(peer) == nullptr, "fresh store already has a key");
+    CHECK(ks.setKey(peer, first.data()), "first setKey failed");
+
+    bool second = ks.setKey(peer, conflict.data());
+    CHECK(second == exp_second, "conflicting setKey result mismatch (AUD-03: must not overwrite a pinned key)");
+    const uint8_t* k = ks.getKey(peer);
+    CHECK(k != nullptr, "key vanished after a conflicting setKey");
+    CHECK(std::memcmp(k, exp_stored.data(), 32) == 0, "stored key changed after a conflicting setKey (AUD-03)");
+    CHECK(ks.pinKey(peer, conflict.data()) == MESH_KEY_PIN_CONFLICT, "pinKey did not report the conflict");
+    CHECK(ks.count == 1, "a conflicting key must not add an entry");
+
+    CHECK(ks.setKey(peer, first.data()) == exp_repeat, "re-offering the pinned key should succeed");
+    CHECK(ks.pinKey(peer, first.data()) == MESH_KEY_PIN_UNCHANGED, "pinKey should report UNCHANGED");
+
+    CHECK(ks.replaceKey(peer, conflict.data()) == exp_replace, "replaceKey result mismatch");
+    k = ks.getKey(peer);
+    CHECK(k != nullptr && std::memcmp(k, exp_replaced.data(), 32) == 0, "replaceKey did not install the new key");
+
+    CHECK(ks.removeKey(peer) == exp_remove, "removeKey result mismatch");
+    CHECK(ks.getKey(peer) == nullptr && !ks.hasKey(peer) && ks.count == 0, "removeKey left the key in place");
+    CHECK(!ks.removeKey(peer), "removing an absent key should report false");
+    CHECK(ks.setKey(peer, first.data()) == exp_reset, "setKey after removeKey result mismatch");
+    k = ks.getKey(peer);
+    CHECK(k != nullptr && std::memcmp(k, exp_final.data(), 32) == 0, "key after remove + set mismatch");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-03] A NODEINFO carrying a different key does not replace a pinned one.
+static void auditTofuNodeinfoSpoof(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    uint32_t peer     = v.at("peer_node").get<uint32_t>();
+    uint8_t  ch_hash  = static_cast<uint8_t>(v.at("channel_hash_byte").get<int>());
+    auto first   = hexDecode(v.at("first_nodeinfo_frame_hex").get<std::string>());
+    auto spoofed = hexDecode(v.at("spoofed_nodeinfo_frame_hex").get<std::string>());
+    auto repeat  = hexDecode(v.at("repeat_nodeinfo_frame_hex").get<std::string>());
+    bool exp_first   = v.at("expected_first_key_mismatch").get<bool>();
+    bool exp_spoofed = v.at("expected_spoofed_key_mismatch").get<bool>();
+    bool exp_repeat  = v.at("expected_repeat_key_mismatch").get<bool>();
+    auto exp_key     = hexDecode(v.at("expected_stored_key_hex").get<std::string>());
+    CHECK(exp_key.size() == 32, "expected_stored_key_hex must be 32 bytes");
+
+    MeshSession s{};
+    CHECK(auditPlainSession(s, our_node, ROLE_CLIENT, ch_hash, 1), "session setup failed");
+
+    struct Step { const std::vector<uint8_t>* frame; bool exp_mismatch; const char* what; };
+    const Step steps[] = { { &first, exp_first, "first" }, { &spoofed, exp_spoofed, "spoofed" },
+                           { &repeat, exp_repeat, "repeat" } };
+    for (const Step& st : steps) {
+        MeshRxResult r{};
+        CHECK(s.processRx(st.frame->data(), st.frame->size(), -50.0f, 8.0f, &r),
+              std::string("processRx returned false on the ") + st.what + " NODEINFO");
+        CHECK(r.decrypted, std::string(st.what) + " NODEINFO did not decode");
+        CHECK(r.data.portnum == PORT_NODEINFO, std::string(st.what) + " frame is not a NODEINFO");
+        CHECK(r.key_mismatch == st.exp_mismatch,
+              std::string("key_mismatch flag wrong on the ") + st.what + " NODEINFO (AUD-03)");
+        const uint8_t* k = s.node_keys.getKey(peer);
+        CHECK(k != nullptr, "no key stored for the peer");
+        CHECK(std::memcmp(k, exp_key.data(), 32) == 0,
+              std::string("pinned key changed after the ") + st.what + " NODEINFO (AUD-03)");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-04] A relayed frame carries our low byte in relay_node.
+static void auditRelayNodeTag(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    auto rx       = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    auto expected = hexDecode(v.at("expected_relay_frame_hex").get<std::string>());
+    uint8_t exp_relay_node = static_cast<uint8_t>(v.at("expected_relay_node").get<int>());
+    uint8_t exp_hop        = static_cast<uint8_t>(v.at("expected_hop_limit").get<int>());
+
+    uint8_t out[MESH_MAX_PAYLOAD];
+    size_t  n = meshBuildRelay(out, rx.data(), rx.size(), our_node);
+    CHECK(n == expected.size(), "relay frame length mismatch");
+    CHECK(out[15] == exp_relay_node, "relay_node byte not set to our low byte (AUD-04)");
+    CHECK((out[12] & MESH_FLAGS_HOP_LIMIT_MASK) == exp_hop, "relay hop_limit mismatch");
+    CHECK(std::memcmp(out, expected.data(), n) == 0, "relay frame bytes mismatch (AUD-04)");
+
+    // The session helper must produce the same frame.
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    uint8_t out2[MESH_MAX_PAYLOAD];
+    size_t  n2 = s.buildRelay(out2, rx.data(), rx.size());
+    CHECK(n2 == n && std::memcmp(out, out2, n) == 0, "MeshSession::buildRelay disagrees with meshBuildRelay");
+
+    // The deprecated three-argument form still compiles and keeps its old
+    // behavior: same frame, relay_node left as received.
+#if defined(__GNUC__) || defined(__clang__)
+  #pragma GCC diagnostic push
+  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    uint8_t out3[MESH_MAX_PAYLOAD];
+    size_t  n3 = meshBuildRelay(out3, rx.data(), rx.size());
+#if defined(__GNUC__) || defined(__clang__)
+  #pragma GCC diagnostic pop
+#endif
+    CHECK(n3 == n, "deprecated meshBuildRelay length changed");
+    CHECK(out3[15] == rx[15], "deprecated meshBuildRelay must leave relay_node untouched");
+    CHECK(std::memcmp(out3, out, 15) == 0, "deprecated meshBuildRelay header bytes 0..14 differ");
+    if (n > MESH_HEADER_LEN) {
+        CHECK(std::memcmp(out3 + MESH_HEADER_LEN, out + MESH_HEADER_LEN, n - MESH_HEADER_LEN) == 0,
+              "deprecated meshBuildRelay payload differs");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+static void auditRelayRefused(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    auto   rx      = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    size_t exp_len = v.at("expected_relay_len").get<size_t>();
+
+    uint8_t out[MESH_MAX_PAYLOAD];
+    CHECK(meshBuildRelay(out, rx.data(), rx.size(), our_node) == exp_len, "relay length mismatch");
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    CHECK(s.buildRelay(out, rx.data(), rx.size()) == exp_len, "MeshSession::buildRelay length mismatch");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-05] A repeat of a want_ack packet is flagged and ACKed again.
+static void auditDuplicateWantAckReack(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node   = v.at("our_node").get<uint32_t>();
+    uint32_t their_node = v.at("their_node").get<uint32_t>();
+    uint8_t  ch_hash    = static_cast<uint8_t>(v.at("channel_hash_byte").get<int>());
+    uint32_t ack_id     = v.at("ack_id").get<uint32_t>();
+    auto rx         = hexDecode(v.at("rx_frame_hex").get<std::string>());
+    auto exp_first  = hexDecode(v.at("expected_first_ack_frame_hex").get<std::string>());
+    auto exp_second = hexDecode(v.at("expected_second_ack_frame_hex").get<std::string>());
+    bool exp_dup1   = v.at("expected_first_is_duplicate").get<bool>();
+    bool exp_dup2   = v.at("expected_second_is_duplicate").get<bool>();
+
+    MeshSession s{};
+    CHECK(auditPlainSession(s, our_node, ROLE_CLIENT, ch_hash, ack_id), "session setup failed");
+
+    MeshRxResult r{};
+    CHECK(s.processRx(rx.data(), rx.size(), -50.0f, 8.0f, &r), "processRx (first) returned false");
+    CHECK(r.decrypted && r.packet.from == their_node, "first copy did not decode");
+    CHECK(r.is_duplicate == exp_dup1, "is_duplicate wrong on the first copy (AUD-05)");
+    CHECK(s.pendingAckLen() == exp_first.size(), "first ACK length mismatch");
+    CHECK(std::memcmp(s.pendingAckBytes(), exp_first.data(), exp_first.size()) == 0, "first ACK bytes mismatch");
+    s.clearPendingAck();
+
+    CHECK(s.processRx(rx.data(), rx.size(), -50.0f, 8.0f, &r), "processRx (repeat) returned false");
+    CHECK(r.decrypted, "repeat did not decode");
+    CHECK(r.is_duplicate == exp_dup2, "is_duplicate wrong on the repeat (AUD-05)");
+    CHECK(!r.should_rebroadcast, "a packet addressed to us must not be relayed");
+    CHECK(s.pendingAckBytes() != nullptr,
+          "the repeat was not ACKed (AUD-05: a retransmission must be ACKed again)");
+    CHECK(s.pendingAckLen() == exp_second.size(), "second ACK length mismatch");
+    CHECK(std::memcmp(s.pendingAckBytes(), exp_second.data(), exp_second.size()) == 0,
+          "second ACK bytes mismatch (AUD-05)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-05] The pending ACK is one slot; an undrained ACK is replaced.
+static void auditPendingAckSingleSlot(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    uint8_t  ch_hash  = static_cast<uint8_t>(v.at("channel_hash_byte").get<int>());
+    uint32_t ack_id   = v.at("ack_id").get<uint32_t>();
+    auto first    = hexDecode(v.at("first_rx_frame_hex").get<std::string>());
+    auto second   = hexDecode(v.at("second_rx_frame_hex").get<std::string>());
+    auto expected = hexDecode(v.at("expected_pending_ack_frame_hex").get<std::string>());
+
+    MeshSession s{};
+    CHECK(auditPlainSession(s, our_node, ROLE_CLIENT, ch_hash, ack_id), "session setup failed");
+    MeshRxResult r{};
+    CHECK(s.processRx(first.data(), first.size(), -50.0f, 8.0f, &r) && r.decrypted, "first frame failed");
+    CHECK(s.pendingAckLen() > 0, "first frame queued no ACK");
+    CHECK(s.processRx(second.data(), second.size(), -50.0f, 8.0f, &r) && r.decrypted, "second frame failed");
+    CHECK(s.pendingAckLen() == expected.size(), "pending ACK length mismatch");
+    CHECK(std::memcmp(s.pendingAckBytes(), expected.data(), expected.size()) == 0,
+          "pending ACK is not the one for the second frame");
+
+    // A frame too short to parse also empties the slot.
+    const uint8_t runt[4] = { 0, 0, 0, 0 };
+    CHECK(!s.processRx(runt, sizeof(runt), -50.0f, 8.0f, &r), "a 4-byte frame should not parse");
+    CHECK(s.pendingAckBytes() == nullptr && s.pendingAckLen() == 0, "pending ACK survived a later processRx");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-06] ROLE_ROUTER_LATE relays strictly after every ROLE_CLIENT.
+static void auditRouterLateBackoff(const json& v, const std::string& tag, Stats& stats) {
+    MeshModemPreset preset = MODEM_LONG_FAST;
+    CHECK(presetFromString(v.at("preset").get<std::string>(), &preset), "unknown preset string");
+    float client_snr = v.at("client_snr").get<float>();
+    float late_snr   = v.at("router_late_snr").get<float>();
+    uint32_t exp_slot       = v.at("expected_slot_ms").get<uint32_t>();
+    uint32_t exp_client_min = v.at("expected_client_min_ms").get<uint32_t>();
+    uint32_t exp_client_max = v.at("expected_client_max_ms").get<uint32_t>();
+    uint32_t exp_late_min   = v.at("expected_router_late_min_ms").get<uint32_t>();
+    uint32_t exp_late_max   = v.at("expected_router_late_max_ms").get<uint32_t>();
+
+    uint32_t slot = meshSlotTimeMs(preset);
+    CHECK(slot == exp_slot, "slot time mismatch");
+    MeshDelayWindow cw = meshRebroadcastWindowMs(preset, ROLE_CLIENT, client_snr);
+    MeshDelayWindow lw = meshRebroadcastWindowMs(preset, ROLE_ROUTER_LATE, late_snr);
+    CHECK(cw.min_ms == exp_client_min, "ROLE_CLIENT window start mismatch");
+    CHECK(cw.max_ms == exp_client_max, "ROLE_CLIENT window end mismatch");
+    CHECK(lw.min_ms == exp_late_min,   "ROLE_ROUTER_LATE window start mismatch (AUD-06)");
+    CHECK(lw.max_ms == exp_late_max,   "ROLE_ROUTER_LATE window end mismatch (AUD-06)");
+    CHECK(lw.min_ms > cw.max_ms,
+          "ROLE_ROUTER_LATE window must start after the ROLE_CLIENT window ends (AUD-06)");
+
+    // The draws must stay inside the published windows, on the slot grid,
+    // and a late router must never beat a client.
+    for (int i = 0; i < 4096; ++i) {
+        uint32_t c = meshRebroadcastDelayMs(preset, ROLE_CLIENT, client_snr);
+        uint32_t l = meshRebroadcastDelayMs(preset, ROLE_ROUTER_LATE, late_snr);
+        CHECK(c >= cw.min_ms && c <= cw.max_ms && (c - cw.min_ms) % slot == 0,
+              "ROLE_CLIENT delay outside its window: " + std::to_string(c));
+        CHECK(l >= lw.min_ms && l <= lw.max_ms && (l - lw.min_ms) % slot == 0,
+              "ROLE_ROUTER_LATE delay outside its window: " + std::to_string(l));
+        CHECK(l > c, "ROLE_ROUTER_LATE delay did not exceed ROLE_CLIENT delay (AUD-06): late="
+                     + std::to_string(l) + " client=" + std::to_string(c));
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+static void auditRebroadcastWindow(const json& v, const std::string& tag, Stats& stats) {
+    MeshModemPreset preset = MODEM_LONG_FAST;
+    MeshRole        role   = ROLE_CLIENT;
+    CHECK(presetFromString(v.at("preset").get<std::string>(), &preset), "unknown preset string");
+    CHECK(roleFromString(v.at("role").get<std::string>(), &role), "unknown role string");
+    float    snr     = v.at("snr").get<float>();
+    uint32_t exp_min = v.at("expected_min_ms").get<uint32_t>();
+    uint32_t exp_max = v.at("expected_max_ms").get<uint32_t>();
+
+    MeshDelayWindow w = meshRebroadcastWindowMs(preset, role, snr);
+    CHECK(w.min_ms == exp_min, "window start mismatch: got " + std::to_string(w.min_ms));
+    CHECK(w.max_ms == exp_max, "window end mismatch: got " + std::to_string(w.max_ms));
+    for (int i = 0; i < 1024; ++i) {
+        uint32_t d = meshRebroadcastDelayMs(preset, role, snr);
+        CHECK(d >= w.min_ms && d <= w.max_ms, "delay outside its window: " + std::to_string(d));
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-07] meshBuildPacket refuses what cannot fit in one frame.
+static void auditPacketMtuBounds(const json& v, const std::string& tag, Stats& stats) {
+    size_t payload_len  = v.at("payload_len").get<size_t>();
+    bool   null_payload = v.at("null_payload").get<bool>();
+    size_t exp_len      = v.at("expected_built_len").get<size_t>();
+
+    std::vector<uint8_t> payload(payload_len, 0xA5);
+    // Oversized on purpose, so an overrun shows up as a changed canary byte
+    // rather than as undefined behavior in the test itself.
+    static uint8_t out[1024];
+    std::memset(out, 0xEE, sizeof(out));
+    size_t n = meshBuildPacket(out, 0x01020304u, 0x05060708u, 0x090A0B0Cu,
+                               3, 3, false, false, 0x42, 0, 0,
+                               null_payload ? nullptr : payload.data(), payload_len);
+    CHECK(n == exp_len, "built length mismatch (AUD-07): got " + std::to_string(n));
+    CHECK(n <= MESH_MAX_PAYLOAD, "built frame exceeds the 255-byte frame limit (AUD-07)");
+    for (size_t i = n; i < sizeof(out); ++i) {
+        CHECK(out[i] == 0xEE, "byte " + std::to_string(i) + " written past the returned length (AUD-07)");
+    }
+    if (n > 0) {
+        CHECK(n == MESH_HEADER_LEN + payload_len, "accepted frame has the wrong length");
+        for (size_t i = 0; i < payload_len; ++i) {
+            CHECK(out[MESH_HEADER_LEN + i] == 0xA5, "payload byte not copied");
+        }
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-07] The session TX builders never produce more than one frame.
+static void auditTxMtuBounds(const json& v, const std::string& tag, Stats& stats) {
+    std::string api  = v.at("api").get<std::string>();
+    size_t text_len  = v.at("text_len").get<size_t>();
+    size_t exp_len   = v.at("expected_frame_len").get<size_t>();
+
+    constexpr uint32_t kUs = 0x12345678u, kPeer = 0x87654321u;
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, kUs);
+    CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
+
+    std::vector<uint8_t> text(text_len, 'x');
+    static uint8_t out[1024];
+    std::memset(out, 0xEE, sizeof(out));
+    size_t n = 0;
+    if (api == "buildTx") {
+        n = s.buildTx(0, MESH_ADDR_BROADCAST, PORT_TEXT_MESSAGE, text.data(), text.size(),
+                      /*want_ack=*/false, /*ok_to_mqtt=*/false, out);
+    } else if (api == "buildDmTx") {
+        uint8_t peer_pub[32], peer_priv[32];
+        CHECK(s.pki.generate(), "pki.generate failed");
+        CHECK(meshGenerateKeyPair(peer_pub, peer_priv), "peer keypair generation failed");
+        CHECK(s.node_keys.setKey(kPeer, peer_pub), "could not pin the peer key");
+        g_audit_rand_value = 0x01020304u;
+        n = s.buildDmTx(kPeer, PORT_TEXT_MESSAGE, text.data(), text.size(),
+                        /*want_ack=*/false, out, auditRandFn);
+    } else {
+        CHECK(false, "unknown api: " + api);
+    }
+    CHECK(n == exp_len, "frame length mismatch (AUD-07): got " + std::to_string(n));
+    CHECK(n <= MESH_MAX_PAYLOAD, "frame exceeds the 255-byte frame limit (AUD-07)");
+    for (size_t i = n; i < sizeof(out); ++i) {
+        CHECK(out[i] == 0xEE, "byte " + std::to_string(i) + " written past the returned length (AUD-07)");
+    }
+    if (n > 0) {
+        MeshRxPacket p{};
+        CHECK(meshParsePacket(out, n, &p), "built frame does not parse");
+        CHECK(p.payload_len == n - MESH_HEADER_LEN, "built frame payload_len mismatch");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+static void auditPkiMtuBounds(const json& v, const std::string& tag, Stats& stats) {
+    size_t plain_len = v.at("plaintext_len").get<size_t>();
+    auto our_priv    = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto their_pub   = hexDecode(v.at("their_public_hex").get<std::string>());
+    size_t exp_len   = v.at("expected_encrypted_len").get<size_t>();
+    CHECK(our_priv.size() == 32 && their_pub.size() == 32, "keys must be 32 bytes");
+
+    std::vector<uint8_t> plain(plain_len, 0x5A);
+    static uint8_t out[1024];
+    std::memset(out, 0xEE, sizeof(out));
+    g_audit_rand_value = 0x0A0B0C0Du;
+    size_t n = meshPkiEncrypt(our_priv.data(), their_pub.data(), 1, 2,
+                              plain.data(), plain.size(), out, auditRandFn);
+    CHECK(n == exp_len, "encrypted length mismatch (AUD-07): got " + std::to_string(n));
+    CHECK(n <= MESH_MAX_FRAME_PAYLOAD, "PKI output exceeds one frame's payload (AUD-07)");
+    for (size_t i = n; i < sizeof(out); ++i) {
+        CHECK(out[i] == 0xEE, "byte " + std::to_string(i) + " written past the returned length (AUD-07)");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-08] Oversized bytes fields are rejected, not truncated.
+static void auditOversizedData(const json& v, const std::string& tag, Stats& stats) {
+    size_t payload_len = v.at("data_payload_len").get<size_t>();
+    auto   enc         = hexDecode(v.at("encoded_hex").get<std::string>());
+    bool   exp_ok      = v.at("expected_decode_succeeds").get<bool>();
+
+    MeshData d{};
+    bool got = meshDecodeData(enc.data(), enc.size(), &d);
+    CHECK(got == exp_ok, "decode result mismatch (AUD-08: oversized payload must be rejected, not truncated)");
+    CHECK(meshValidateData(enc.data(), enc.size()) == exp_ok, "meshValidateData disagrees with meshDecodeData");
+    if (exp_ok) {
+        CHECK(d.payload_len == payload_len, "decoded payload_len mismatch");
+        for (size_t i = 0; i < payload_len; ++i) CHECK(d.payload[i] == 0x41, "decoded payload byte mismatch");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+static void auditOversizedUserKey(const json& v, const std::string& tag, Stats& stats) {
+    size_t key_len  = v.at("pubkey_len").get<size_t>();
+    auto   enc      = hexDecode(v.at("encoded_hex").get<std::string>());
+    bool   exp_ok   = v.at("expected_decode_succeeds").get<bool>();
+    int    exp_klen = v.at("expected_public_key_len").get<int>();
+
+    MeshUser u{};
+    bool got = meshDecodeUser(enc.data(), enc.size(), &u);
+    CHECK(got == exp_ok, "decode result mismatch (AUD-08: oversized public_key must be rejected, not truncated)");
+    // On rejection the vector states 0: no key is reported at all.
+    CHECK(u.public_key_len == exp_klen, "public_key_len mismatch");
+    if (exp_ok) {
+        CHECK(static_cast<size_t>(u.public_key_len) == key_len, "public_key_len differs from the encoded length");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-09] Secondary-channel PSK: empty inherits, {0x00} does not, and
+// registration order does not matter.
+static void auditSecondaryPsk(const json& v, const std::string& tag, Stats& stats) {
+    std::string primary_name   = v.at("primary_name").get<std::string>();
+    auto        primary_psk    = hexDecode(v.at("primary_psk_hex").get<std::string>());
+    std::string secondary_name = v.at("secondary_name").get<std::string>();
+    auto        secondary_psk  = hexDecode(v.at("secondary_raw_psk_hex").get<std::string>());
+    bool        secondary_first = v.at("add_secondary_first").get<bool>();
+    int         exp_len        = v.at("expected_secondary_key_len").get<int>();
+    auto        exp_key        = hexDecode(v.at("expected_secondary_key_hex").get<std::string>());
+    uint8_t     exp_hash       = static_cast<uint8_t>(v.at("expected_secondary_hash_byte").get<int>());
+    CHECK(exp_key.size() == 32, "expected_secondary_key_hex must be 32 bytes");
+
+    MeshChannelTable t;
+    t.init(MODEM_LONG_FAST);
+    auto add = [&t](const std::string& name, const std::vector<uint8_t>& psk, bool primary) {
+        return t.addChannel(name.c_str(), psk.empty() ? nullptr : psk.data(),
+                            static_cast<uint8_t>(psk.size()), primary);
+    };
+    int sec = -1, prim = -1;
+    if (secondary_first) {
+        sec  = add(secondary_name, secondary_psk, false);
+        prim = add(primary_name, primary_psk, true);
+    } else {
+        prim = add(primary_name, primary_psk, true);
+        sec  = add(secondary_name, secondary_psk, false);
+    }
+    CHECK(sec >= 0 && prim >= 0, "addChannel failed");
+
+    const MeshChannel& ch = t.channels[sec];
+    CHECK(static_cast<int>(ch.key.length) == exp_len,
+          "secondary key length mismatch (AUD-09): got " + std::to_string(ch.key.length));
+    CHECK(std::memcmp(ch.key.bytes, exp_key.data(), 32) == 0, "secondary key bytes mismatch (AUD-09)");
+    CHECK(ch.hash == exp_hash, "secondary channel hash mismatch (AUD-09)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [AUD-10] A key length other than 0, 16 or 32 is an error.
+static void auditInvalidCtrKeyLen(const json& v, const std::string& tag, Stats& stats) {
+    int  key_len       = v.at("invalid_key_len").get<int>();
+    bool exp_ok        = v.at("expected_crypt_succeeds").get<bool>();
+    bool exp_unchanged = v.at("expected_data_unchanged").get<bool>();
+
+    MeshCryptoKey key{};
+    std::memset(key.bytes, 0x11, sizeof(key.bytes));
+    key.length = static_cast<int8_t>(key_len);
+
+    uint8_t data[16], orig[16];
+    for (int i = 0; i < 16; ++i) data[i] = orig[i] = static_cast<uint8_t>(i + 1);
+
+    bool enc = meshEncrypt(&key, 0x11111111u, 0x22222222u, data, sizeof(data));
+    CHECK(enc == exp_ok, "meshEncrypt result mismatch (AUD-10: invalid key length must be rejected)");
+    CHECK((std::memcmp(data, orig, sizeof(data)) == 0) == exp_unchanged,
+          "data buffer state mismatch after a rejected key (AUD-10)");
+    bool dec = meshDecrypt(&key, 0x11111111u, 0x22222222u, data, sizeof(data));
+    CHECK(dec == exp_ok, "meshDecrypt result mismatch (AUD-10)");
+    CHECK(meshKeyLengthValid(key.length) == exp_ok, "meshKeyLengthValid disagrees");
+
+    // The channel hash must not read past the 32-byte key buffer either.
+    MeshCryptoKey full{};
+    std::memset(full.bytes, 0x11, sizeof(full.bytes));
+    full.length = 32;
+    if (key_len > 32) {
+        CHECK(meshComputeChannelHash("x", &key) == meshComputeChannelHash("x", &full),
+              "channel hash read past the key buffer (AUD-10)");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [VAL-1] A length varint near 2^64 must be rejected by every decoder.
+static void auditLengthOverflow(const json& v, const std::string& tag, Stats& stats) {
+    std::string decoder = v.at("decoder").get<std::string>();
+    auto        enc     = hexDecode(v.at("encoded_hex").get<std::string>());
+    bool        exp_ok  = v.at("expected_decode_succeeds").get<bool>();
+
+#if RUNNER_HAVE_ALARM
+    alarm(20);   // the bug this guards against is a decode that never returns
+#endif
+    bool got = false;
+    bool known = true;
+    if (decoder == "data")           { MeshData m{};      got = meshDecodeData(enc.data(), enc.size(), &m); }
+    else if (decoder == "user")      { MeshUser m{};      got = meshDecodeUser(enc.data(), enc.size(), &m); }
+    else if (decoder == "position")  { MeshPosition m{};  got = meshDecodePosition(enc.data(), enc.size(), &m); }
+    else if (decoder == "telemetry") { MeshTelemetry m{}; got = meshDecodeTelemetry(enc.data(), enc.size(), &m); }
+    else if (decoder == "routing")   { MeshRouting m{};   got = meshDecodeRouting(enc.data(), enc.size(), &m); }
+    else                             { known = false; }
+#if RUNNER_HAVE_ALARM
+    alarm(0);
+#endif
+    CHECK(known, "unknown decoder: " + decoder);
+    CHECK(got == exp_ok, "decode result mismatch (VAL-1: an out-of-range length must be rejected)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [VAL-1] The cursor primitives themselves must refuse an out-of-range
+// length. The bytes are copied into a larger zeroed buffer and the cursor is
+// told the real length, so a regression that over-reads stays inside memory
+// this test owns and shows up as a wrong result instead of a crash.
+static void auditCursorLengthOverflow(const json& v, const std::string& tag, Stats& stats) {
+    std::string prim  = v.at("primitive").get<std::string>();
+    auto        enc   = hexDecode(v.at("encoded_hex").get<std::string>());
+    bool        exp_ok        = v.at("expected_succeeds").get<bool>();
+    size_t      exp_remaining = v.at("expected_remaining_after").get<size_t>();
+
+    static uint8_t arena[1024];
+    std::memset(arena, 0, sizeof(arena));
+    CHECK(enc.size() <= 64, "vector too long for this handler");
+    std::memcpy(arena, enc.data(), enc.size());
+    PbCursor c = pbCursor(arena, enc.size());
+
+    uint8_t out[300];
+    char    str[300];
+    size_t  n = 0;
+    bool got = false, known = true;
+    if      (prim == "readBytes")           got = c.readBytes(out, sizeof(out), &n);
+    else if (prim == "readBytesStrict")     got = c.readBytesStrict(out, sizeof(out), &n);
+    else if (prim == "readString")          got = c.readString(str, sizeof(str), &n);
+    else if (prim == "readLengthDelimited") { PbCursor sub{}; got = c.readLengthDelimited(&sub); }
+    else if (prim == "skipField")           got = c.skipField(2);
+    else                                    known = false;
+    CHECK(known, "unknown primitive: " + prim);
+    CHECK(got == exp_ok, "result mismatch (VAL-1: length must be checked against the bytes remaining)");
+    CHECK(c.pos <= c.len, "cursor moved past the end of the buffer (VAL-1)");
+    CHECK(c.remaining() == exp_remaining,
+          "bytes remaining after the call mismatch (VAL-1): got " + std::to_string(c.remaining()));
+
+    ok(tag); ++stats.passed;
+}
+
+static void runAuditFindings(const json& j, Stats& stats) {
+    for (const auto& v : j.at("vectors")) {
+        std::string tag  = "audit_findings:" + v.at("name").get<std::string>();
+        std::string kind = v.at("kind").get<std::string>();
+
+        if      (kind == "multihop_ack")                auditMultihopAck(v, tag, stats);
+        else if (kind == "ack_hop_budget")              auditAckHopBudget(v, tag, stats);
+        else if (kind == "pki_ack_hop_budget")          auditPkiAckHopBudget(v, tag, stats);
+        else if (kind == "blind_rebroadcast")           auditBlindRebroadcast(v, tag, stats);
+        else if (kind == "tofu_key_pinning")            auditTofuKeyPinning(v, tag, stats);
+        else if (kind == "tofu_nodeinfo_spoof")         auditTofuNodeinfoSpoof(v, tag, stats);
+        else if (kind == "relay_node_tag")              auditRelayNodeTag(v, tag, stats);
+        else if (kind == "relay_refused")               auditRelayRefused(v, tag, stats);
+        else if (kind == "duplicate_want_ack_reack")    auditDuplicateWantAckReack(v, tag, stats);
+        else if (kind == "pending_ack_single_slot")     auditPendingAckSingleSlot(v, tag, stats);
+        else if (kind == "router_late_backoff")         auditRouterLateBackoff(v, tag, stats);
+        else if (kind == "rebroadcast_window")          auditRebroadcastWindow(v, tag, stats);
+        else if (kind == "packet_mtu_bounds")           auditPacketMtuBounds(v, tag, stats);
+        else if (kind == "tx_mtu_bounds")               auditTxMtuBounds(v, tag, stats);
+        else if (kind == "pki_mtu_bounds")              auditPkiMtuBounds(v, tag, stats);
+        else if (kind == "protobuf_oversized_data")     auditOversizedData(v, tag, stats);
+        else if (kind == "protobuf_oversized_user_key") auditOversizedUserKey(v, tag, stats);
+        else if (kind == "secondary_zero_psk")          auditSecondaryPsk(v, tag, stats);
+        else if (kind == "invalid_ctr_key_len")         auditInvalidCtrKeyLen(v, tag, stats);
+        else if (kind == "protobuf_length_overflow")    auditLengthOverflow(v, tag, stats);
+        else if (kind == "pb_cursor_length_overflow")   auditCursorLengthOverflow(v, tag, stats);
+        else { fail(tag, "unknown vector kind: " + kind); ++stats.failed; }
+    }
 }
 
 // ---------- dispatcher -------------------------------------------------------
@@ -1010,9 +1822,12 @@ static void runFile(const fs::path& path, Stats& stats) {
     else if (name == "packet_history.json")       runPacketHistory(j, stats);
     else if (name == "rebroadcast.json")          runRebroadcast(j, stats);
     else if (name == "ack_round_trip.json")       runAckRoundTrip(j, stats);
+    else if (name == "audit_findings.json")       runAuditFindings(j, stats);
     else {
-        std::printf("SKIP %s  (handler not yet wired)\n", name.c_str());
-        ++stats.skipped;
+        // No handler means the vectors in this file were never checked.
+        // That is a failure, not something to skip past.
+        std::printf("FAIL %s  reason=no handler wired for this vector file\n", name.c_str());
+        ++stats.failed;
     }
 }
 
@@ -1033,5 +1848,9 @@ int main(int argc, char** argv) {
 
     std::printf("\n%d passed, %d failed, %d skipped\n",
                 stats.passed, stats.failed, stats.skipped);
-    return stats.failed == 0 ? 0 : 1;
+    if (stats.passed == 0) {
+        std::fprintf(stderr, "no vectors were run from %s\n", dir.string().c_str());
+        return 2;
+    }
+    return (stats.failed == 0 && stats.skipped == 0) ? 0 : 1;
 }

@@ -26,6 +26,7 @@
 #include "meshy_config.h"
 #include "meshy_packet.h"
 #include "meshy_pb.h"        // MeshData, MeshUser, MeshPortNum
+#include "meshy_crypto.h"    // meshy_detail::secureZero
 #include "meshy_internal_mbedtls_compat.h"
 #include <cstdint>
 #include <cstddef>
@@ -51,6 +52,12 @@
 #define MESH_PKI_KEY_SIZE   32
 #define MESH_PKI_CCM_L      2
 #define MESH_PKI_NONCE_LEN  13
+
+// Largest plaintext that still fits in one frame once the 12 bytes of PKI
+// overhead are added: 239 - 12 = 227. meshPkiEncrypt refuses anything
+// longer, so its output never exceeds MESH_MAX_FRAME_PAYLOAD. [AUD-07]
+constexpr size_t MESH_PKI_MAX_PLAINTEXT = MESH_MAX_FRAME_PAYLOAD - MESH_PKI_OVERHEAD;
+static_assert(MESH_PKI_MAX_PLAINTEXT == 227, "expected 227-byte PKI plaintext window");
 
 #ifndef MESH_MAX_NODE_KEYS
 #define MESH_MAX_NODE_KEYS 64
@@ -85,6 +92,22 @@ static inline PkiRngState& pkiRngState() {
     }
     return s;
 }
+
+// Draw 32 random bits from the library DRBG. Returns false if the DRBG is
+// unavailable or the draw fails; *out is then untouched. Failure is
+// reported out of band on purpose: every 32-bit value, 0 included, is a
+// legitimate draw, so no value can double as an error sentinel. [AUD-11]
+static inline bool pkiRandomU32(uint32_t* out) {
+    if (out == nullptr) return false;
+    auto& rng = pkiRngState();
+    if (!rng.initialized) return false;
+    unsigned char b[4];
+    if (mbedtls_ctr_drbg_random(&rng.drbg, b, sizeof(b)) != 0) return false;
+    *out = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+    return true;
+}
+#else
+static inline bool pkiRandomU32(uint32_t* out) { (void)out; return false; }
 #endif
 
 // RFC 7748 scalar clamp for x25519. Idempotent; applying twice is a no-op.
@@ -107,6 +130,8 @@ static inline void meshSHA256InPlace(uint8_t* data, size_t len) {
     mesh_sha256_oneshot(data, len, digest);
     // Caller passes a 32-byte buffer per the spec contract.
     std::memcpy(data, digest, 32);
+    // On the PKI path this digest is the derived AES key. [AUD-11]
+    meshy_detail::secureZero(digest, sizeof(digest));
 }
 
 // ---------- x25519 -----------------------------------------------------------
@@ -126,16 +151,16 @@ static inline bool meshX25519DH(const uint8_t our_priv[32],
     mbedtls_mpi_init(&z);
     mbedtls_ecp_point_init(&Q);
 
+    // Clamp scalar before loading. mbedtls 2.x does not clamp internally
+    // for compute_shared; clamp is idempotent on already-clamped scalars
+    // (which mbedtls 3.x may produce on its own).
+    uint8_t clamped[32];
+    std::memcpy(clamped, our_priv, 32);
+    meshy_detail::x25519Clamp(clamped);
+
     bool ok = false;
     do {
         if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519) != 0) break;
-
-        // Clamp scalar before loading. mbedtls 2.x does not clamp internally
-        // for compute_shared; clamp is idempotent on already-clamped scalars
-        // (which mbedtls 3.x may produce on its own).
-        uint8_t clamped[32];
-        std::memcpy(clamped, our_priv, 32);
-        meshy_detail::x25519Clamp(clamped);
 
         if (mbedtls_mpi_read_binary_le(&d, clamped, 32) != 0) break;
         if (mbedtls_ecp_point_read_binary(&grp, &Q, their_pub, 32) != 0) break;
@@ -147,6 +172,11 @@ static inline bool meshX25519DH(const uint8_t our_priv[32],
         if (mbedtls_mpi_write_binary_le(&z, shared_out, 32) != 0) break;
         ok = true;
     } while (0);
+
+    // [AUD-11]: the clamped scalar is the private key. mbedtls wipes its own
+    // mpi and point storage in the *_free calls below.
+    meshy_detail::secureZero(clamped, sizeof(clamped));
+    if (!ok) meshy_detail::secureZero(shared_out, 32);
 
     mbedtls_ecp_point_free(&Q);
     mbedtls_mpi_free(&z);
@@ -203,6 +233,7 @@ static inline bool x25519PublicFromPrivate(const uint8_t private_key[32],
         if (olen != 32) break;
         ok = true;
     } while (0);
+    secureZero(clamped, sizeof(clamped));   // [AUD-11]
     mbedtls_ecp_point_free(&Q);
     mbedtls_mpi_free(&d);
     mbedtls_ecp_group_free(&grp);
@@ -301,16 +332,25 @@ static inline bool meshCcmDecrypt(const uint8_t key[32], const uint8_t nonce[16]
 
 // ---------- High-level encrypt / decrypt -------------------------------------
 
-static inline size_t meshPkiEncrypt(const uint8_t our_priv[32], const uint8_t their_pub[32],
-                                    uint32_t from_node, uint32_t packet_id,
-                                    const uint8_t* plaintext, size_t plain_len,
-                                    uint8_t* out, uint32_t (*rand_fn)(void)) {
-    if (out == nullptr || rand_fn == nullptr) return 0;
+namespace meshy_detail {
+
+// Core of meshPkiEncrypt with the extra nonce passed as a value. Callers
+// that draw the nonce themselves (the session's auto-ACK path) use this so
+// an RNG failure is handled before any encryption happens. [AUD-11]
+static inline size_t pkiEncryptWithExtraNonce(const uint8_t our_priv[32],
+                                              const uint8_t their_pub[32],
+                                              uint32_t from_node, uint32_t packet_id,
+                                              const uint8_t* plaintext, size_t plain_len,
+                                              uint8_t* out, uint32_t extra_nonce) {
+    if (out == nullptr) return 0;
+    if (plain_len > MESH_PKI_MAX_PLAINTEXT) return 0;        // [AUD-07]
+    if (plain_len > 0 && plaintext == nullptr) return 0;
 
     uint8_t shared_key[32];
-    if (!meshDeriveSharedKey(our_priv, their_pub, shared_key)) return 0;
-
-    uint32_t extra_nonce = rand_fn();
+    if (!meshDeriveSharedKey(our_priv, their_pub, shared_key)) {
+        secureZero(shared_key, sizeof(shared_key));
+        return 0;
+    }
 
     uint8_t nonce[16];
     meshBuildPkiNonce(nonce, from_node, packet_id, extra_nonce);
@@ -319,22 +359,55 @@ static inline size_t meshPkiEncrypt(const uint8_t our_priv[32], const uint8_t th
     uint8_t* tag_dst    = out + plain_len;
     uint8_t* extra_dst  = out + plain_len + MESH_PKI_TAG_SIZE;
 
-    if (!meshCcmEncrypt(shared_key, nonce,
-                        plaintext, plain_len,
-                        cipher_dst,
-                        tag_dst, MESH_PKI_TAG_SIZE)) {
-        return 0;
-    }
+    bool ok = meshCcmEncrypt(shared_key, nonce,
+                             plaintext, plain_len,
+                             cipher_dst,
+                             tag_dst, MESH_PKI_TAG_SIZE);
+    secureZero(shared_key, sizeof(shared_key));              // [AUD-11]
+    if (!ok) return 0;
+
     meshWriteU32LE(extra_dst, extra_nonce);
     return plain_len + MESH_PKI_OVERHEAD;
 }
 
+} // namespace meshy_detail
+
+// Encrypts `plaintext` for `their_pub` and writes
+// [ciphertext][tag(8)][extra_nonce(4 LE)] to `out`, which must have room for
+// plain_len + MESH_PKI_OVERHEAD bytes. Returns that length, or 0 on error.
+//
+// [AUD-07]: plain_len may be at most MESH_PKI_MAX_PLAINTEXT (227); a longer
+// plaintext cannot fit in one frame and is refused.
+//
+// [AUD-11]: rand_fn supplies the extra nonce and has no way to report
+// failure. Every return value, 0 included, is used as drawn, so it must
+// come from an RNG that is known to be working. The session's own auto-ACK
+// path does not go through rand_fn; it draws from the library DRBG and
+// drops the ACK if that draw fails.
+static inline size_t meshPkiEncrypt(const uint8_t our_priv[32], const uint8_t their_pub[32],
+                                    uint32_t from_node, uint32_t packet_id,
+                                    const uint8_t* plaintext, size_t plain_len,
+                                    uint8_t* out, uint32_t (*rand_fn)(void)) {
+    if (out == nullptr || rand_fn == nullptr) return 0;
+    if (plain_len > MESH_PKI_MAX_PLAINTEXT) return 0;
+    return meshy_detail::pkiEncryptWithExtraNonce(our_priv, their_pub,
+                                                  from_node, packet_id,
+                                                  plaintext, plain_len,
+                                                  out, rand_fn());
+}
+
+// Inverse of meshPkiEncrypt. `plaintext_out` must have room for
+// encrypted_len - MESH_PKI_OVERHEAD bytes. Returns the plaintext length, or
+// 0 if the input is malformed or fails authentication. An input longer than
+// one frame's payload (MESH_MAX_FRAME_PAYLOAD) cannot be genuine and is
+// refused.
 static inline size_t meshPkiDecrypt(const uint8_t our_priv[32], const uint8_t their_pub[32],
                                     uint32_t from_node, uint32_t packet_id,
                                     const uint8_t* encrypted, size_t encrypted_len,
                                     uint8_t* plaintext_out) {
     if (encrypted == nullptr || plaintext_out == nullptr) return 0;
     if (encrypted_len <= MESH_PKI_OVERHEAD) return 0;
+    if (encrypted_len > MESH_MAX_FRAME_PAYLOAD) return 0;
     size_t cipher_len = encrypted_len - MESH_PKI_OVERHEAD;
 
     const uint8_t* tag_in  = encrypted + cipher_len;
@@ -342,18 +415,20 @@ static inline size_t meshPkiDecrypt(const uint8_t our_priv[32], const uint8_t th
     uint32_t extra_nonce = meshReadU32LE(extra_in);
 
     uint8_t shared_key[32];
-    if (!meshDeriveSharedKey(our_priv, their_pub, shared_key)) return 0;
+    if (!meshDeriveSharedKey(our_priv, their_pub, shared_key)) {
+        meshy_detail::secureZero(shared_key, sizeof(shared_key));
+        return 0;
+    }
 
     uint8_t nonce[16];
     meshBuildPkiNonce(nonce, from_node, packet_id, extra_nonce);
 
-    if (!meshCcmDecrypt(shared_key, nonce,
-                        encrypted, cipher_len,
-                        tag_in, MESH_PKI_TAG_SIZE,
-                        plaintext_out)) {
-        return 0;
-    }
-    return cipher_len;
+    bool ok = meshCcmDecrypt(shared_key, nonce,
+                             encrypted, cipher_len,
+                             tag_in, MESH_PKI_TAG_SIZE,
+                             plaintext_out);
+    meshy_detail::secureZero(shared_key, sizeof(shared_key));   // [AUD-11]
+    return ok ? cipher_len : 0;
 }
 
 // ---------- Identity / node-key store ---------------------------------------
@@ -364,6 +439,25 @@ struct MeshNodeKey {
     bool     has_key;
 };
 
+// Outcome of offering a key to MeshNodeKeyStore::pinKey.
+enum MeshKeyPinResult : uint8_t {
+    MESH_KEY_PIN_STORED    = 0,   // no key was held for this node; this one is now pinned
+    MESH_KEY_PIN_UNCHANGED = 1,   // the same key was already pinned
+    MESH_KEY_PIN_CONFLICT  = 2,   // a different key is pinned; the store was not changed
+    MESH_KEY_PIN_INVALID   = 3,   // null key pointer
+};
+
+// NodeNum -> x25519 public key, trust on first use. [AUD-03]
+//
+// The first key offered for a node is pinned. A later, different key for
+// the same node is refused: NODEINFO is not authenticated, so anyone on a
+// shared channel can broadcast one that claims another node's number, and
+// accepting it would redirect that node's DMs to the forger. A peer that
+// really did change its key (reflash, factory reset) has to be re-admitted
+// by the application with replaceKey() or removeKey().
+//
+// Capacity is MESH_MAX_NODE_KEYS. When the store is full a newly pinned
+// node evicts the oldest entry (FIFO).
 struct MeshNodeKeyStore {
     MeshNodeKey entries[MESH_MAX_NODE_KEYS];
     size_t      count;
@@ -373,43 +467,85 @@ struct MeshNodeKeyStore {
         count = 0;
     }
 
-    // FIFO eviction when full: drop slot 0, shift down, append.
-    bool setKey(uint32_t node_num, const uint8_t pubkey[32]) {
-        if (pubkey == nullptr) return false;
+    // Trust-on-first-use insert. Never overwrites a different pinned key.
+    MeshKeyPinResult pinKey(uint32_t node_num, const uint8_t pubkey[32]) {
+        if (pubkey == nullptr) return MESH_KEY_PIN_INVALID;
 
-        // Update existing entry if present.
-        for (size_t i = 0; i < count; ++i) {
-            if (entries[i].has_key && entries[i].node_num == node_num) {
-                std::memcpy(entries[i].public_key, pubkey, 32);
-                return true;
-            }
+        int idx = indexOf(node_num);
+        if (idx >= 0) {
+            return (std::memcmp(entries[idx].public_key, pubkey, 32) == 0)
+                 ? MESH_KEY_PIN_UNCHANGED
+                 : MESH_KEY_PIN_CONFLICT;
         }
+        append(node_num, pubkey);
+        return MESH_KEY_PIN_STORED;
+    }
 
-        if (count < MESH_MAX_NODE_KEYS) {
-            entries[count].node_num = node_num;
-            std::memcpy(entries[count].public_key, pubkey, 32);
-            entries[count].has_key = true;
-            ++count;
+    // Trust-on-first-use insert, as a bool: true if `pubkey` is now (or
+    // already was) the pinned key for node_num; false if a different key is
+    // pinned or pubkey is null. The store is unchanged when this returns
+    // false. Before 1.1 this overwrote the stored key unconditionally; use
+    // replaceKey() where that is what you mean.
+    bool setKey(uint32_t node_num, const uint8_t pubkey[32]) {
+        MeshKeyPinResult r = pinKey(node_num, pubkey);
+        return r == MESH_KEY_PIN_STORED || r == MESH_KEY_PIN_UNCHANGED;
+    }
+
+    // Deliberate overwrite, for a peer the application has re-verified.
+    // Inserts if the node has no key yet. Returns false only for a null key.
+    bool replaceKey(uint32_t node_num, const uint8_t pubkey[32]) {
+        if (pubkey == nullptr) return false;
+        int idx = indexOf(node_num);
+        if (idx >= 0) {
+            std::memcpy(entries[idx].public_key, pubkey, 32);
             return true;
         }
+        append(node_num, pubkey);
+        return true;
+    }
 
-        // Evict slot 0, shift everything down, append at the end.
-        for (size_t i = 1; i < MESH_MAX_NODE_KEYS; ++i) {
+    // Forget a node's key so the next key offered for it is pinned afresh.
+    // Returns true if an entry was removed.
+    bool removeKey(uint32_t node_num) {
+        int idx = indexOf(node_num);
+        if (idx < 0) return false;
+        for (size_t i = static_cast<size_t>(idx) + 1; i < count; ++i) {
             entries[i - 1] = entries[i];
         }
-        entries[MESH_MAX_NODE_KEYS - 1].node_num = node_num;
-        std::memcpy(entries[MESH_MAX_NODE_KEYS - 1].public_key, pubkey, 32);
-        entries[MESH_MAX_NODE_KEYS - 1].has_key = true;
+        --count;
+        std::memset(&entries[count], 0, sizeof(entries[count]));
         return true;
     }
 
     const uint8_t* getKey(uint32_t node_num) const {
+        int idx = indexOf(node_num);
+        return (idx >= 0) ? entries[idx].public_key : nullptr;
+    }
+
+    bool hasKey(uint32_t node_num) const { return indexOf(node_num) >= 0; }
+
+private:
+    int indexOf(uint32_t node_num) const {
         for (size_t i = 0; i < count; ++i) {
             if (entries[i].has_key && entries[i].node_num == node_num) {
-                return entries[i].public_key;
+                return static_cast<int>(i);
             }
         }
-        return nullptr;
+        return -1;
+    }
+
+    // Append a new entry; when full, drop slot 0 and shift down first.
+    void append(uint32_t node_num, const uint8_t pubkey[32]) {
+        if (count >= MESH_MAX_NODE_KEYS) {
+            for (size_t i = 1; i < MESH_MAX_NODE_KEYS; ++i) {
+                entries[i - 1] = entries[i];
+            }
+            count = MESH_MAX_NODE_KEYS - 1;
+        }
+        entries[count].node_num = node_num;
+        std::memcpy(entries[count].public_key, pubkey, 32);
+        entries[count].has_key = true;
+        ++count;
     }
 };
 
@@ -464,16 +600,27 @@ static inline size_t meshTryPkiDecrypt(const MeshRxPacket* p,
                           out_plaintext);
 }
 
-// On NODEINFO RX, decode the embedded User and cache its public key (if 32B).
+// On NODEINFO RX, decode the embedded User and pin its public key (if 32B).
+// Returns true if that key is now, or already was, the pinned key for the
+// sender.
+//
+// [AUD-03]: trust on first use. If the sender already has a different key
+// pinned, the store is left alone, the function returns false, and
+// *key_mismatch (when non-null) is set to true so the caller can tell the
+// user. key_mismatch is set to false in every other case.
 static inline bool meshLearnNodeKey(const MeshRxPacket* p,
                                     const MeshData* d,
-                                    MeshNodeKeyStore* store) {
+                                    MeshNodeKeyStore* store,
+                                    bool* key_mismatch = nullptr) {
+    if (key_mismatch != nullptr) *key_mismatch = false;
     if (p == nullptr || d == nullptr || store == nullptr) return false;
     if (d->portnum != PORT_NODEINFO) return false;
     MeshUser u;
     if (!meshDecodeUser(d->payload, d->payload_len, &u)) return false;
     if (u.public_key_len != 32) return false;
-    return store->setKey(p->from, u.public_key);
+    MeshKeyPinResult r = store->pinKey(p->from, u.public_key);
+    if (r == MESH_KEY_PIN_CONFLICT && key_mismatch != nullptr) *key_mismatch = true;
+    return r == MESH_KEY_PIN_STORED || r == MESH_KEY_PIN_UNCHANGED;
 }
 
 #endif // MESHY_PKI_H

@@ -49,6 +49,11 @@ static_assert(sizeof(MeshPacketHeader) == 16,
 constexpr size_t MESH_RX_PAYLOAD_CAPACITY = MESH_MAX_PAYLOAD - MESH_HEADER_LEN;
 static_assert(MESH_RX_PAYLOAD_CAPACITY == 239, "expected 239-byte rx payload window");
 
+// The same bound seen from the TX side: the most payload bytes that fit
+// behind the header in one frame. meshBuildPacket refuses anything larger.
+// [AUD-07]
+constexpr size_t MESH_MAX_FRAME_PAYLOAD = MESH_RX_PAYLOAD_CAPACITY;
+
 struct MeshRxPacket {
     uint32_t to;
     uint32_t from;
@@ -124,6 +129,14 @@ static inline bool meshParsePacket(const uint8_t* raw, size_t len, MeshRxPacket*
     return true;
 }
 
+// Builds a frame into `out` and returns its length, or 0 on error. `out` must
+// have room for MESH_HEADER_LEN + payload_len bytes; MESH_MAX_PAYLOAD (255)
+// always suffices.
+//
+// [AUD-07]: a payload longer than MESH_MAX_FRAME_PAYLOAD (239) cannot go on
+// the air in one frame, so it is refused and nothing is written. A null
+// payload with a non-zero length is refused for the same reason: the
+// returned length would cover bytes that were never written.
 static inline size_t meshBuildPacket(uint8_t* out,
                                      uint32_t to, uint32_t from, uint32_t id,
                                      uint8_t hop_limit, uint8_t hop_start,
@@ -132,6 +145,8 @@ static inline size_t meshBuildPacket(uint8_t* out,
                                      uint8_t next_hop, uint8_t relay_node,
                                      const uint8_t* payload, size_t payload_len) {
     if (out == nullptr) return 0;
+    if (payload_len > MESH_MAX_FRAME_PAYLOAD) return 0;
+    if (payload_len > 0 && payload == nullptr) return 0;
 
     meshWriteU32LE(out + 0, to);
     meshWriteU32LE(out + 4, from);
@@ -149,7 +164,7 @@ static inline size_t meshBuildPacket(uint8_t* out,
     out[14] = next_hop;
     out[15] = relay_node;
 
-    if (payload_len > 0 && payload != nullptr) {
+    if (payload_len > 0) {
         std::memcpy(out + MESH_HEADER_LEN, payload, payload_len);
     }
     return MESH_HEADER_LEN + payload_len;

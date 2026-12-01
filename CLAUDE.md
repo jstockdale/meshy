@@ -37,9 +37,18 @@ have, stop and ask the user. Don't route around the hook.
 ## Build and test
 
 ```sh
-make test       # 136 conformance vectors; expect "136 passed, 0 failed, 0 skipped"
-make examples   # three demo programs in examples/build/
+make test       # 243 conformance vectors; expect "243 passed, 0 failed, 0 skipped"
+make examples   # four demo programs in examples/build/
+make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
+make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default
 ```
+
+`make check` is what to run before opening a pull request. Its parts:
+`make headers` (each header compiles alone, two source files link, the
+deprecated API warns), `make tamper` (changing any `expected...` value in
+any vector must fail the runner), `make mutation` (putting a known bug
+back into the headers must fail a vector) and `make fuzz-replay` (the
+checked-in fuzz corpus under ASan and UBSan).
 
 Desktop deps: `libmbedtls-dev` (2.28+ or 3.x) and `nlohmann-json3-dev`.
 CMake works too: `cmake -S . -B build && cmake --build build && ctest
@@ -47,12 +56,20 @@ CMake works too: `cmake -S . -B build && cmake --build build && ctest
 `MESHY_BUILD_EXAMPLES` (off).
 
 CI (`.github/workflows/ci.yml`) runs gcc and clang with `-Werror`, an
-mbedtls 3.x build in an Ubuntu 26.04 container,
-ASan + UBSan, a CMake install plus `find_package(meshy)` consumer, a
-tamper test proving the runner fails on a wrong vector, an
-upstream-identifier grep, a `VERSION` / `idf_component.yml` sync
-check, and a codemod no-op check. Keep all of it green; a regression
-in any of those is a bug to fix, not a check to relax.
+mbedtls 3.x build in an Ubuntu 26.04 container, an ESP-IDF v5.4.1 build
+of `tests/idf_smoke` for esp32p4 and esp32s3, ASan + UBSan, a libFuzzer
+run, a CMake install plus `find_package(meshy)` consumer, everything in
+`make check`, runner strictness tests (`tests/test_runner.sh`), a docs
+sync check (`tests/check_docs.sh`: vector counts, versions, example
+lists, deprecated symbols covered in the migration guide), an
+upstream-identifier grep, and a codemod no-op check.
+`.github/workflows/release.yml` runs the same suite on a version tag and
+checks that the tag, `VERSION`, `idf_component.yml` and `CHANGELOG.md`
+agree. Keep all of it green; a regression in any of those is a bug to
+fix, not a check to relax.
+
+When the vector count changes, update it in `README.md` (two places) and
+in this file; `tests/check_docs.sh` fails until they match the runner.
 
 ## Layout
 
@@ -60,10 +77,12 @@ in any of those is a bug to fix, not a check to relax.
 include/meshy/      public headers; dependency order is
                     config → packet → pb → crypto → channel → pki → radio
                     meshy.h is the umbrella include
-tests/              run_vectors.cpp + test_vectors/*.json
-examples/           three minimal programs
+tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
+                    fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test)
+examples/           four minimal programs
 scripts/            migrate_from_meshtastic_lite.sh (rename codemod)
 docs/API.md         public API reference
+docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy
 CMakeLists.txt      desktop build, install/export, and ESP-IDF component mode
 idf_component.yml   ESP Component Registry manifest
 .claude/            shared Claude Code settings, hook, slash commands
@@ -88,7 +107,14 @@ idf_component.yml   ESP Component Registry manifest
 
 Use `/new-vector <behavior>` for anything that affects wire bytes or
 the public API. The short version: vector first, see it fail,
-implement, see it pass, tamper-test, changelog. In the runner, read
+implement, see it pass, tamper-test, changelog. For a bug fix, also add
+an entry to `tests/mutation_check.py` that puts the bug back, and
+confirm your vector catches it.
+
+When a public symbol is replaced, keep the old one compiling, tag it
+`MESHY_DEPRECATED("... use X")`, and add a before/after section and a
+checklist step to `docs/MIGRATION.md`. That file is written for coding
+agents as much as for people; keep its checklist mechanical. In the runner, read
 required fields with `v.at()`; `v.contains()` is only for choosing
 between vector shapes. An optional-check pattern is how two of the
 1.0.0 fixes nearly shipped unverified.
@@ -99,8 +125,10 @@ for `route_request` / `route_reply`.
 
 Known test gaps worth closing when you're nearby:
 
-1. No byte-locked vector for the PKI branch of the auto-ACK builder in
-   `meshy_radio.h`.
+1. The PKI branch of the auto-ACK builder in `meshy_radio.h` is locked
+   by header fields and decrypted body (`aud01_pki_ack_carries_hop_budget`)
+   but not byte for byte, because the ACK's extra nonce is random and the
+   session has no way to inject one.
 2. No end-to-end session vector pinning bytes through
    `buildTx → meshParsePacket → processRx`.
 3. No AES-CTR vector large enough to carry the counter past byte 15.

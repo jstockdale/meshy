@@ -46,7 +46,11 @@ static inline uint8_t meshComputeChannelHash(const char* effective_name,
     uint8_t h = meshXorHash(reinterpret_cast<const uint8_t*>(effective_name), name_len);
     // [FIX-4]: skip the key contribution when the channel has no key.
     if (key != nullptr && key->length > 0) {
-        h ^= meshXorHash(key->bytes, static_cast<size_t>(key->length));
+        // [AUD-10]: never read past the 32-byte key buffer, whatever a
+        // hand-built MeshCryptoKey claims its length is.
+        size_t n = static_cast<size_t>(key->length);
+        if (n > sizeof(key->bytes)) n = sizeof(key->bytes);
+        h ^= meshXorHash(key->bytes, n);
     }
     return h;
 }
@@ -112,6 +116,10 @@ struct MeshChannel {
     bool          is_primary;
     MeshCryptoKey key;
     uint8_t       hash;
+    // True for a secondary channel registered with an empty PSK: its key is
+    // a copy of the first primary's key, kept current by
+    // MeshChannelTable::resolveInheritedKeys(). [AUD-09]
+    bool          inherits_primary;
 };
 
 // ---------- Channel table ----------------------------------------------------
@@ -132,17 +140,25 @@ struct MeshChannelTable {
     // lifetime of the table.
     const char* effectiveName(uint8_t idx) const {
         if (idx >= count) return "";
-        if (channels[idx].name[0] == '\0') {
-            return meshPresetName(preset);
-        }
-        return channels[idx].name;
+        return effectiveNameOf(channels[idx]);
+    }
+
+    // Same rule for a channel record that may not be in the table yet.
+    const char* effectiveNameOf(const MeshChannel& ch) const {
+        return (ch.name[0] == '\0') ? meshPresetName(preset) : ch.name;
     }
 
     // Add a new channel. Returns the index (0..count-1) or -1 on overflow.
     //
-    // Inheritance: a secondary channel with no PSK takes the first primary's
-    // key automatically — matches upstream's "secondary channels share the
-    // primary key unless they specify their own."
+    // Inheritance: a secondary channel with an empty PSK (psk_len == 0)
+    // takes the first primary's key automatically — matches upstream's
+    // "secondary channels share the primary key unless they specify their
+    // own."
+    //
+    // [AUD-09]: only an empty PSK inherits. A one-byte PSK of 0x00 is an
+    // explicit request for no encryption and stays unencrypted. Registration
+    // order does not matter: a secondary added before the primary picks up
+    // the key when the primary arrives.
     int addChannel(const char* name, const uint8_t* psk, uint8_t psk_len, bool primary) {
         if (count >= MESH_MAX_CHANNELS) return -1;
         MeshChannel& ch = channels[count];
@@ -167,23 +183,43 @@ struct MeshChannelTable {
         ch.is_primary = primary;
         ch.key        = meshExpandPsk(ch.psk_raw, ch.psk_raw_len);
 
-        // Secondary-with-no-PSK inheritance.
-        if (!primary && ch.key.length <= 0) {
-            for (uint8_t i = 0; i < count; ++i) {
-                if (channels[i].enabled && channels[i].is_primary) {
-                    ch.key = channels[i].key;
-                    break;
-                }
-            }
-        }
+        // The raw PSK decides inheritance, not the expanded key: an empty
+        // PSK and the explicit {0x00} both expand to length 0, and only the
+        // first one means "use the primary's key".
+        ch.inherits_primary = (!primary && ch.psk_raw_len == 0);
 
         // Effective name: user-set name if present, else preset canonical.
-        const char* effective = (ch.name[0] == '\0')
-                              ? meshPresetName(preset)
-                              : ch.name;
-        ch.hash = meshComputeChannelHash(effective, &ch.key);
+        ch.hash = meshComputeChannelHash(effectiveNameOf(ch), &ch.key);
 
-        return static_cast<int>(count++);
+        int idx = static_cast<int>(count++);
+        // Covers both orders: this channel inheriting from a primary that is
+        // already present, and earlier secondaries waiting on this primary.
+        resolveInheritedKeys();
+        return idx;
+    }
+
+    // Re-derive the key and hash of every channel that inherits the
+    // primary's key. addChannel calls this; call it yourself after editing
+    // a primary channel's key in place. With no primary registered an
+    // inheriting channel has no key (length 0) until one is added.
+    void resolveInheritedKeys() {
+        const MeshChannel* prim = nullptr;
+        for (uint8_t i = 0; i < count; ++i) {
+            if (channels[i].enabled && channels[i].is_primary) {
+                prim = &channels[i];
+                break;
+            }
+        }
+        for (uint8_t i = 0; i < count; ++i) {
+            MeshChannel& ch = channels[i];
+            if (!ch.inherits_primary) continue;
+            if (prim != nullptr) {
+                ch.key = prim->key;
+            } else {
+                ch.key = MeshCryptoKey{};
+            }
+            ch.hash = meshComputeChannelHash(effectiveNameOf(ch), &ch.key);
+        }
     }
 
     // Convenience: add the well-known default channel — empty name (effective

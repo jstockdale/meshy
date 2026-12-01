@@ -50,6 +50,24 @@
       "wire_payload_hex": "026c75ec10e02892e05cab8b30057ff80a2c29564bc726a283f493a8e2bcb077952632f047cd94b5c04d1855c7f2c2417c232b0cfc4b863a46b8ddbcb7ec24bb148032d81d4c15e372b53e5004a2f0b1ef90c472e5ccd035cce6331866b3c9a0dbc96c1885efbeadde",
       "wire_payload_len": 105,
       "expected_overhead": 12
+    },
+    {
+      "name": "aud11_extra_nonce_zero_is_a_valid_draw",
+      "alice_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "bob_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 168496141,
+      "packet_id": 16909060,
+      "extra_nonce": 0,
+      "plaintext_hex": "7a65726f206e6f6e636520697320612076616c69642064726177",
+      "derived_key_hex": "dead45a1d43d6902aa9240b43c0d75a0b5fc750660590d6d45461cbfc4010684",
+      "nonce_16_hex": "04030201000000000d0c0b0a00000000",
+      "ciphertext_only_hex": "a6120e1491d35f719f7c3eba78056907bb2f415b5d4ed4727ca0",
+      "tag_hex": "456a09a4cdc45f41",
+      "extra_nonce_le_hex": "00000000",
+      "wire_payload_hex": "a6120e1491d35f719f7c3eba78056907bb2f415b5d4ed4727ca0456a09a4cdc45f4100000000",
+      "wire_payload_len": 38,
+      "expected_overhead": 12,
+      "note": "[AUD-11] rand_fn returning 0 must encrypt normally; 0 is not an error sentinel."
     }
   ]
 }

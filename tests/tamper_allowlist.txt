@@ -1,0 +1,16 @@
+# Expected values that tests/tamper_sweep.py is allowed to find unchecked.
+#
+# One entry per line:
+#
+#     <vector file glob>:<field address glob>   # reason
+#
+# The address is what the sweep prints for an unchecked field, for example
+#
+#     pki_end_to_end.json:vectors[alice_to_bob_5_byte].expected_overhead
+#
+# and both sides are shell-style globs (fnmatch). The reason is mandatory.
+# An entry that no longer matches any unchecked field is reported as stale
+# and fails the sweep, so this list cannot quietly outlive its purpose.
+#
+# The list is empty: every `expected...` field in every vector is checked by
+# the runner. Prefer making the runner check a field over listing it here.

@@ -29,6 +29,7 @@
 
 #if MESH_CRYPTO_USE_MBEDTLS
   #include <mbedtls/aes.h>
+  #include <mbedtls/platform_util.h>   // mbedtls_platform_zeroize
 #else
   // Software-fallback hook (declaration only). The user provides the
   // implementation; the library calls it once per 16-byte block.
@@ -53,6 +54,19 @@ static inline void meshBuildNonce(uint8_t nonce[16],
 }
 
 namespace meshy_detail {
+
+// Wipe key material from a buffer in a way the optimizer may not remove.
+// Used on stack copies of shared secrets, derived keys, clamped scalars and
+// keystream before they go out of scope. [AUD-11]
+static inline void secureZero(void* p, size_t n) {
+    if (p == nullptr || n == 0) return;
+#if MESH_CRYPTO_USE_MBEDTLS
+    mbedtls_platform_zeroize(p, n);
+#else
+    volatile unsigned char* v = static_cast<volatile unsigned char*>(p);
+    while (n--) *v++ = 0;
+#endif
+}
 
 // Increment the big-endian 32-bit counter at counter_block[12..15] by 1,
 // leaving bytes [0..11] untouched. [FIX-3]
@@ -85,14 +99,26 @@ static inline bool aesBlockEncrypt(const uint8_t* key, int key_bits,
 
 } // namespace meshy_detail
 
+// True for the three key lengths the wire format defines: 0 (no encryption),
+// 16 (AES-128) and 32 (AES-256).
+static inline bool meshKeyLengthValid(int8_t length) {
+    return length == 0 || length == 16 || length == 32;
+}
+
 // In-place AES-CTR with a caller-supplied counter block. The counter block
 // is mutated by the function (after the call its low 4 bytes reflect the
 // next-to-be-encrypted block index). key->length 0 is a no-op returning
 // true. len == 0 is a no-op returning true.
+//
+// [AUD-10]: key->length must be 0, 16 or 32. Any other value returns false
+// and leaves `data` untouched. Earlier releases ran AES-128 over whatever
+// sat in key->bytes[0..15] for a bad positive length, and treated a
+// negative length as "no encryption".
 static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
                                 uint8_t* data, size_t len) {
     if (key == nullptr || nonce == nullptr) return false;
-    if (key->length <= 0) return true;
+    if (!meshKeyLengthValid(key->length)) return false;
+    if (key->length == 0) return true;
     if (len == 0) return true;
     if (data == nullptr) return false;
 
@@ -111,11 +137,12 @@ static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
 
     uint8_t keystream[16];
     size_t pos = 0;
+    bool ok = true;
     while (pos < len) {
 #if MESH_CRYPTO_USE_MBEDTLS
         if (mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, nonce, keystream) != 0) {
-            mbedtls_aes_free(&ctx);
-            return false;
+            ok = false;
+            break;
         }
 #else
         mesh_aes_block_encrypt(key->bytes, key_bits, nonce, keystream);
@@ -128,10 +155,12 @@ static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
         meshy_detail::incrementCtr4(nonce);
     }
 
+    // Keystream is as sensitive as the plaintext it covers. [AUD-11]
+    meshy_detail::secureZero(keystream, sizeof(keystream));
 #if MESH_CRYPTO_USE_MBEDTLS
     mbedtls_aes_free(&ctx);
 #endif
-    return true;
+    return ok;
 }
 
 // Convenience: build the nonce and encrypt/decrypt in one call.

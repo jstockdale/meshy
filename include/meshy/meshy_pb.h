@@ -53,6 +53,12 @@ struct PbCursor {
     bool exhausted() const { return pos >= len; }
     size_t remaining() const { return pos >= len ? 0 : (len - pos); }
 
+    // Length checks in this struct compare the decoded length against
+    // remaining() and never compute `pos + length`. A length varint can be
+    // as large as 2^64 - 1, and adding that to pos wraps around: the sum
+    // looks in-bounds, the cursor moves backwards, and a decode loop over
+    // attacker-supplied bytes never terminates. [VAL-1]
+
     bool readByte(uint8_t* out) {
         if (pos >= len) return false;
         *out = buf[pos++];
@@ -76,7 +82,7 @@ struct PbCursor {
     }
 
     bool readFixed32(uint32_t* out) {
-        if (pos + 4 > len) return false;
+        if (remaining() < 4) return false;
         *out = (uint32_t)buf[pos]
              | ((uint32_t)buf[pos + 1] <<  8)
              | ((uint32_t)buf[pos + 2] << 16)
@@ -86,7 +92,7 @@ struct PbCursor {
     }
 
     bool readFixed64(uint64_t* out) {
-        if (pos + 8 > len) return false;
+        if (remaining() < 8) return false;
         uint64_t v = 0;
         for (int i = 0; i < 8; ++i) {
             v |= (uint64_t)buf[pos + i] << (8 * i);
@@ -118,7 +124,7 @@ struct PbCursor {
     bool readLengthDelimited(PbCursor* sub) {
         uint64_t l;
         if (!readVarint(&l)) return false;
-        if (pos + l > len) return false;
+        if (l > remaining()) return false;
         sub->buf = buf + pos;
         sub->pos = 0;
         sub->len = (size_t)l;
@@ -126,10 +132,14 @@ struct PbCursor {
         return true;
     }
 
+    // Lenient read: a field longer than max_len is truncated to max_len and
+    // the cursor still advances past the whole field. Use this only where a
+    // shortened value is harmless. Fields whose length is part of their
+    // meaning (keys, payloads) go through readBytesStrict.
     bool readBytes(uint8_t* out, size_t max_len, size_t* out_len) {
         uint64_t l;
         if (!readVarint(&l)) return false;
-        if (pos + l > len) return false;
+        if (l > remaining()) return false;
         size_t copy = (l <= max_len) ? (size_t)l : max_len;
         if (copy > 0 && out != nullptr) {
             std::memcpy(out, buf + pos, copy);
@@ -139,11 +149,26 @@ struct PbCursor {
         return true;
     }
 
+    // Strict read: a field longer than max_len is an error, not a value to
+    // be shortened. Nothing is copied and the decode fails. [AUD-08]
+    bool readBytesStrict(uint8_t* out, size_t max_len, size_t* out_len) {
+        uint64_t l;
+        if (!readVarint(&l)) return false;
+        if (l > remaining()) return false;
+        if (l > max_len) return false;
+        if (l > 0 && out != nullptr) {
+            std::memcpy(out, buf + pos, (size_t)l);
+        }
+        pos += (size_t)l;
+        if (out_len) *out_len = (size_t)l;
+        return true;
+    }
+
     bool readString(char* out, size_t max_len, size_t* out_len) {
         if (max_len == 0) return false;
         uint64_t l;
         if (!readVarint(&l)) return false;
-        if (pos + l > len) return false;
+        if (l > remaining()) return false;
         // Reserve one byte for the NUL terminator.
         size_t copy = (l < (max_len - 1)) ? (size_t)l : (max_len - 1);
         if (copy > 0) {
@@ -162,19 +187,19 @@ struct PbCursor {
                 return readVarint(&tmp);
             }
             case 1: {  // 64-bit
-                if (pos + 8 > len) return false;
+                if (remaining() < 8) return false;
                 pos += 8;
                 return true;
             }
             case 2: {  // length-delimited
                 uint64_t l;
                 if (!readVarint(&l)) return false;
-                if (pos + l > len) return false;
+                if (l > remaining()) return false;
                 pos += (size_t)l;
                 return true;
             }
             case 5: {  // 32-bit
-                if (pos + 4 > len) return false;
+                if (remaining() < 4) return false;
                 pos += 4;
                 return true;
             }
@@ -229,10 +254,11 @@ struct PbWriter {
     }
 
     bool writeBytes(uint32_t field, const uint8_t* data, size_t n) {
+        if (n > 0 && data == nullptr) return false;
         if (!writeTag(field, 2)) return false;
         if (!writeVarint((uint64_t)n)) return false;
         if (n > 0) {
-            if (pos + n > capacity) return false;
+            if (n > capacity - pos) return false;   // pos <= capacity always holds
             std::memcpy(buf + pos, data, n);
             pos += n;
         }
@@ -296,7 +322,9 @@ static inline bool meshDecodeData(const uint8_t* buf, size_t len, MeshData* out)
             }
             case 2: {  // payload (bytes)
                 if (wt != 2) return false;
-                if (!c.readBytes(out->payload, sizeof(out->payload), &out->payload_len)) return false;
+                // [AUD-08]: a payload that does not fit is rejected, not
+                // truncated. A shortened payload is a different message.
+                if (!c.readBytesStrict(out->payload, sizeof(out->payload), &out->payload_len)) return false;
                 break;
             }
             case 3: {  // want_response (varint bool)
@@ -511,8 +539,11 @@ static inline bool meshDecodeUser(const uint8_t* buf, size_t len, MeshUser* out)
             }
             case 8: {  // public_key (bytes, up to 32)
                 if (wt != 2) return false;
+                // [AUD-08]: a key longer than 32 bytes is rejected. Truncating
+                // it would hand the caller 32 bytes that look like a valid
+                // x25519 key and are not the one that was sent.
                 size_t n = 0;
-                if (!c.readBytes(out->public_key, sizeof(out->public_key), &n)) return false;
+                if (!c.readBytesStrict(out->public_key, sizeof(out->public_key), &n)) return false;
                 out->public_key_len = (uint8_t)n;
                 break;
             }

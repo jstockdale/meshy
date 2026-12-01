@@ -1,0 +1,40 @@
+name: release-check
+
+# Runs when a version tag is pushed, and on demand. It publishes nothing.
+# Its job is to say, loudly and before anyone downloads the tag, whether the
+# tagged tree is one we meant to ship: the version files agree with the tag,
+# the changelog has an entry for it, and the full CI suite passes on it,
+# including the ESP-IDF target build.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag, VERSION, idf_component.yml and CHANGELOG agree
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          echo "VERSION file: $v"
+          fail=0
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match VERSION (expected v$v)"; fail=1
+          fi
+          grep -q "^version: \"$v\"" idf_component.yml \
+            || { echo "::error::idf_component.yml version != $v"; fail=1; }
+          grep -q "^## \[$v\]" CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no '## [$v]' section"; fail=1; }
+          grep -q "^\[$v\]: " CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md has no '[$v]:' link at the bottom"; fail=1; }
+          exit $fail
+
+  ci:
+    uses: ./.github/workflows/ci.yml

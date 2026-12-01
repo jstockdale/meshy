@@ -5,6 +5,11 @@ Public symbols of meshy, organized by header. All symbols are
 in the global namespace (no `meshy::` wrapper). Internal helpers
 live in `meshy_detail::` and are not part of the API.
 
+Symbols marked **Deprecated** still compile and warn; the row names the
+replacement. Symbols marked *1.1* are new since 1.0.1. For what changed
+between 1.0.x and 1.1 and how to update calling code, see
+[MIGRATION.md](MIGRATION.md).
+
 ## `meshy.h`
 
 The umbrella include. Pulls in every public header in dependency order.
@@ -35,6 +40,7 @@ Radio constants, modem presets, regions, roles, TX-power resolution.
 | `MESH_HOP_RELIABLE = 3`    | Default initial hop_limit for outbound packets |
 | `MESH_MAX_PAYLOAD = 255`   | LoRa frame total byte limit |
 | `MESH_HEADER_LEN = 16`     | Wire-fixed header length |
+| `MESHY_DEPRECATED(msg)`    | *1.1.* Marks a deprecated symbol. Define `MESHY_NO_DEPRECATION_WARNINGS` before including meshy to silence the warnings. |
 
 `tx_power = 0` is a sentinel meaning "use the region's `power_limit`".
 A caller that wants literal 0 dBm output cannot get it through this
@@ -51,7 +57,9 @@ The 16-byte LoRa frame header, parse and build.
 | `struct MeshPacketHeader` | Wire-normative packed layout, `sizeof == 16` |
 | `struct MeshRxPacket`     | Parsed/decoded packet with payload buffer + RSSI/SNR |
 | `meshParsePacket(raw, len, &pkt)` | Parse a raw frame into a `MeshRxPacket` |
-| `meshBuildPacket(...)`            | Build a raw frame from header fields + payload |
+| `meshBuildPacket(...)`            | Build a raw frame from header fields + payload. Returns 0 and writes nothing if the payload is longer than `MESH_MAX_FRAME_PAYLOAD`, or is null with a non-zero length. |
+| `MESH_RX_PAYLOAD_CAPACITY = 239`  | Payload bytes that fit behind the header in one frame |
+| `MESH_MAX_FRAME_PAYLOAD = 239`    | *1.1.* The same bound, named for the TX side |
 | `meshReadU32LE` / `meshWriteU32LE`| LE u32 helpers; safe for unaligned access |
 | `MESH_ADDR_BROADCAST`             | `0xFFFFFFFF` — send-to-all destination |
 | `MESH_FLAGS_*`                    | Bit masks for the flags byte |
@@ -68,7 +76,7 @@ Protobuf wire-format primitives plus all message types.
 
 | Symbol | Purpose |
 |---|---|
-| `struct PbCursor`                | Read cursor: `readVarint`, `readFixed32`, `readTag`, `readBytes`, `skipField` |
+| `struct PbCursor`                | Read cursor: `readVarint`, `readFixed32`, `readTag`, `readBytes`, `readBytesStrict`, `readString`, `readLengthDelimited`, `skipField` |
 | `struct PbWriter`                | Write cursor: `writeVarint`, `writeTag`, `writeBytes`, `writeVarintField`, `writeFixed32Field` |
 | `pbZigzagEncode32` / `pbZigzagDecode32` | Zigzag for sint32 |
 
@@ -76,13 +84,17 @@ Wire types 0 (varint), 1 (64-bit), 2 (length-delimited), 5 (32-bit) are
 supported. Wire types 3/4 (deprecated groups) cause `skipField` to
 return false.
 
+Every length-delimited read fails if the encoded length is larger than the
+bytes left in the buffer. `readBytes` truncates a field longer than the
+destination and still succeeds; `readBytesStrict` (*1.1*) fails instead.
+
 ### Messages
 
 | Type | Encode | Decode | Notes |
 |---|---|---|---|
-| `MeshData`            | `meshEncodeData(...)`         | `meshDecodeData(...)`        | Decoder rejects portnum 0 |
+| `MeshData`            | `meshEncodeData(...)`         | `meshDecodeData(...)`        | Decoder rejects portnum 0 and a `payload` longer than 240 bytes |
 | `MeshPosition`        | (1.1.0 roadmap)               | `meshDecodePosition(...)`    | `[FIX-1]` and `[FIX-2]` applied |
-| `MeshUser`            | `meshEncodeUser(...)`         | `meshDecodeUser(...)`        | `[FIX-5]` applied |
+| `MeshUser`            | `meshEncodeUser(...)`         | `meshDecodeUser(...)`        | `[FIX-5]` applied. Decoder rejects a `public_key` longer than 32 bytes |
 | `MeshDeviceMetrics`   | (1.1.0 roadmap)               | `meshDecodeDeviceMetrics(...)` | |
 | `MeshTelemetry`       | (1.1.0 roadmap)               | `meshDecodeTelemetry(...)`   | DeviceMetrics oneof variant only in 1.0.0 |
 | `MeshRouting`         | `meshEncodeRouting(...)`      | `meshDecodeRouting(...)`     | error_reason field; route_request/reply skipped on RX |
@@ -107,9 +119,14 @@ AES-CTR for channel-PSK encryption.
 |---|---|
 | `struct MeshCryptoKey`              | `{bytes[32], length}` where length is 0/16/32 |
 | `meshBuildNonce(out, from, id)`     | Build the 16-byte counter block |
+| `meshKeyLengthValid(length)`        | *1.1.* True for 0, 16 and 32 |
 | `meshCryptCtr(key, nonce, data, len)` | In-place CTR encrypt/decrypt with the explicit 4-byte counter discipline `[FIX-3]` |
 | `meshEncrypt(key, from, id, data, len)` | Convenience: build nonce + crypt |
 | `meshDecrypt(...)`                  | Same as encrypt (CTR is symmetric) |
+
+All three crypt functions return false and leave `data` untouched when
+`key->length` is not 0, 16 or 32. Length 0 means no encryption and is a
+no-op that returns true.
 
 CTR counter increments only bytes [12..15] of the 16-byte block,
 big-endian, per `[FIX-3]`. Stays correct for payloads beyond the
@@ -128,8 +145,14 @@ Channel table, PSK expansion, channel hash, multi-channel decrypt probe.
 | `meshXorHash(p, len)`               | XOR-byte primitive |
 | `meshComputeChannelHash(name, key)` | One-byte channel hash; skips key contribution when key length is 0 `[FIX-4]` |
 | `meshExpandPsk(raw, raw_len)`       | Six-case PSK expansion: empty, short-index, AES-128, AES-256 |
-| `struct MeshChannel`                | One channel entry (name, expanded key, hash, primary flag) |
-| `struct MeshChannelTable`           | Collection of `MeshChannel`s with `addChannel`, `addDefaultChannel`, `findByHash`, `tryDecrypt` |
+| `struct MeshChannel`                | One channel entry (name, expanded key, hash, primary flag, `inherits_primary`) |
+| `struct MeshChannelTable`           | Collection of `MeshChannel`s with `addChannel`, `addDefaultChannel`, `findByHash`, `tryDecrypt`, `resolveInheritedKeys` |
+
+A secondary channel added with an empty PSK (`psk_len == 0`) uses the first
+primary channel's key, whichever of the two is added first. A secondary
+added with the one-byte PSK `0x00` is unencrypted and does not inherit.
+Call `resolveInheritedKeys()` (*1.1*) after changing a primary's key in
+place.
 
 `MeshChannelTable::tryDecrypt` is the multi-channel decrypt probe — for
 each channel whose hash matches the wire byte, copy ciphertext, decrypt,
@@ -144,23 +167,37 @@ x25519 + SHA-256 + AES-256-CCM for unicast direct-message PKI.
 | Symbol | Purpose |
 |---|---|
 | `MESH_PKI_OVERHEAD = 12`             | Bytes added per encryption (8 tag + 4 extra_nonce) |
+| `MESH_PKI_MAX_PLAINTEXT = 227`       | *1.1.* Largest plaintext `meshPkiEncrypt` accepts (239 - 12) |
 | `meshSHA256(in, len, out[32])`       | One-shot SHA-256 |
 | `meshX25519DH(our_priv, their_pub, shared)` | x25519 with explicit RFC 7748 clamp |
 | `meshDeriveSharedKey(...)`           | x25519 followed by SHA-256 |
 | `meshGenerateKeyPair(pub, priv)`     | Fresh keypair from CTR-DRBG |
 | `meshBuildPkiNonce(out, from, id, extra)` | 16-byte nonce buffer for CCM (CCM consumes 13) |
 | `meshCcmEncrypt` / `meshCcmDecrypt`  | AES-256-CCM (M=8) primitives |
-| `meshPkiEncrypt(...)`                | Full encrypt: derive key + build nonce + CCM + emit `[ciphertext][tag][extra_nonce]` |
-| `meshPkiDecrypt(...)`                | Full decrypt mirror |
+| `meshPkiEncrypt(...)`                | Full encrypt: derive key + build nonce + CCM + emit `[ciphertext][tag][extra_nonce]`. Returns 0 for a plaintext longer than `MESH_PKI_MAX_PLAINTEXT`. |
+| `meshPkiDecrypt(...)`                | Full decrypt mirror. Returns 0 for an input longer than one frame's payload. |
 | `struct MeshPkiIdentity`             | Our keypair |
-| `struct MeshNodeKeyStore`            | NodeNum → public key cache with FIFO eviction |
+| `struct MeshNodeKeyStore`            | NodeNum → public key store, trust on first use, FIFO eviction when full |
+| `enum MeshKeyPinResult`              | *1.1.* `MESH_KEY_PIN_STORED`, `_UNCHANGED`, `_CONFLICT`, `_INVALID` |
 | `meshIsPkiCandidate(p, our_node)`    | True iff packet shape matches PKI: addressed to us, channel_hash 0, payload > overhead |
 | `meshTryPkiDecrypt(...)`             | Attempt PKI decrypt using cached peer key |
-| `meshLearnNodeKey(p, data, store)`   | If RX is NODEINFO with a 32-byte public_key, cache it |
+| `meshLearnNodeKey(p, data, store, *key_mismatch = nullptr)` | If RX is NODEINFO with a 32-byte public_key, pin it. Sets `*key_mismatch` when a different key is already pinned. |
+
+`MeshNodeKeyStore` methods:
+
+| Method | Purpose |
+|---|---|
+| `setKey(node, key)`     | Pin `key` if the node has none. Returns true if `key` is now, or already was, the pinned key; false (store unchanged) if a different key is pinned. **Changed in 1.1:** it used to overwrite. |
+| `pinKey(node, key)`     | *1.1.* Same operation, returning a `MeshKeyPinResult` |
+| `replaceKey(node, key)` | *1.1.* Deliberate overwrite, for a peer the application has re-verified |
+| `removeKey(node)`       | *1.1.* Forget a node's key |
+| `getKey(node)`          | Pointer to the 32-byte key, or null |
+| `hasKey(node)`          | *1.1.* True if a key is pinned |
 
 `meshPkiEncrypt` takes a `uint32_t (*rand_fn)(void)` for the
 extra_nonce — pass an RNG that won't repeat values for the same
-(node, packet_id, peer) tuple.
+(node, packet_id, peer) tuple. The callback has no way to report failure:
+every value it returns, 0 included, is used as drawn.
 
 ---
 
@@ -180,8 +217,20 @@ DJB2 hash, frequency math, airtime, CSMA, packet history, and
 | `meshBuildRadioConfig(region, preset, name, tx_power, slot)` | One-shot radio-config builder |
 | `meshSlotTimeMs(preset)`                     | CAD slot duration |
 | `meshTxDelayMs(preset, util_pct)`            | CSMA pre-TX backoff |
-| `meshRebroadcastDelayMs(preset, role, snr)`  | SNR-weighted relay delay; `UINT32_MAX` for `ROLE_CLIENT_MUTE` |
+| `meshRebroadcastCw(snr)`                     | *1.1.* Contention-window exponent for a reception at `snr` dB |
+| `struct MeshDelayWindow`                     | *1.1.* `{min_ms, max_ms}`, both inclusive |
+| `meshRebroadcastWindowMs(preset, role, snr)` | *1.1.* Earliest and latest relay delay for a role |
+| `meshRebroadcastDelayMs(preset, role, snr)`  | One SNR-weighted draw from that window; `UINT32_MAX` for `ROLE_CLIENT_MUTE` |
 | `meshPacketAirtimeMs(preset, total_bytes)`   | Semtech AN1200.13 airtime |
+
+Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
+`cw = meshRebroadcastCw(snr)`:
+
+| Role | Delay |
+|---|---|
+| `ROLE_CLIENT`      | `2*MESH_CW_MAX + random[0, 2^cw)` |
+| `ROLE_ROUTER_LATE` | `2*MESH_CW_MAX + 2^MESH_CW_MAX + random[0, 2^cw)`, which is later than any `ROLE_CLIENT` delay at any SNR |
+| `ROLE_CLIENT_MUTE` | never relays |
 
 ### Dedup
 
@@ -191,7 +240,9 @@ DJB2 hash, frequency math, airtime, CSMA, packet history, and
 | `struct MeshPacketHistory`                | Ring buffer keyed by `(sender, id)` with id=0 sentinel |
 | `wasSeenRecently(sender, id, hop, with_update)` | Lookup with optional update |
 | `shouldRebroadcast(p, role, our_node)`    | Header+role gate; dedup is layered on top |
-| `meshBuildRelay(out, raw, len)`           | Copy verbatim, decrement hop_limit by 1 |
+| `meshBuildRelay(out, raw, len, our_node_num)` | *1.1.* Relay frame: verbatim copy, `hop_limit` decremented by 1, `relay_node` (byte 15) set to the low byte of `our_node_num`. Returns 0 if the frame has no hops left or is not 16 to 255 bytes long. |
+| `meshBuildRelay(out, raw, len)`           | **Deprecated in 1.1.** Leaves `relay_node` as received. Use the four-argument form or `MeshSession::buildRelay`. |
+| `meshAckHopBudget(hop_start, hop_limit)`  | *1.1.* Hop budget for the ACK to a packet that arrived with these hop fields: hops taken, 0 if heard direct, `MESH_HOP_RELIABLE` if `hop_start` is 0 or less than `hop_limit` |
 | `struct MeshPacketIdGen`                  | Counter + random base, never returns 0 |
 
 ### MeshSession
@@ -204,9 +255,34 @@ DJB2 hash, frequency math, airtime, CSMA, packet history, and
 | `MeshSession::buildDmTx(...)`                                | PKI-encrypted DM (requires `pki.initialized` and a cached peer key) |
 | `MeshSession::buildTextTx(...)` / `buildTextDm(...)`         | Text-message convenience wrappers |
 | `MeshSession::buildNodeInfoTx(...)`                          | Encode + send a `MeshUser` over a channel |
-| `MeshSession::processRx(raw, len, rssi, snr, *result)`       | Full RX pipeline: parse, dedup, decrypt (PKI then channel-PSK), surface ACK info, queue auto-ACK if applicable |
+| `MeshSession::buildRelay(out, raw, len)`                     | *1.1.* `meshBuildRelay` with this node's number. Call it when `processRx` set `should_rebroadcast`. |
+| `MeshSession::processRx(raw, len, rssi, snr, *result)`       | Full RX pipeline: parse, dedup, relay decision, decrypt (PKI then channel-PSK), key learning, ACK info, auto-ACK. Returns true if the frame parsed. |
 | `MeshSession::pendingAckBytes()` / `pendingAckLen()` / `clearPendingAck()` | Pull-model auto-ACK accessors |
-| `struct MeshRxResult`                                        | Output of `processRx`: `packet`, `data`, `decrypted`, `is_pki`, `is_ack_or_nak`, `ack_for_packet_id`, `should_rebroadcast`, ... |
+| `struct MeshRxResult`                                        | Output of `processRx`; see below |
+
+Every TX builder writes at most `MESH_MAX_PAYLOAD` (255) bytes and returns
+0 if the message does not fit in one frame. The largest text that fits is
+234 bytes on a channel and 222 bytes in a PKI DM.
+
+`processRx` returns true for any frame that parses, whether or not it could
+be decrypted. `MeshRxResult` fields:
+
+| Field | Valid when | Meaning |
+|---|---|---|
+| `packet`             | always | Parsed header, raw payload, RSSI/SNR |
+| `should_rebroadcast` | always | Relay this frame. Decided from the header, the role and the packet history, not from decryption. |
+| `is_duplicate`       | always | *1.1.* This `(from, id)` was seen before. Do not deliver it to the user again. |
+| `decrypted`          | always | The payload was decrypted and decoded into `data` |
+| `data`, `channel_idx`, `is_pki` | `decrypted` | The decoded `MeshData` and how it arrived |
+| `is_ack_or_nak`, `has_routing_error`, `routing_error`, `ack_for_packet_id` | `decrypted` | Routing-port details |
+| `key_mismatch`       | `decrypted` | *1.1.* A NODEINFO carried a key that differs from the one pinned for its sender. The pinned key was kept. |
+
+The auto-ACK is one slot. Every `processRx` call empties it on entry, so
+read `pendingAckBytes()` and transmit after each call. A repeated
+`want_ack` packet is ACKed again: a sender retransmits under the same
+packet id when it missed the first ACK. The ACK's `hop_limit` and
+`hop_start` are both set to `meshAckHopBudget(...)` of the packet it
+answers.
 
 ### Threading
 
@@ -227,6 +303,6 @@ These are upstream features the library does not expose in 1.0.0:
 - Admin port, MQTT bridge, Store-and-Forward, traceroute, NeighborInfo
 - Telemetry submessages other than DeviceMetrics
 - Implicit-ACK detection
-- Hop-aware ACK destination
+- An ACK queue (the pending ACK is a single slot)
 
 See [../ROADMAP.md](../ROADMAP.md) for tier and effort estimates.
