@@ -359,14 +359,17 @@ Decisions made in this pass:
    read at all, rather than kept as a fallback, because nothing observed
    says what it is. If the wire specification disagrees, this is the place
    to revisit.
-2. **Ids are sequential from a random start, not random per packet.** A
-   sequence never collides with itself. Independent 32-bit draws would be
+2. **Ids are sequential from a random start, not random per packet.**
+   (**Superseded by SEC-03:** ids are now a keyed permutation of a counter,
+   which keeps the property argued for here and removes the predictability.
+   See the security review section.) A sequence never collides with itself. Independent 32-bit draws would be
    expected to collide after tens of thousands of packets, and a collision
    is a repeated AES-CTR nonce. The chance that a new boot's range overlaps
    an old one is about the number of packets ever sent divided by 2^32.
    `reseed()` lets an application that keeps state remove even that.
-3. **One random source, with an override.** Packet ids and backoff slots
-   both draw from `meshy_detail::randomU32()`: the application's
+3. **One random source, with an override.** (**Superseded in part by
+   SEC-05:** packet ids no longer take the `std::rand()` fallback.) Packet
+   ids and backoff slots both draw from `meshy_detail::randomU32()`: the application's
    `MESH_RANDOM_U32_OVERRIDE` if defined, else the CTR-DRBG, else
    `std::rand()` stirred with the clock as a last resort for builds
    without mbedtls. Nonces for PKI still come straight from the DRBG and
@@ -376,7 +379,9 @@ Decisions made in this pass:
    not a duplicate, stops showing a user their own messages without any
    change. `is_own_echo` requires the id to be one this session issued, so
    a frame that only carries our address is not taken for ours.
-5. **Two strengths of key, one bit.** Keys the application stores and keys
+5. **Two strengths of key, one bit.** (**Superseded by SEC-02:** three
+   strengths, and only keys the application stores are never evicted.)
+   Keys the application stores and keys
    proven by an authenticated PKI packet are verified and never evicted;
    keys learned from NODEINFO are not, until proven. A full store of
    verified keys refuses new ones rather than evict. This closes the flood
@@ -388,6 +393,123 @@ Decisions made in this pass:
 7. **The radio test firmware no longer seeds `std::rand()`.** The
    workaround is gone, so the device tests now exercise the library fix.
 
+
+## Security review (2026-12-07, after 1.0.1)
+
+**366 of 366 conformance vectors pass**: the 274 from the passes above and
+92 that lock this one. The input was a security and hardening review of
+`main` with eighteen items, SEC-01 to SEC-18, written from this repository
+and public standards. As with the audit, each claim was reproduced against
+the unmodified headers before anything was changed, with a probe program
+and under ASan and UBSan. Most held. Some did not, and some of the
+proposed fixes would have done harm; those are listed after the table.
+
+| Item | Reproduced? | What was done | Vectors |
+|---|---|---|---|
+| SEC-01 small-order x25519 keys | The exploit, no: mbedtls 3.6 refuses all seven points, so the forged DM fails. The keys were stored, though. | Refused by value in the key store and in `meshX25519DH`; an all-zero result is a failure | `sec01_*` |
+| SEC-02 key store locked by proven keys | Yes: 128 frames, then `pinKey` and `learnKey` return FULL | Three strengths; only keys the application stores are permanent | `sec02_*` |
+| SEC-03 dedup before decrypt, flushable history, consecutive ids | Yes, all three | Three histories; ids are a keyed permutation | `sec03_*` |
+| SEC-04 SHA-256 status dropped | Yes, and the "key" was all zeros | Checked; failure zeroes the key and fails the call | `tests/test_headers.sh` |
+| SEC-05 `std::rand()` fallback for ids | Yes, as documented | No fallback for ids; builders refuse; a build with no source does not compile | `sec05_*`, `tests/test_headers.sh` |
+| SEC-06 plaintext on a channel waiting for its primary | Yes | `key_pending`: no TX, no RX match | `sec06_*` |
+| SEC-07 PKI falling back to a channel | Part 1 is not a flaw (see below). Part 2 yes, though `is_pki` already said so | `pki_downgraded` flag; fallthrough kept and locked | `sec07_*` |
+| SEC-08, SEC-15 auto-ACK | Yes for id 0, own address, ACK of an ACK | Three guards | `sec08_*`, `sec15_*` |
+| SEC-09 one DRBG per source file | Yes: two, 1,296 bytes each | `inline`; lock hooks | `tests/test_headers.sh` |
+| SEC-10 zeroization gaps | By reading | Wipes added; `matched_key` removed | `sec10_*` |
+| SEC-11 `rand_fn` cannot report failure | By reading | Overloads that draw from the DRBG | `sec11_*` |
+| SEC-12 protobuf leniency | Yes, including error 256 reading as an ACK | Strict tags, varints and enums | `sec12_*` |
+| SEC-13 null pointers | By reading | Guards | `sec13_*` |
+| SEC-14 NaN, overflow, in-place relay | Yes under UBSan | Clamps, guard, `memmove` | `sec14_*` |
+| SEC-16 odds and ends | Hop limit 8 becoming 0: yes | Clamp; packet struct cleared on parse | `sec16_*` |
+| SEC-17 test gaps | Yes: one fresh session per fuzz input | Stateful and numeric fuzz modes; examples; header checks | |
+| SEC-18 spec-gated features | Not applicable | Nothing: they need a wire specification | |
+
+Mutation-verified by 51 new entries in `tests/mutation_check.py` (88 in
+all) and tamper-verified over all 1,309 expected values. Four fixes have no
+mutation entry, each for a stated reason: the two checks inside
+`meshX25519DH` (mbedtls 3.x refuses the points first), the stack wipes and
+the wipe in `meshPkiDecrypt` (not observable; mbedtls clears a failed CCM
+output itself), and `memmove` in the relay builder (`memcpy` over the same
+buffer gives the same bytes wherever this runs).
+
+What was not done as the review proposed, and why:
+
+1. **SEC-01 is hardening, not a P0.** The forged DM under SHA-256 of 32
+   zero bytes does not open on mbedtls 3.6.5: the library rejects all seven
+   small-order encodings before or during the multiplication. The checks
+   were added anyway so that the outcome does not depend on which mbedtls
+   is underneath.
+2. **SEC-02, rejecting a public key already held under another node
+   number: declined.** It does not limit a flood, since key pairs cost an
+   attacker nothing, and it adds a way to keep a real node out: announce
+   its public key under an invented number first.
+3. **SEC-02, node number 0: left accepted.** Nothing in this repository
+   says 0 is reserved. The broadcast address is refused.
+4. **SEC-03, a time window for the packet history: not added.** The
+   history records `rx_time_ms` and nothing reads it, which suggests the
+   specification has a window, but its length is not something to guess.
+   On the roadmap, pending the number.
+5. **SEC-07 part 1, not trying a failed PKI candidate against the
+   channels: declined.** A channel whose hash byte is 0 carries unicast
+   frames with exactly a PKI DM's header, and that fallthrough is the only
+   way they are delivered. `sec07_unicast_on_a_channel_with_hash_zero_is_still_delivered`
+   locks it. The reject policy for part 2 was not added either: the flag
+   is there and the policy is the application's.
+6. **SEC-08, a cache of derived keys: on the roadmap, not done.** 67 ms per
+   x25519 on the P4 is less than the airtime of the frame that triggers it,
+   so it is a performance matter. **A cooldown on repeated ACKs: declined**,
+   as AUD-05 was, and for the same reason.
+7. **SEC-15, a cap on the ACK hop budget and dropping relays with
+   inconsistent hop fields: declined.** A sender that wants a seven-hop
+   flood can send one directly, so the ACK amplifies nothing, and what a
+   relay does with odd hop fields is protocol behavior that needs the
+   specification.
+8. **SEC-16:** a 33 or 34 byte PSK is still accepted and cut to 32, because
+   the PSK expansion table in `meshy_channel.h`, which comes from the
+   specification, says so. A negative TX power is a valid setting on an
+   SX126x and is still passed through. A length cap on `meshCryptCtr` was
+   not added: the counter wraps after 64 GiB and a frame is 255 bytes. What
+   `relay_node` should be for a node whose low byte is 0 needs the
+   specification.
+
+Decisions made in this pass, the first three by the user:
+
+1. **Proven keys are evicted last, never locked in.** Only keys the
+   application stores are permanent. A NODEINFO-only flood still cannot
+   push out a peer the node has exchanged a PKI message with. A flood whose
+   sender goes to the trouble of a valid PKI message per invented node can,
+   and cannot touch a pinned key. That is the limit of what a store with no
+   authenticated binding between a node number and a key can do.
+2. **Packet ids are a keyed permutation of a counter.** Eight Feistel
+   rounds over 16-bit halves with AES-128 as the round function, keyed from
+   the DRBG at `init()`. A permutation cannot collide with itself, which
+   was the argument for sequential ids in the validation pass, and without
+   the key the next id cannot be predicted. `reseed(base)` still counts up,
+   for tests. Assigning the generator's fields directly no longer selects
+   ids, which three handlers in the runner relied on; they call `reseed`.
+3. **Three auto-ACK guards**, including not acknowledging an ACK. That one
+   changes what goes on the air and rests on first principles, not on the
+   specification: a routing packet that answers a request id is not
+   answered. A routing packet with no request id is still acknowledged.
+4. **`is_duplicate` has two meanings by necessity.** For a packet the
+   session can read it comes from the history of packets read; for one it
+   cannot, from the history of headers heard. The second is all a relay
+   has, so relaying can still be suppressed by a frame carrying a guessed
+   id. Unpredictable ids are what answer that for meshy's own packets.
+5. **NaN is read as the cautious extreme.** An unknown SNR gets the widest
+   relay window, an unknown channel utilisation the widest TX window.
+6. **Informational enums saturate; semantic ones reject.** `role` and
+   `hw_model` clamp to their field's maximum so that a NODEINFO from newer
+   firmware still yields its key. A port number or routing error that does
+   not fit fails the decode.
+7. **Four functions changed from void to bool** (`meshSHA256`,
+   `meshSHA256InPlace`, `MeshPkiIdentity::load`, `MeshPacketIdGen::init`).
+   Callers that ignore the result are unaffected.
+8. **`MeshSession` grew by about 2 kB**, to 7.4 kB on a 64-bit build, for
+   the read history (1.6 kB) and the outbound history.
+9. **`-fsanitize=float-cast-overflow` was added to the fuzz and sanitizer
+   builds.** It is not part of `-fsanitize=undefined`, which is how the
+   NaN conversions went unnoticed.
 
 ## Version labels in the docs (2026-12-01)
 

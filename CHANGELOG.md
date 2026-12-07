@@ -9,15 +9,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 Fixes from a protocol and wire-compatibility audit of 1.0.1 (findings
-AUD-01 to AUD-11), one bug found while validating it (VAL-1), and the
-defects found by running the result on a device and on the air (VAL-2 to
-VAL-8). These are on `main` and have no version number yet; `VERSION`
-still reads 1.0.1. They change bytes on the air and the public API, so the
-release that carries them needs at least a minor version bump. Code
-written for 1.0.x still compiles; see part 3 of
-[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 274/274 vectors.
+AUD-01 to AUD-11), one bug found while validating it (VAL-1), the defects
+found by running the result on a device and on the air (VAL-2 to VAL-8),
+and the findings of a security review of all of that (SEC-01 to SEC-17).
+These are on `main` and have no version number yet; `VERSION` still reads
+1.0.1. They change bytes on the air and the public API, so the release
+that carries them needs at least a minor version bump. Code written for
+1.0.x still compiles; see part 3 of
+[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 366/366 vectors.
 
 ### Security
+
+- **A failed SHA-256 produced an all-zero PKI key and reported success**
+  (SEC-04). `meshDeriveSharedKey` dropped the status of the mbedtls call
+  and copied out its own uninitialized buffer, which in practice held the
+  zeros the function had wiped it with on the previous call. A hardware
+  SHA engine can fail (when it cannot get a DMA buffer, for one), and every
+  PKI message built or opened while it did used a key anyone can write
+  down. The result is now checked, the key buffer is zeroed, and the
+  encrypt and decrypt calls fail.
+- **The key store could be locked from outside** (SEC-02). The VAL-5 fix
+  below made a learned key permanent once a PKI packet had authenticated
+  under it. But that only shows the sender holds the private half of the
+  key the store has, and the sender may have announced that key itself: 64
+  invented node numbers, a NODEINFO and one valid PKI message from each,
+  filled the store with permanent entries, after which no peer could be
+  learned and the application could pin nothing. Such keys now rank above
+  keys that were only heard, and are evicted last, least recently proven
+  first, but only keys the application stores are permanent.
+- **A bare 16-byte header could suppress a message** (SEC-03). The packet
+  history was written before decryption, by any frame, and packet ids
+  counted up. Someone with no key could overhear one frame, send a header
+  carrying the sender and the next id, and have the real message flagged a
+  duplicate and not delivered. A hundred junk frames emptied the same
+  history, so replayed messages read as new and a node's own packets,
+  relayed back, looked like new messages from itself. A session now keeps
+  three histories (frames heard, frames read, ids issued) and
+  `is_duplicate` for a readable packet is decided from the second. Packet
+  ids are a keyed permutation of a counter and can no longer be predicted,
+  which also stops relays elsewhere being primed against a packet in
+  advance.
+- **A secondary channel waiting for its primary's key sent in plaintext**
+  (SEC-06). A secondary registered with an empty PSK inherits the primary
+  channel's key. With no primary registered yet it had no key, and
+  `buildTx` took that to mean "unencrypted". It is now marked
+  `key_pending`: the builders return 0 for it and received frames are not
+  matched against it.
+- **Routing error 256 decoded as an ACK** (SEC-12). Enum values were cut
+  to the width of the field, so `error_reason` 256 became
+  `MESH_ROUTING_NONE` and port number 0x10001 became the text port. Both
+  are now rejected. The protobuf readers also reject field number 0, a tag
+  wider than 32 bits (field 2^32 + 1 read as field 1) and a varint whose
+  tenth byte carries more than bit 63.
+- **Without a working RNG, packet ids fell back to `std::rand()`**
+  (SEC-05), which is the VAL-3 defect again by another route. Ids are now
+  seeded from the DRBG or the application's override, or not at all: the
+  TX builders return 0 and `txReady()` is false. A build with no mbedtls
+  crypto and no override does not compile.
+- A public key of small order is refused by the key store and by
+  `meshX25519DH`, and an all-zero shared secret is treated as a failure,
+  as RFC 7748 section 6.1 asks (SEC-01). mbedtls 3.x already refused these
+  points, so no message could be forged with one on a current build; the
+  library no longer depends on that.
+- `processRx` no longer ACKs a packet with id 0 (the ACK named no packet
+  and was sent again for every copy), a packet from its own address, or a
+  packet that is itself an ACK or NAK (SEC-08, SEC-15).
+- An SNR or channel utilisation of NaN, and a region whose band is empty
+  or backwards, reached a float to integer conversion that is undefined
+  behavior (SEC-14). They are clamped or refused first.
+- More key material and plaintext is wiped: the output of a channel
+  decrypt probe that matched nothing, the plaintext buffers of the TX
+  builders and of `processRx`, a private key left by a failed key
+  generation, and `MeshPkiIdentity` and `MeshChannelTable` on `init`
+  (SEC-10).
 
 - **Packet ids and backoff delays repeated on every boot** (VAL-3). Both
   came from `std::rand()`, which nothing seeds. The AES-CTR nonce is the
@@ -26,14 +90,18 @@ written for 1.0.x still compiles; see part 3 of
   already seen. Confirmed on an ESP32-P4: three resets, identical ids and a
   byte-identical first frame. Ids now start from a value drawn from the
   library DRBG, and backoff slots are drawn from it too. After the fix,
-  five boots of the same firmware gave five different starting ids.
+  five boots of the same firmware gave five different starting ids. (SEC-03
+  and SEC-05 above go further: ids are no longer consecutive, and there is
+  no fallback to `std::rand()`.)
 - **A flood of forged NODEINFO broadcasts could evict a pinned key**
   (VAL-5). The key store evicted its oldest entry for any new key, so 64
   announcements from invented node numbers pushed out a real one, after
   which a forged announcement for that node was a first use. Keys the
   application stored, and learned keys that have since authenticated a PKI
-  packet, are now marked verified and are never evicted. A full store of
-  verified keys refuses new ones (`MESH_KEY_PIN_FULL`).
+  packet, are now marked verified and outlast keys that were only heard. A
+  store full of keys the application stored refuses new ones
+  (`MESH_KEY_PIN_FULL`). (As first written this made both kinds permanent;
+  see SEC-02 above.)
 - **A channel PSK that could not be stored became no PSK** (VAL-6).
   `addChannel` with a PSK longer than 34 bytes, or a null pointer with a
   non-zero length, registered the channel unencrypted. It now returns -1.
@@ -116,11 +184,34 @@ written for 1.0.x still compiles; see part 3 of
 
 ### Changed
 
-- **Packet ids differ from one boot to the next.** Code that relied on a
-  fixed id sequence (tests, mostly) should call `id_gen.reseed(base)`.
-- **`MeshNodeKeyStore` no longer evicts verified keys.** `setKey`, `pinKey`
-  and `replaceKey` can now fail when the node is new and every slot holds
-  a verified key; remove one with `removeKey` first.
+- **Packet ids differ from one boot to the next and are not consecutive.**
+  Code that relied on a fixed id sequence (tests, mostly) should call
+  `id_gen.reseed(base)`. Assigning `id_gen.counter` and
+  `id_gen.random_base` no longer selects ids after `init()`.
+- **`MeshNodeKeyStore` no longer evicts keys the application stored.**
+  `setKey`, `pinKey` and `replaceKey` can now fail when the node is new and
+  every slot holds such a key; remove one with `removeKey` first. A key the
+  application did not store can be evicted, even a proven one.
+- TX builders return 0 when there is no source for packet ids
+  (`txReady()` is false) and for a channel whose inherited key is pending.
+- `is_duplicate` on a packet the session can read no longer counts an
+  earlier frame it could not read.
+- `meshSHA256`, `meshSHA256InPlace`, `MeshPkiIdentity::load` and
+  `MeshPacketIdGen::init` return bool instead of void.
+- The key store refuses the broadcast address as a node number and public
+  keys of small order (`MESH_KEY_PIN_INVALID`).
+- The program has one DRBG instead of one per source file that included
+  meshy (about 1.3 kB each), and `MESHY_RNG_LOCK()` / `MESHY_RNG_UNLOCK()`
+  can be defined to guard it (SEC-09).
+- A `tx_hop_limit` above 7 is sent as 7; it was cut to three bits, which
+  made 8 into 0 (SEC-16). `meshPacketAirtimeMs` counts a length above 255
+  as 255. `meshBuildRelay` accepts the same buffer for input and output.
+  `MeshUser::role` and `hw_model` saturate instead of wrapping.
+- Public functions that take buffers report failure for a null pointer
+  where they used to dereference it: the message decoders, `PbCursor`,
+  `tryDecrypt`, the x25519, CCM and PKI functions (SEC-13).
+- `MeshSession` is about 2 kB larger (7.4 kB on a 64-bit build) for the two
+  additional histories.
 - `meshParsePacket` and `processRx` return false for a frame longer than
   255 bytes. `addChannel` returns -1 for a PSK it cannot store.
 - **`MeshSession::processRx` returns true for any frame that parses**, not
@@ -144,6 +235,28 @@ written for 1.0.x still compiles; see part 3 of
 
 ### Added
 
+- `MeshSession::buildDmTx`, `buildTextDm` and `meshPkiEncrypt` without the
+  `rand_fn` argument: the PKI nonce is drawn from the library DRBG, and a
+  failed draw is reported, which a callback cannot do (SEC-11).
+- `MeshRxResult::pki_downgraded`: a message for this node that arrived
+  under a channel key from a sender whose key is verified (SEC-07).
+- `MeshSession::txReady`, `rx_history` and `outbound_history`;
+  `struct MeshOutboundHistory`; `MeshPacketIdGen::restore`, `position`,
+  `ready`, `permuted` and `perm_key`; `MeshNodeKeyStore::isPinned`;
+  `MeshNodeKey::pinned` and `last_used`; `MeshChannel::key_pending`,
+  `MeshChannelTable::usable` and `wipe`; `MeshPkiIdentity::wipe`; the
+  `MESHY_RNG_LOCK`, `MESHY_RNG_UNLOCK` and `MESHY_ALLOW_WEAK_RANDOM`
+  configuration macros.
+- 92 conformance vectors in `tests/test_vectors/security_findings.json`,
+  366 in total. The key store vectors carry the results of an independent
+  model of the eviction policy, and the packet id vectors those of an
+  independent AES.
+- 51 entries in `tests/mutation_check.py` (88 in all), six checks in
+  `tests/test_headers.sh` (one DRBG, balanced lock hooks, a failing
+  SHA-256, three build configurations without mbedtls crypto), and two
+  fuzz modes in `tests/fuzz_rx.cpp`: a script of frames fed to one
+  long-lived session, and the numeric functions with arbitrary floats. The
+  fuzz and sanitizer builds add `-fsanitize=float-cast-overflow`.
 - `MeshSession::buildRelay`, and a four-argument
   `meshBuildRelay(out, raw, len, our_node_num)`.
 - `MeshRxResult::is_duplicate`, `key_mismatch` and `is_own_echo`.
@@ -161,7 +274,7 @@ written for 1.0.x still compiles; see part 3 of
   repository, from 1.0.0 and from 1.0.1, with a checklist for coding
   agents; and an "Upgrading" section in the README.
 - `examples/04_relay.cpp`.
-- 138 conformance vectors, 274 in total:
+- 138 conformance vectors before the security review:
   `tests/test_vectors/audit_findings.json` (106),
   `validation_findings.json` (27), three in `protobuf_position.json`, one
   in `packet_header.json` and one in `pki_end_to_end.json`. Expected bytes

@@ -90,6 +90,20 @@ Every length-delimited read fails if the encoded length is larger than the
 bytes left in the buffer. `readBytes` truncates a field longer than the
 destination and still succeeds; `readBytesStrict` (*new*) fails instead.
 
+The readers are strict about what a tag and a varint may be. `readTag`
+fails on field number 0 and on a tag wider than 32 bits; `readVarint` fails
+on a ten-byte varint whose last byte carries more than bit 63. Up to 1.0.1
+the first was skipped as an unknown field, the second was cut to 32 bits
+(so field 2^32 + 1 read as field 1), and the third had its extra bits
+dropped. Every read fails when handed a null output pointer, and a cursor
+or writer made over a null buffer is empty.
+
+The message decoders return false for a null buffer with a non-zero length.
+`meshDecodeData` fails on a port number above 65535 and `meshDecodeRouting`
+on an error code above 255; both used to be cut to size, which turned error
+256 into `MESH_ROUTING_NONE`, the code an ACK carries. `MeshUser::role` and
+`hw_model`, which are informational, saturate at 255 and 65535.
+
 ### Messages
 
 | Type | Encode | Decode | Notes |
@@ -147,8 +161,8 @@ Channel table, PSK expansion, channel hash, multi-channel decrypt probe.
 | `meshXorHash(p, len)`               | XOR-byte primitive |
 | `meshComputeChannelHash(name, key)` | One-byte channel hash; skips key contribution when key length is 0 `[FIX-4]` |
 | `meshExpandPsk(raw, raw_len)`       | Six-case PSK expansion: empty, short-index, AES-128, AES-256 |
-| `struct MeshChannel`                | One channel entry (name, expanded key, hash, primary flag, `inherits_primary`) |
-| `struct MeshChannelTable`           | Collection of `MeshChannel`s with `addChannel`, `addDefaultChannel`, `findByHash`, `tryDecrypt`, `resolveInheritedKeys` |
+| `struct MeshChannel`                | One channel entry (name, expanded key, hash, primary flag, `inherits_primary`, `key_pending`) |
+| `struct MeshChannelTable`           | Collection of `MeshChannel`s with `addChannel`, `addDefaultChannel`, `findByHash`, `tryDecrypt`, `resolveInheritedKeys`, `usable` (*new*), `wipe` (*new*) |
 
 `addChannel` returns the new index, or -1 if the table is full or the PSK
 cannot be stored (longer than 34 bytes, or a null pointer with a non-zero
@@ -160,9 +174,18 @@ added with the one-byte PSK `0x00` is unencrypted and does not inherit.
 Call `resolveInheritedKeys()` (*new*) after changing a primary's key in
 place.
 
+While an inheriting channel has no primary to inherit from, its
+`key_pending` flag (*new*) is set and `usable(idx)` is false. Such a
+channel has no key, which is not the same as being unencrypted: the TX
+builders return 0 for it, and `findByHash` and `tryDecrypt` pass over it.
+Up to 1.0.1 it was treated as unencrypted, so a message meant to go out
+under the primary's key went out in plaintext.
+
 `MeshChannelTable::tryDecrypt` is the multi-channel decrypt probe — for
 each channel whose hash matches the wire byte, copy ciphertext, decrypt,
-validate as `MeshData`. Required for hash-collision disambiguation.
+validate as `MeshData`. Required for hash-collision disambiguation. When no
+channel matches it returns -1 and zeroes the output buffer over the payload
+length. `wipe()` erases every channel, keys included.
 
 ---
 
@@ -174,16 +197,17 @@ x25519 + SHA-256 + AES-256-CCM for unicast direct-message PKI.
 |---|---|
 | `MESH_PKI_OVERHEAD = 12`             | Bytes added per encryption (8 tag + 4 extra_nonce) |
 | `MESH_PKI_MAX_PLAINTEXT = 227`       | *New.* Largest plaintext `meshPkiEncrypt` accepts (239 - 12) |
-| `meshSHA256(in, len, out[32])`       | One-shot SHA-256 |
-| `meshX25519DH(our_priv, their_pub, shared)` | x25519 with explicit RFC 7748 clamp |
-| `meshDeriveSharedKey(...)`           | x25519 followed by SHA-256 |
-| `meshGenerateKeyPair(pub, priv)`     | Fresh keypair from CTR-DRBG |
+| `meshSHA256(in, len, out[32])`       | One-shot SHA-256. Returns true on success; on failure `out` is zeroed. (Returned void up to 1.0.1.) |
+| `meshX25519DH(our_priv, their_pub, shared)` | x25519 with explicit RFC 7748 clamp. Returns false, with `shared` zeroed, for a public key of small order or an all-zero result (RFC 7748 section 6.1). |
+| `meshDeriveSharedKey(...)`           | x25519 followed by SHA-256. Returns false, with the key buffer zeroed, if either step fails. |
+| `meshGenerateKeyPair(pub, priv)`     | Fresh keypair from CTR-DRBG. Both buffers are zeroed on failure. |
 | `meshBuildPkiNonce(out, from, id, extra)` | 16-byte nonce buffer for CCM (CCM consumes 13) |
 | `meshCcmEncrypt` / `meshCcmDecrypt`  | AES-256-CCM (M=8) primitives |
-| `meshPkiEncrypt(...)`                | Full encrypt: derive key + build nonce + CCM + emit `[ciphertext][tag][extra_nonce]`. Returns 0 for a plaintext longer than `MESH_PKI_MAX_PLAINTEXT`. |
-| `meshPkiDecrypt(...)`                | Full decrypt mirror. Returns 0 for an input longer than one frame's payload. |
-| `struct MeshPkiIdentity`             | Our keypair |
-| `struct MeshNodeKeyStore`            | NodeNum → public key store, trust on first use. Verified keys are never evicted. |
+| `meshPkiEncrypt(..., out, rand_fn)`  | Full encrypt: derive key + build nonce + CCM + emit `[ciphertext][tag][extra_nonce]`. Returns 0 for a plaintext longer than `MESH_PKI_MAX_PLAINTEXT`. The extra nonce comes from `rand_fn`. |
+| `meshPkiEncrypt(..., out)`           | *New.* The same with the extra nonce drawn from the library DRBG. Returns 0 if the draw fails. Prefer it. |
+| `meshPkiDecrypt(...)`                | Full decrypt mirror. Returns 0 for an input longer than one frame's payload. On failure the output buffer is zeroed over the plaintext length. |
+| `struct MeshPkiIdentity`             | Our keypair. `load(pub, priv)` returns false for a null pointer (it returned void up to 1.0.1); `wipe()` (*new*) erases it. |
+| `struct MeshNodeKeyStore`            | NodeNum → public key store, trust on first use. Keys the application stores are never evicted. |
 | `enum MeshKeyPinResult`              | *New.* `MESH_KEY_PIN_STORED`, `_UNCHANGED`, `_CONFLICT`, `_INVALID`, `_FULL` |
 | `meshIsPkiCandidate(p, our_node)`    | True iff packet shape matches PKI: addressed to us, channel_hash 0, payload > overhead |
 | `meshTryPkiDecrypt(...)`             | Attempt PKI decrypt using cached peer key |
@@ -193,28 +217,46 @@ x25519 + SHA-256 + AES-256-CCM for unicast direct-message PKI.
 
 | Method | Purpose |
 |---|---|
-| `setKey(node, key)`     | Pin `key` if the node has none, as a verified key. Returns true if `key` is now, or already was, the pinned key; false (store unchanged) if a different key is pinned, or the node is new and the store is full of verified keys. **Changed after 1.0.1:** it used to overwrite. |
+| `setKey(node, key)`     | Pin `key` if the node has none. Returns true if `key` is now, or already was, the pinned key; false (store unchanged) if a different key is held, the key or node is not acceptable, or the node is new and the store is full of pinned keys. **Changed after 1.0.1:** it used to overwrite. |
 | `pinKey(node, key)`     | *New.* Same operation, returning a `MeshKeyPinResult` |
-| `learnKey(node, key)`   | *New.* Same rules, but the key is stored unverified. For keys from an unauthenticated source such as a NODEINFO. |
-| `replaceKey(node, key)` | *New.* Deliberate overwrite, for a peer the application has re-verified. Stored as verified. |
+| `learnKey(node, key)`   | *New.* Same rules, but the key is stored as learned. For keys from an unauthenticated source such as a NODEINFO. |
+| `replaceKey(node, key)` | *New.* Deliberate overwrite, for a peer the application has re-verified. Stored as pinned. |
 | `removeKey(node)`       | *New.* Forget a node's key |
-| `markVerified(node)`    | *New.* Record that the node's key has been proven. `processRx` calls it when a PKI packet from the node passes authentication. |
-| `isVerified(node)`      | *New.* True if the node's key is verified |
+| `markVerified(node)`    | *New.* Record that the node's key has been proven, and that it was just used. `processRx` calls it when a PKI packet from the node passes authentication. |
+| `isVerified(node)`      | *New.* True if the node's key is proven or pinned |
+| `isPinned(node)`        | *New.* True if the application stored the node's key |
 | `getKey(node)`          | Pointer to the 32-byte key, or null |
-| `hasKey(node)`          | *New.* True if a key is pinned |
+| `hasKey(node)`          | *New.* True if a key is held |
 
-The store holds `MESH_MAX_NODE_KEYS` (64) keys. A verified key is one the
-application stored, or a learned key that has since authenticated a PKI
-packet. When the store is full a new key evicts the oldest unverified one;
-if every key is verified, the new key is refused with `MESH_KEY_PIN_FULL`.
-An unverified key has only been heard, never proven, so a flood of forged
-NODEINFO broadcasts can still push it out. Exchange a PKI message with a
-peer, or store its key yourself, to make it permanent.
+The store holds `MESH_MAX_NODE_KEYS` (64) keys, in three strengths. When it
+is full, a new key takes the place of the weakest one present.
 
-`meshPkiEncrypt` takes a `uint32_t (*rand_fn)(void)` for the
-extra_nonce — pass an RNG that won't repeat values for the same
-(node, packet_id, peer) tuple. The callback has no way to report failure:
-every value it returns, 0 included, is used as drawn.
+| Strength | How a key gets it | When it is evicted |
+|---|---|---|
+| learned | heard in a NODEINFO (`learnKey`) | first, oldest first |
+| proven  | learned, then a PKI packet from the node authenticated under it (`markVerified`) | only when no learned key is left, least recently proven first |
+| pinned  | stored by the application (`setKey`, `pinKey`, `replaceKey`) | never; if every key is pinned a new one is refused with `MESH_KEY_PIN_FULL` |
+
+Proven keys rank above learned ones, so a flood of forged NODEINFO
+broadcasts cannot push out a peer the node has exchanged a PKI message
+with. They are not permanent, because "proven" says only that the sender
+holds the private half of the key the store has for that node, and the
+sender may be the one who announced that key. Someone willing to send a
+NODEINFO and a valid PKI message for each of 64 invented nodes can push
+proven keys out. Only pinned keys are safe from that: store the keys of
+the peers that matter yourself.
+
+A key is refused with `MESH_KEY_PIN_INVALID` if the pointer is null, if the
+node number is the broadcast address, or if the key is one of the
+Curve25519 points of small order, for which x25519 gives every private key
+the same all-zero result.
+
+The `meshPkiEncrypt` overload that takes a `uint32_t (*rand_fn)(void)` uses
+it for the extra nonce: pass an RNG that will not repeat values for the
+same (node, packet_id, peer) tuple. The callback has no way to report
+failure, and every value it returns, 0 included, is used as drawn. The
+overload without it draws the nonce from the library DRBG and returns 0 if
+that fails.
 
 ---
 
@@ -238,7 +280,7 @@ DJB2 hash, frequency math, airtime, CSMA, packet history, and
 | `struct MeshDelayWindow`                     | *New.* `{min_ms, max_ms}`, both inclusive |
 | `meshRebroadcastWindowMs(preset, role, snr)` | *New.* Earliest and latest relay delay for a role |
 | `meshRebroadcastDelayMs(preset, role, snr)`  | One SNR-weighted draw from that window; `UINT32_MAX` for `ROLE_CLIENT_MUTE` |
-| `meshPacketAirtimeMs(preset, total_bytes)`   | Semtech AN1200.13 airtime |
+| `meshPacketAirtimeMs(preset, total_bytes)`   | Semtech AN1200.13 airtime. A length above 255 is counted as 255. |
 
 Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
 `cw = meshRebroadcastCw(snr)`:
@@ -248,6 +290,13 @@ Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
 | `ROLE_CLIENT`      | `2*MESH_CW_MAX + random[0, 2^cw)` |
 | `ROLE_ROUTER_LATE` | `2*MESH_CW_MAX + 2^MESH_CW_MAX + random[0, 2^cw)`, which is later than any `ROLE_CLIENT` delay at any SNR |
 | `ROLE_CLIENT_MUTE` | never relays |
+
+These functions take numbers that come from a radio driver, and tolerate
+ones that are not numbers. An SNR of NaN gets the widest window, as a
+strong reception would; a channel utilisation of NaN counts as 100 percent;
+`meshCalcFrequency` returns a zeroed result for a region whose band is
+empty, backwards or NaN. Up to 1.0.1 each of these reached a float to
+integer conversion that C++ leaves undefined.
 
 ### Dedup
 
@@ -261,7 +310,12 @@ Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
 | `meshBuildRelay(out, raw, len)`           | **Deprecated** (after 1.0.1). Leaves `relay_node` as received. Use the four-argument form or `MeshSession::buildRelay`. |
 | `meshAckHopBudget(hop_start, hop_limit)`  | *New.* Hop budget for the ACK to a packet that arrived with these hop fields: hops taken, 0 if heard direct, `MESH_HOP_RELIABLE` if `hop_start` is 0 or less than `hop_limit` |
 | `noteOutbound(node, id, hop)` / `isOutbound(sender, id)` | *New.* Record a packet this node originated; ask whether a packet is one of those |
-| `struct MeshPacketIdGen`                  | Sequential ids from a random starting value, never 0. `init()` draws the start from the library's random source; `reseed(base)` (*new*) sets it. |
+| `MESH_MAX_OUTBOUND_HISTORY = 32`          | *New.* How many of its own packet ids a session remembers |
+| `struct MeshOutboundHistory`              | *New.* The ids this node issued: `note(id)`, `contains(id)`. Nothing received is written to it. |
+| `struct MeshPacketIdGen`                  | Packet ids, never 0, never repeating within 2^32. See "Packet ids" below. |
+
+`meshBuildRelay` and `MeshSession::buildRelay` accept the same buffer for
+input and output.
 
 ### MeshSession
 
@@ -270,8 +324,10 @@ Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
 | `MeshSession::init(region, preset, role, node_num, slot=-1)` | Initialize. After this, call `channels.addDefaultChannel()` (or build channels manually) before TX/RX. |
 | `MeshSession::radioConfig(tx_power=0)`                       | Build a `MeshRadioConfig` for the current channel-0 effective name |
 | `MeshSession::buildTx(channel_idx, to, portnum, payload, plen, want_ack, ok_to_mqtt, out, hop_limit=MESH_HOP_RELIABLE)` | Generic TX builder |
-| `MeshSession::buildDmTx(...)`                                | PKI-encrypted DM (requires `pki.initialized` and a cached peer key) |
-| `MeshSession::buildTextTx(...)` / `buildTextDm(...)`         | Text-message convenience wrappers |
+| `MeshSession::buildDmTx(..., out, rand_fn, hop_limit)`       | PKI-encrypted DM (requires `pki.initialized` and a cached peer key). The extra nonce comes from `rand_fn`. |
+| `MeshSession::buildDmTx(..., out, hop_limit)`                | *New.* The same with the extra nonce drawn from the library DRBG; returns 0 if the draw fails. Prefer it. |
+| `MeshSession::buildTextTx(...)` / `buildTextDm(...)`         | Text-message convenience wrappers. `buildTextDm` has the same two forms as `buildDmTx`. |
+| `MeshSession::txReady()`                                     | *New.* False if there is no source for packet ids; the TX builders then return 0. See "Random numbers". |
 | `MeshSession::buildNodeInfoTx(...)`                          | Encode + send a `MeshUser` over a channel |
 | `MeshSession::buildRelay(out, raw, len)`                     | *New.* `meshBuildRelay` with this node's number. Call it when `processRx` set `should_rebroadcast`. |
 | `MeshSession::noteOutboundPacket(id, hop_limit = 0)`         | *New.* Tell the session this node originated a packet. The TX builders and the auto-ACK do it themselves; call it for frames built with `meshBuildPacket`. |
@@ -281,7 +337,19 @@ Relay delay tiers, in slots of `meshSlotTimeMs(preset)`, with
 
 Every TX builder writes at most `MESH_MAX_PAYLOAD` (255) bytes and returns
 0 if the message does not fit in one frame. The largest text that fits is
-234 bytes on a channel and 222 bytes in a PKI DM.
+234 bytes on a channel and 222 bytes in a PKI DM. A builder also returns 0
+for a channel whose key is pending (see `meshy_channel.h`) and when
+`txReady()` is false. A `hop_limit` above 7 is sent as 7; up to 1.0.1 it
+was cut to three bits, so 8 went out as 0.
+
+A session keeps three histories, so that what an outsider can write into
+one cannot disturb the others. `packet_history` holds every `(from, id)`
+heard, readable or not, and decides `should_rebroadcast`. `rx_history`
+(*new*) holds every `(from, id)` the session decoded and decides
+`is_duplicate` for a packet it can read. `outbound_history` (*new*) holds
+the ids the session issued and decides `is_own_echo`. Up to 1.0.1 there
+was one, written by every frame: a bare 16-byte header with a guessed id
+made the real message a duplicate, and 100 junk frames emptied it.
 
 `processRx` returns true for any frame that parses, whether or not it could
 be decrypted. `MeshRxResult` fields:
@@ -290,12 +358,13 @@ be decrypted. `MeshRxResult` fields:
 |---|---|---|
 | `packet`             | always | Parsed header, raw payload, RSSI/SNR |
 | `should_rebroadcast` | always | Relay this frame. Decided from the header, the role and the packet history, not from decryption. |
-| `is_duplicate`       | always | *New.* This `(from, id)` was seen before, or is a packet this node sent. Do not deliver it to the user again. |
+| `is_duplicate`       | always | *New.* This packet has been here before, or is one this node sent. Do not deliver it to the user again. For a packet the session can read, "before" means it read this `(from, id)` before; a frame it could not read does not count. For one it cannot read, any earlier frame with the same `(from, id)` does. |
 | `is_own_echo`        | always | *New.* A packet this session built, heard back from another node. It means at least one node received it and relayed it. |
 | `decrypted`          | always | The payload was decrypted and decoded into `data` |
 | `data`, `channel_idx`, `is_pki` | `decrypted` | The decoded `MeshData` and how it arrived |
 | `is_ack_or_nak`, `has_routing_error`, `routing_error`, `ack_for_packet_id` | `decrypted` | Routing-port details |
 | `key_mismatch`       | `decrypted` | *New.* A NODEINFO carried a key that differs from the one pinned for its sender. The pinned key was kept. |
+| `pki_downgraded`     | `decrypted` | *New.* A message addressed to this node that was readable with a channel key, from a sender whose key is verified. That sender could have used PKI, and a channel key proves only that the author is on the channel. The message is delivered and ACKed as usual; whether to trust it is the application's decision. |
 
 The auto-ACK is one slot. Every `processRx` call empties it on entry, so
 read `pendingAckBytes()` and transmit after each call. A repeated
@@ -304,24 +373,85 @@ packet id when it missed the first ACK. The ACK's `hop_limit` and
 `hop_start` are both set to `meshAckHopBudget(...)` of the packet it
 answers.
 
+Three kinds of packet are never ACKed, whatever their `want_ack` bit says:
+one with packet id 0, because an ACK names the packet it answers by id and
+0 means none; one whose sender is this node's own number; and one that is
+itself an ACK or a NAK, meaning a routing packet that answers a request id.
+
+A frame addressed to this node with channel byte 0 is tried as a PKI
+message first and, if that fails, against the channels. A channel whose
+hash happens to be 0 carries unicast frames with exactly a PKI message's
+header, and this is how they are delivered.
+
+### Packet ids
+
+A packet id is, with the sender's node number, the AES-CTR nonce, so it
+must not be used twice under one key. Every node also drops a
+`(sender, id)` pair it has seen, so an id that can be guessed in advance
+can be used up by someone else before the real packet is sent.
+
+`MeshPacketIdGen::init()` draws a 128-bit key and a starting point from the
+random source, and `next()` runs a counter through a keyed permutation of
+the 32-bit values (an 8-round Feistel network with AES-128 as its round
+function). A permutation gives each input its own output, so ids do not
+repeat until 2^32 have been issued, and without the key the next id cannot
+be worked out from earlier ones. Up to 1.0.1 ids counted up from a random
+start, which gave the next one away.
+
+| Member | Purpose |
+|---|---|
+| `init()`              | Seed from the random source. Returns false, leaving `ready` false, if there is none fit for nonces. (Returned void up to 1.0.1.) |
+| `next()`              | The next id, never 0 |
+| `reseed(base)`        | *New.* Count up from `base` instead: `base`, `base + 1`, ... For tests, which need to know the ids. Predictable by design. |
+| `restore(key, pos)`   | *New.* Continue a permuted sequence saved from an earlier run |
+| `position()`          | *New.* Where the sequence stands; save it with `perm_key` |
+| `ready`, `permuted`   | *New.* Whether ids can be issued; whether they come from the permutation |
+
+Assigning `counter` and `random_base` directly, which was the only way to
+choose ids in 1.0.x, no longer chooses them after `init()`: call
+`reseed(base)`.
+
+An application that keeps state across reboots can rule out id reuse
+altogether: save `id_gen.perm_key` and `id_gen.position()` now and then,
+and after the next `init` call `id_gen.restore(key, saved_position + n)`
+with `n` at least the number of ids that may have been issued since the
+save.
+
 ### Random numbers
 
-Packet ids start from, and backoff slots are drawn from, one source: the
-library's CTR-DRBG, seeded from the mbedtls entropy source (the hardware RNG
-on ESP-IDF). To supply your own, define `MESH_RANDOM_U32_OVERRIDE` before
-including meshy as the name of a function returning `uint32_t`. Without
-mbedtls and without the override the library falls back to `std::rand()`
-stirred with the clock, which is not guaranteed to differ between boots.
+The library has one source of random numbers: its CTR-DRBG, seeded from the
+mbedtls entropy source (the hardware RNG on ESP-IDF). To supply your own,
+define `MESH_RANDOM_U32_OVERRIDE` before including meshy as the name of a
+function returning `uint32_t`.
 
-Ids are sequential from the random start. An application that keeps state
-across reboots can save the last id used and call
-`session.id_gen.reseed(saved + 1)` after `init`, which rules out reuse
-altogether.
+Packet ids are seeded from that source or not at all. If it cannot supply
+a number, `id_gen.init()` returns false, `session.txReady()` is false, and
+the TX builders and the auto-ACK build nothing until the application calls
+`id_gen.reseed()` or `id_gen.restore()` with values of its own. Up to 1.0.1
+the library fell back to `std::rand()`, which starts from the same state on
+every boot.
+
+A build with no mbedtls crypto (`MESH_CRYPTO_USE_MBEDTLS=0`) and no
+override has no such source and does not compile. Define the override, or
+define `MESHY_ALLOW_WEAK_RANDOM` to accept `std::rand()` stirred with the
+clock, which is fit for a test build and nothing else.
+
+Backoff delays are not nonces, and fall back to that weak source on their
+own when the DRBG is unavailable.
 
 ### Threading
 
 `MeshSession` is **not** reentrant. Caller serializes all calls
 (`processRx`, `buildTx`, etc.) externally.
+
+The DRBG is one object for the whole program, shared by every session and
+every source file that includes meshy. Two sessions on two threads
+therefore share it even though they share nothing else. If that can happen
+in your application, define `MESHY_RNG_LOCK()` and `MESHY_RNG_UNLOCK()`
+before including meshy, as statements that take and release a mutex of
+yours. The library never holds the lock across a call back into itself, so
+an ordinary non-recursive mutex will do. Up to 1.0.1 each source file had
+its own DRBG, about 1.3 kB apiece.
 
 ---
 

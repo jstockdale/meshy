@@ -62,10 +62,11 @@ MUTATIONS = [
 
     # ---- AUD-05: duplicates -----------------------------------------------
     ("AUD-05 a repeated want_ack packet is not ACKed again", "meshy_radio.h",
-     "         && !result->packet.via_mqtt) {\n            buildAckFrame(*result);",
-     "         && !result->packet.via_mqtt && !seen) {\n            buildAckFrame(*result);"),
+     "         && !answers_a_request) {\n            buildAckFrame(*result);",
+     "         && !answers_a_request && !result->is_duplicate) {\n            buildAckFrame(*result);"),
     ("AUD-05 is_duplicate is never set", "meshy_radio.h",
-     "result->is_duplicate = seen;", "result->is_duplicate = false;"),
+     ["result->is_duplicate = heard || own;", "result->is_duplicate = read_before || own;"],
+     ["result->is_duplicate = false;", "result->is_duplicate = false;"]),
 
     # ---- AUD-06: ROUTER_LATE timing ---------------------------------------
     ("AUD-06 ROUTER_LATE uses the CLIENT window", "meshy_radio.h",
@@ -128,8 +129,8 @@ MUTATIONS = [
 
     # ---- VAL-3: random source ---------------------------------------------
     ("VAL-3 packet id base from std::rand again", "meshy_radio.h",
-     "void init() { reseed(meshy_detail::randomU32()); }",
-     "void init() { reseed(static_cast<uint32_t>(std::rand())); }"),
+     "            if (!meshy_detail::strongRandomU32(&w[i])) strong = false;",
+     "            w[i] = static_cast<uint32_t>(std::rand());"),
     ("VAL-3 relay backoff from std::rand again", "meshy_radio.h",
      "uint32_t r = meshy_detail::randomU32() % max_slots;   // [VAL-3]",
      "uint32_t r = static_cast<uint32_t>(std::rand()) % max_slots;"),
@@ -147,8 +148,9 @@ MUTATIONS = [
      "        if (n > 0) noteOutboundPacket(pkt_id, hop);",
      "                                   enc_buf, enc_len);"),
     ("VAL-4 any repeated frame with our address counts as an echo", "meshy_radio.h",
-     "                           && packet_history.isOutbound(result->packet.from, result->packet.id);",
-     "                           ;"),
+     "        bool own = result->packet.from == node_num\n"
+     "                && outbound_history.contains(result->packet.id);",
+     "        bool own = result->packet.from == node_num;"),
 
     # ---- VAL-5: key store under a flood ------------------------------------
     ("VAL-5 eviction ignores the verified flag", "meshy_pki.h",
@@ -212,6 +214,186 @@ MUTATIONS = [
      "        sub->buf = buf + pos;",
      "        if (pos + l > len) return false;\n"
      "        sub->buf = buf + pos;"),
+    # ======================================================================
+    # Security review, SEC-01 to SEC-16
+    # ======================================================================
+
+    # ---- SEC-01: keys of small order ---------------------------------------
+    # No entry for the two checks inside meshX25519DH: mbedtls 3.x refuses
+    # these points itself, so taking ours out changes nothing a test can
+    # observe there. They are exercised by the same vectors on mbedtls 2.28.
+    ("SEC-01 key store accepts a key of small order", "meshy_pki.h",
+     "        return !meshy_detail::x25519IsLowOrder(pubkey);",
+     "        return true;"),
+    ("SEC-01 small-order test does not ignore the top bit", "meshy_pki.h",
+     "uint8_t b = (j == 31) ? static_cast<uint8_t>(pub[j] & 0x7F) : pub[j];",
+     "uint8_t b = pub[j];"),
+    ("SEC-01 small-order table is missing p - 1", "meshy_pki.h",
+     "        { 0xec,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,",
+     "        { 0xeb,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,"),
+
+    # ---- SEC-02: the key store cannot be locked from outside ---------------
+    ("SEC-02 proven keys are permanent again", "meshy_pki.h",
+     "                    if (entries[i].pinned) continue;",
+     "                    continue;"),
+    ("SEC-02 proven keys go in insertion order, not least recently proven", "meshy_pki.h",
+     "                    if (victim == MESH_MAX_NODE_KEYS\n"
+     "                     || entries[i].last_used < entries[victim].last_used) victim = i;",
+     "                    if (victim == MESH_MAX_NODE_KEYS) victim = i;"),
+    ("SEC-02 proving a key again does not refresh it", "meshy_pki.h",
+     "        entries[idx].verified  = true;\n"
+     "        entries[idx].last_used = ++use_seq;\n"
+     "        return true;\n"
+     "    }\n\n"
+     "    bool isVerified",
+     "        entries[idx].verified  = true;\n"
+     "        return true;\n"
+     "    }\n\n"
+     "    bool isVerified"),
+    ("SEC-02 a key the application stores is not pinned", "meshy_pki.h",
+     "        entries[count].pinned    = pinned;",
+     "        entries[count].pinned    = false;"),
+    ("SEC-02 pinning a key that was already learned does not pin it", "meshy_pki.h",
+     "                entries[idx].verified = true;\n"
+     "                entries[idx].pinned   = true;",
+     "                entries[idx].verified = true;"),
+    ("SEC-02 broadcast address accepted as a node number", "meshy_pki.h",
+     "        if (node_num == MESH_ADDR_BROADCAST) return false;\n", ""),
+
+    # ---- SEC-03: ids and histories -----------------------------------------
+    ("SEC-03 ids from init() count up again", "meshy_radio.h",
+     "        permuted = strong;", "        permuted = false;"),
+    ("SEC-03 id permutation runs seven rounds", "meshy_radio.h",
+     "for (uint8_t round = 0; round < 8; ++round) {", "for (uint8_t round = 0; round < 7; ++round) {"),
+    ("SEC-03 id permutation round function ignores the round number", "meshy_radio.h",
+     "uint8_t in[16] = { 'i', 'd', round,", "uint8_t in[16] = { 'i', 'd', 0,"),
+    ("SEC-03 id generator returns 0", "meshy_radio.h",
+     "        } while (id == 0);\n        return id;\n    }\n};\n\n// ---------- Packet history",
+     "        } while (false);\n        return id;\n    }\n};\n\n// ---------- Packet history"),
+    ("SEC-03 a readable packet is a duplicate if its header was heard", "meshy_radio.h",
+     "result->is_duplicate = read_before || own;",
+     "result->is_duplicate = heard || read_before || own;"),
+    ("SEC-03 one history for heard and read frames", "meshy_radio.h",
+     "bool read_before = rx_history.wasSeenRecently(",
+     "bool read_before = packet_history.wasSeenRecently("),
+    ("SEC-03 our own packets tracked in the shared history", "meshy_radio.h",
+     "                && outbound_history.contains(result->packet.id);",
+     "                && packet_history.isOutbound(result->packet.from, result->packet.id);"),
+    ("SEC-03 a duplicate that fell out of the relay history is relayed again", "meshy_radio.h",
+     "        if (result->is_duplicate) result->should_rebroadcast = false;\n", ""),
+
+    # ---- SEC-05: no id source, no transmission -----------------------------
+    ("SEC-05 TX builder ignores an unseeded id generator", "meshy_radio.h",
+     "        if (channel_idx >= channels.count || out == nullptr) return 0;\n"
+     "        if (!id_gen.ready) return 0;                                  // [SEC-05]\n",
+     "        if (channel_idx >= channels.count || out == nullptr) return 0;\n"),
+    ("SEC-05 auto-ACK ignores an unseeded id generator", "meshy_radio.h",
+     "        if (!id_gen.ready) return false;                              // [SEC-05]\n", ""),
+    ("SEC-05 reseed() leaves the generator not ready", "meshy_radio.h",
+     "        permuted    = false;\n        ready       = true;",
+     "        permuted    = false;\n        ready       = false;"),
+
+    # ---- SEC-06: inheriting channel with no primary ------------------------
+    ("SEC-06 pending channel transmits in the clear", "meshy_radio.h",
+     "        if (ch.key_pending) return 0;\n", ""),
+    ("SEC-06 pending channel matches received frames", "meshy_channel.h",
+     "            if (channels[i].key_pending) continue;              // [SEC-06]\n", ""),
+    ("SEC-06 key_pending is never set", "meshy_channel.h",
+     "                ch.key_pending = true;", "                ch.key_pending = false;"),
+    ("SEC-06 key_pending is never cleared", "meshy_channel.h",
+     "                ch.key = prim->key;\n                ch.key_pending = false;",
+     "                ch.key = prim->key;"),
+
+    # ---- SEC-07: a channel message from a peer who could use PKI -----------
+    ("SEC-07 pki_downgraded is never set", "meshy_radio.h",
+     "        result->pki_downgraded = !result->is_pki\n",
+     "        result->pki_downgraded = false && !result->is_pki\n"),
+    ("SEC-07 pki_downgraded raised for a key that was only heard", "meshy_radio.h",
+     "                              && node_keys.isVerified(result->packet.from);",
+     "                              && node_keys.hasKey(result->packet.from);"),
+    ("SEC-07 pki_downgraded raised for broadcasts", "meshy_radio.h",
+     "                              && result->packet.to == node_num\n", ""),
+    ("SEC-07 a PKI candidate is not tried against the channels", "meshy_radio.h",
+     "        if (!result->decrypted) {\n            int ch_idx = channels.tryDecrypt(",
+     "        if (!result->decrypted && !meshIsPkiCandidate(&result->packet, node_num)) {\n"
+     "            int ch_idx = channels.tryDecrypt("),
+
+    # ---- SEC-08 / SEC-15: what is never ACKed ------------------------------
+    ("SEC-08 packet id 0 is ACKed", "meshy_radio.h",
+     "         && result->packet.id       != 0\n", ""),
+    ("SEC-15 a frame from our own address is ACKed", "meshy_radio.h",
+     "         && result->packet.from     != node_num\n", ""),
+    ("SEC-15 an ACK is ACKed", "meshy_radio.h",
+     "         && !answers_a_request) {", "         ) {"),
+    ("SEC-15 no routing packet is ever ACKed", "meshy_radio.h",
+     "        bool answers_a_request = result->data.portnum == PORT_ROUTING\n"
+     "                              && result->data.request_id != 0;",
+     "        bool answers_a_request = result->data.portnum == PORT_ROUTING;"),
+
+    # ---- SEC-10: nothing left behind ---------------------------------------
+    # The wipes of stack buffers and the one in meshPkiDecrypt have no entry:
+    # the first is not observable from outside, and mbedtls clears the output
+    # of a failed CCM decrypt itself.
+    ("SEC-10 channel probe miss leaves the payload in the output", "meshy_channel.h",
+     "        meshy_detail::secureZero(out_plaintext, payload_len);\n        return -1;",
+     "        return -1;"),
+
+    # ---- SEC-11: DM builder with its own nonce -----------------------------
+    ("SEC-11 DM builder without rand_fn uses a fixed nonce", "meshy_radio.h",
+     "        if (!meshy_detail::pkiRandomU32(&extra_nonce)) return 0;\n"
+     "        return buildDmWithNonce(",
+     "        return buildDmWithNonce("),
+
+    # ---- SEC-12: protobuf strictness ---------------------------------------
+    ("SEC-12 field number 0 is skipped", "meshy_pb.h",
+     "        if ((tag >> 3) == 0) return false;\n", ""),
+    ("SEC-12 a tag wider than 32 bits is cut down", "meshy_pb.h",
+     "        if (tag > 0xFFFFFFFFull) return false;\n", ""),
+    ("SEC-12 port number masked to 16 bits", "meshy_pb.h",
+     "                if (v > 0xFFFFu) return false;\n                out->portnum = (MeshPortNum)v;",
+     "                out->portnum = (MeshPortNum)(v & 0xFFFFu);"),
+    ("SEC-12 routing error cut to 8 bits", "meshy_pb.h",
+     "                if (v > 0xFFu) return false;\n                out->error     = (MeshRoutingError)(uint8_t)v;",
+     "                out->error     = (MeshRoutingError)(uint8_t)v;"),
+    ("SEC-12 user role wraps", "meshy_pb.h",
+     "out->role = (v > 0xFFu) ? (uint8_t)0xFFu : (uint8_t)v;", "out->role = (uint8_t)v;"),
+    ("SEC-12 hw_model wraps", "meshy_pb.h",
+     "out->hw_model = (v > 0xFFFFu) ? (uint16_t)0xFFFFu : (uint16_t)v;", "out->hw_model = (uint16_t)v;"),
+    ("SEC-12 tenth varint byte may carry more than bit 63", "meshy_pb.h",
+     "            if (shift == 63 && (b & 0xFE) != 0) return false;\n", ""),
+
+    # ---- SEC-13: null arguments --------------------------------------------
+    ("SEC-13 decoder accepts a null buffer with a length", "meshy_pb.h",
+     "    out->error     = MESH_ROUTING_NONE;\n    if (buf == nullptr && len > 0) return false;   // [SEC-13]\n",
+     "    out->error     = MESH_ROUTING_NONE;\n"),
+    ("SEC-13 channel probe copies from a null payload", "meshy_channel.h",
+     "        if (payload == nullptr && payload_len > 0) return -1;   // [SEC-13]\n", ""),
+    ("SEC-13 x25519 dereferences a null key", "meshy_pki.h",
+     "    if (our_priv == nullptr || their_pub == nullptr\n     || meshy_detail::x25519IsLowOrder(their_pub)) {",
+     "    if (meshy_detail::x25519IsLowOrder(their_pub)) {"),
+    ("SEC-13 identity load copies from a null key", "meshy_pki.h",
+     "        if (pub == nullptr || priv == nullptr) {\n            wipe();\n            return false;\n        }\n", ""),
+
+    # ---- SEC-14: numbers that are not numbers ------------------------------
+    # No entry for memmove in the relay builder: memcpy over the same buffer
+    # is undefined but gives the same bytes on every platform we can run.
+    ("SEC-14 NaN SNR reaches the integer conversion", "meshy_radio.h",
+     "    if (!(clamped <= 10.0f)) clamped =  10.0f;   // also catches NaN",
+     "    if (clamped > 10.0f) clamped = 10.0f;"),
+    ("SEC-14 NaN utilisation reaches the integer conversion", "meshy_radio.h",
+     "    if (!(channel_util_pct <= 100.0f)) channel_util_pct = 100.0f;",
+     "    if (channel_util_pct > 100.0f) channel_util_pct = 100.0f;"),
+    ("SEC-14 backwards band converted to a channel count", "meshy_radio.h",
+     "    if (!(bw_mhz > 0.0f) || !(region->freq_end > region->freq_start)) return out;\n", ""),
+    ("SEC-14 airtime of an impossible length overflows", "meshy_radio.h",
+     "    if (total_bytes > MESH_MAX_PAYLOAD) total_bytes = MESH_MAX_PAYLOAD;\n", ""),
+
+    # ---- SEC-16 -------------------------------------------------------------
+    ("SEC-16 hop limit cut to three bits", "meshy_radio.h",
+     "        return (hops > MESH_HOP_MAX) ? MESH_HOP_MAX : hops;",
+     "        return static_cast<uint8_t>(hops & MESH_FLAGS_HOP_LIMIT_MASK);"),
+    ("SEC-16 reused packet struct keeps the last payload", "meshy_packet.h",
+     "    std::memset(pkt, 0, sizeof(*pkt));\n", ""),
 ]
 
 RUN_TIMEOUT_S = 180

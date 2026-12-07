@@ -13,7 +13,7 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 - **Status**: 1.0.1 is the latest tagged release. `main` also carries the
   audit and on-device validation fixes made since, which are not in a
   tagged release yet.
-  **274 / 274 conformance vectors pass.** Coming from the pre-release name,
+  **366 / 366 conformance vectors pass.** Coming from the pre-release name,
   1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
@@ -34,7 +34,7 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 | Flooding / dedup | packet history, duplicate flag, relay of traffic the node cannot decrypt, `relay_node` stamping |
 | Frequency-slot math | DJB2-driven channel slot selection |
 | Airtime / CSMA | Semtech AN1200.13 formula, SNR-weighted backoff, per-role relay windows |
-| MeshSession | full RX→decrypt→ACK pipeline, hop-aware auto-ACK, trust-on-first-use key learning |
+| MeshSession | full RX→decrypt→ACK pipeline, hop-aware auto-ACK, trust-on-first-use key learning, unpredictable non-repeating packet ids |
 
 For features deferred to follow-up passes (full ReliableRouter,
 NextHopRouter, traceroute, MQTT bridge, etc.) see [ROADMAP.md](ROADMAP.md).
@@ -150,7 +150,7 @@ The target carries the include path, C++17, and the mbedtls link.
 ## Wire compatibility
 
 The library produces byte-identical output to the upstream Meshtastic
-protocol on all tested code paths. Conformance is locked by 274 test
+protocol on all tested code paths. Conformance is locked by 366 test
 vectors covering every normative behavior. See
 [STATUS.md](STATUS.md#fix-n-items-all-five-locked-tamper-verified) for
 the corrected behaviors that this library implements (and that earlier
@@ -214,7 +214,12 @@ Part 3 of the guide covers each one. The short version:
 | ignores the return value of a TX builder | Handle 0. Oversized messages are refused instead of overflowing the frame. |
 | fills a `MeshCryptoKey` by hand | `length` must be 0, 16 or 32; anything else now fails. |
 | seeds `rand()` so packet ids differ per boot | No longer needed. Ids and backoff delays now come from the library's RNG. Tests that expect fixed ids call `id_gen.reseed()`. |
-| stores more than 64 peer keys | `setKey` can now return false: verified keys are never evicted. Use `removeKey` to make room. |
+| stores more than 64 peer keys | `setKey` can now return false: keys you store are never evicted. Use `removeKey` to make room. |
+| relies on a peer's key staying known | Store it with `pinKey` or `setKey`. A key that was only learned from the air can be evicted. |
+| sets `id_gen.counter` and `id_gen.random_base` to choose packet ids | Call `id_gen.reseed(base)`. Ids are no longer consecutive unless you do. |
+| passes a `rand_fn` to `buildDmTx` or `buildTextDm` | Drop the argument; the library draws the PKI nonce itself and reports a failed draw. |
+| builds with `MESH_CRYPTO_USE_MBEDTLS=0` | Define `MESH_RANDOM_U32_OVERRIDE`. Without a random source the build stops. |
+| calls meshy from more than one thread | Define `MESHY_RNG_LOCK()` and `MESHY_RNG_UNLOCK()`. The DRBG is shared by all sessions. |
 
 To silence the deprecation warning while you migrate, define
 `MESHY_NO_DEPRECATION_WARNINGS` before including meshy.

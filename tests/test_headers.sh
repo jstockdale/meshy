@@ -15,6 +15,14 @@
 #      MESHY_NO_DEPRECATION_WARNINGS silences it.
 #   5. MESH_RANDOM_U32_OVERRIDE replaces the library's random source for
 #      packet ids and backoff delays.
+#   6. The program has one DRBG, however many source files include meshy,
+#      and the MESHY_RNG_LOCK / MESHY_RNG_UNLOCK hooks are called in
+#      balanced, non-nested pairs around every use of it. [SEC-09]
+#   7. If SHA-256 fails, key derivation fails; it does not hand back a key.
+#      [SEC-04]
+#   8. A build with no mbedtls crypto and no random override does not
+#      compile; with an override, or with MESHY_ALLOW_WEAK_RANDOM, it does.
+#      [SEC-05]
 #
 # Usage: tests/test_headers.sh [include-dir]     (CXX and CXXSTD are honored)
 
@@ -125,8 +133,12 @@ static uint32_t fixedRandom() { return 0x00C0FFEEu; }
 #include <meshy/meshy.h>
 int main() {
     MeshPacketIdGen g;
-    g.init();
-    if (g.next() != 0x00C0FFEEu) return 1;
+    if (!g.init()) return 4;
+    // Five draws of 0x00C0FFEE: the permutation key is that word four times
+    // over and the counter starts there. The two ids were worked out with an
+    // independent AES (see the security vectors' generator).
+    if (g.next() != 0xF84FE0A4u) return 1;
+    if (g.next() != 0xD030FBFFu) return 5;
     // 0xC0FFEE % 256 = 238 slots into the 256-slot window at SNR 10, after the 16-slot CLIENT offset.
     uint32_t slot = meshSlotTimeMs(MODEM_LONG_FAST);
     if (meshRebroadcastDelayMs(MODEM_LONG_FAST, ROLE_CLIENT, 10.0f) != (16u + 238u) * slot) return 2;
@@ -142,6 +154,137 @@ if out=$($CXX -std=$STD $WARN -I "$INC" "$work/rand.cpp" -o "$work/rand" $LIBS 2
 else
     bad "MESH_RANDOM_U32_OVERRIDE drives packet ids and backoff" "$out"
 fi
+
+# 6: one DRBG for the program, and the lock hooks around it.
+cat > "$work/rng_a.cpp" <<'CPP'
+#include <cstdint>
+extern int g_depth, g_max_depth, g_locks, g_unlocks;
+static void rngLock()   { ++g_locks; if (++g_depth > g_max_depth) g_max_depth = g_depth; }
+static void rngUnlock() { ++g_unlocks; --g_depth; }
+#define MESHY_RNG_LOCK()   rngLock()
+#define MESHY_RNG_UNLOCK() rngUnlock()
+#include <meshy/meshy.h>
+const void* rngFromA() { return &meshy_detail::pkiRngState(); }
+bool useRngFromA() {
+    uint8_t pub[32], priv[32], peer_pub[32], peer_priv[32], frame[MESH_MAX_PAYLOAD];
+    if (!meshGenerateKeyPair(pub, priv) || !meshGenerateKeyPair(peer_pub, peer_priv)) return false;
+    MeshSession s;
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x0000000Au);
+    if (!s.pki.load(pub, priv) || !s.node_keys.setKey(0x0000000Bu, peer_pub)) return false;
+    if (s.buildTextDm(0x0000000Bu, "locked", false, frame) == 0) return false;
+    return meshRebroadcastDelayMs(MODEM_LONG_FAST, ROLE_CLIENT, 0.0f) != UINT32_MAX;
+}
+CPP
+cat > "$work/rng_b.cpp" <<'CPP'
+#include <meshy/meshy.h>
+int g_depth = 0, g_max_depth = 0, g_locks = 0, g_unlocks = 0;
+const void* rngFromA();
+bool useRngFromA();
+int main() {
+    if (&meshy_detail::pkiRngState() != rngFromA()) return 1;   // two DRBGs
+    if (!useRngFromA()) return 2;
+    if (g_locks == 0) return 3;                                 // hooks never called
+    if (g_locks != g_unlocks || g_depth != 0) return 4;         // unbalanced
+    if (g_max_depth != 1) return 5;                             // nested: needs a recursive mutex
+    return 0;
+}
+CPP
+if out=$($CXX -std=$STD $WARN -I "$INC" "$work/rng_a.cpp" "$work/rng_b.cpp" -o "$work/rng" $LIBS 2>&1); then
+    "$work/rng"; rc=$?
+    case $rc in
+        0) ok "one DRBG across translation units"; ok "RNG lock hooks are balanced and never nested" ;;
+        1) bad "one DRBG across translation units" "each translation unit has its own" ;;
+        *) ok "one DRBG across translation units"; bad "RNG lock hooks are balanced and never nested" "check $rc failed" ;;
+    esac
+else
+    bad "one DRBG across translation units" "$out"
+fi
+
+# 7: SHA-256 failing must fail the key derivation.
+cat > "$work/sha.cpp" <<'CPP'
+#include <mbedtls/version.h>
+#include <mbedtls/sha256.h>
+static int g_fail = 0;
+static int shaOrFail(const unsigned char* in, size_t n, unsigned char* out, int is224) {
+    if (g_fail) return -1;      // as a hardware SHA engine that cannot get a buffer would
+#if MBEDTLS_VERSION_MAJOR < 3
+    return mbedtls_sha256_ret(in, n, out, is224);
+#else
+    return mbedtls_sha256(in, n, out, is224);
+#endif
+}
+#define mbedtls_sha256     shaOrFail
+#define mbedtls_sha256_ret shaOrFail
+#include <meshy/meshy.h>
+#include <cstring>
+static uint32_t fixedRand() { return 7; }
+int main() {
+    uint8_t a_pub[32], a_priv[32], b_pub[32], b_priv[32], good[32], key[32], zero[32] = { 0 };
+    if (!meshGenerateKeyPair(a_pub, a_priv) || !meshGenerateKeyPair(b_pub, b_priv)) return 1;
+    if (!meshDeriveSharedKey(a_priv, b_pub, good)) return 2;
+    uint8_t enc[64], dec[64];
+    const uint8_t msg[4] = { 1, 2, 3, 4 };
+    size_t en = meshPkiEncrypt(a_priv, b_pub, 1, 2, msg, sizeof(msg), enc, fixedRand);
+    if (en == 0) return 3;
+    g_fail = 1;
+    for (int i = 0; i < 3; ++i) {
+        std::memset(key, 0xEE, sizeof(key));
+        if (meshDeriveSharedKey(a_priv, b_pub, key)) return 4;          // reported success
+        if (std::memcmp(key, zero, 32) != 0) return 5;                  // left something behind
+    }
+    if (meshSHA256(msg, sizeof(msg), key)) return 6;
+    if (meshPkiEncrypt(a_priv, b_pub, 1, 3, msg, sizeof(msg), dec, fixedRand) != 0) return 7;   // encrypted under no key
+    if (meshPkiDecrypt(b_priv, a_pub, 1, 2, enc, en, dec) != 0) return 8;
+    g_fail = 0;
+    if (meshPkiDecrypt(b_priv, a_pub, 1, 2, enc, en, dec) != sizeof(msg)) return 9;             // and it recovers
+    return 0;
+}
+CPP
+if out=$($CXX -std=$STD $WARN -I "$INC" "$work/sha.cpp" -o "$work/sha" $LIBS 2>&1); then
+    "$work/sha"; rc=$?
+    if [[ $rc -eq 0 ]]; then ok "a failing SHA-256 fails key derivation, PKI encrypt and PKI decrypt"
+    else bad "a failing SHA-256 fails key derivation, PKI encrypt and PKI decrypt" "check $rc failed"; fi
+else
+    bad "a failing SHA-256 fails key derivation, PKI encrypt and PKI decrypt" "$out"
+fi
+
+# 8: builds without mbedtls crypto.
+cat > "$work/nombed.cpp" <<'CPP'
+#include <cstdint>
+#ifdef TEST_WITH_OVERRIDE
+static uint32_t myRandom() { static uint32_t x = 0x1234567u; x = x * 1664525u + 1013904223u; return x; }
+#define MESH_RANDOM_U32_OVERRIDE myRandom
+#endif
+#include <meshy/meshy.h>
+// The AES hook a build without mbedtls has to supply. Not AES; the test only
+// needs the library to link and the id generator to run.
+extern "C" void mesh_aes_block_encrypt(const uint8_t* key, int, const uint8_t in[16], uint8_t out[16]) {
+    for (int i = 0; i < 16; ++i) out[i] = static_cast<uint8_t>(in[i] ^ key[i] ^ (i * 29));
+}
+int main() {
+    MeshSession s;
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1);
+    if (!s.txReady()) return 1;
+    uint32_t a = s.id_gen.next(), b = s.id_gen.next();
+    return (a != 0 && b != 0 && a != b) ? 0 : 2;
+}
+CPP
+out=$($CXX -std=$STD $WARN -DMESH_CRYPTO_USE_MBEDTLS=0 -I "$INC" "$work/nombed.cpp" -o "$work/nombed_bare" $LIBS 2>&1)
+rc=$?
+if [[ $rc -ne 0 ]] && grep -q 'no random source for packet ids' <<<"$out"; then
+    ok "no mbedtls and no random override does not compile, and says why"
+else
+    bad "no mbedtls and no random override does not compile, and says why" "exit $rc: $out"
+fi
+for flag in TEST_WITH_OVERRIDE MESHY_ALLOW_WEAK_RANDOM; do
+    if out=$($CXX -std=$STD $WARN -DMESH_CRYPTO_USE_MBEDTLS=0 -D$flag -I "$INC" "$work/nombed.cpp" -o "$work/nombed_$flag" $LIBS 2>&1); then
+        "$work/nombed_$flag"; rc=$?
+        if [[ $rc -eq 0 ]]; then ok "no mbedtls with $flag builds and issues packet ids"
+        else bad "no mbedtls with $flag builds and issues packet ids" "check $rc failed"; fi
+    else
+        bad "no mbedtls with $flag builds and issues packet ids" "$out"
+    fi
+done
 
 echo
 echo "$pass passed, $fail failed"

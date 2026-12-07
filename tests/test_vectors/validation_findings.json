@@ -151,7 +151,7 @@
       "expected_victim_key_present": true,
       "expected_flood_learned": 200,
       "expected_count_after": 64,
-      "note": "A learned key that has since authenticated a PKI packet is kept."
+      "note": "A learned key that has since authenticated a PKI packet outlasts any number of bare announcements."
     },
     {
       "name": "val5_unverified_learned_key_is_still_fifo",
@@ -176,7 +176,7 @@
       "expected_set_key_succeeds": false,
       "expected_count_after": 64,
       "expected_replace_existing_succeeds": true,
-      "note": "When every slot holds a verified key nothing is evicted. New keys are refused until the application removes one."
+      "note": "When every slot holds a key the application stored nothing is evicted. New keys are refused until the application removes one. (Keys that are verified only because a PKI packet authenticated under them are not permanent; see the sec02 vectors.)"
     },
     {
       "name": "val5_authenticated_pki_packet_marks_key_verified",

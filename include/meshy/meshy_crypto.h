@@ -46,6 +46,7 @@ struct MeshCryptoKey {
 // are zeroed — the CTR loop owns those.
 static inline void meshBuildNonce(uint8_t nonce[16],
                                   uint32_t fromNode, uint32_t packetId) {
+    if (nonce == nullptr) return;
     std::memset(nonce, 0, 16);
     // packetId-as-u64 LE into [0..7]: bytes 0..3 hold packetId, 4..7 are 0.
     meshWriteU32LE(nonce + 0, packetId);
@@ -67,6 +68,17 @@ static inline void secureZero(void* p, size_t n) {
     while (n--) *v++ = 0;
 #endif
 }
+
+// Wipes a buffer when it goes out of scope, whichever return path is taken.
+// For stack buffers that hold plaintext or key material. [SEC-10]
+struct WipeOnExit {
+    void*  p;
+    size_t n;
+    WipeOnExit(void* ptr, size_t len) : p(ptr), n(len) {}
+    ~WipeOnExit() { secureZero(p, n); }
+    WipeOnExit(const WipeOnExit&) = delete;
+    WipeOnExit& operator=(const WipeOnExit&) = delete;
+};
 
 // Increment the big-endian 32-bit counter at counter_block[12..15] by 1,
 // leaving bytes [0..11] untouched. [FIX-3]

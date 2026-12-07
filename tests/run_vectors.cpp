@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #ifndef RUN_VECTORS_NO_MAIN
   #include <filesystem>
   #include <fstream>
@@ -987,9 +988,7 @@ static void runAckRoundTrip(const json& j, Stats& stats) {
     // Set up a session whose pkt_id_gen produces exactly exp_ack_id on first call.
     MeshSession s{};
     s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
-    s.id_gen.counter     = 0;
-    s.id_gen.random_base = exp_ack_id;
-    if (s.id_gen.random_base == 0) s.id_gen.random_base = 1;
+    s.id_gen.reseed(exp_ack_id);
 
     // Forge a plaintext channel with hash byte == ch_hash. A name made of a
     // single byte equal to ch_hash works: XOR of one byte with itself is
@@ -1071,8 +1070,7 @@ static void runAckRoundTrip(const json& j, Stats& stats) {
 static bool auditPlainSession(MeshSession& s, uint32_t our_node, MeshRole role,
                               uint8_t ch_hash, uint32_t first_id) {
     s.init(REGION_US, MODEM_LONG_FAST, role, our_node);
-    s.id_gen.counter     = 0;
-    s.id_gen.random_base = first_id;
+    s.id_gen.reseed(first_id);
     char name[3] = { 'A', static_cast<char>('A' ^ ch_hash), '\0' };
     int idx = s.channels.addChannel(name, /*psk=*/nullptr, /*psk_len=*/0, /*primary=*/true);
     return idx >= 0 && s.channels.channels[idx].hash == ch_hash;
@@ -1148,8 +1146,7 @@ static void auditPkiAckHopBudget(const json& v, const std::string& tag, Stats& s
 
     MeshSession s{};
     s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
-    s.id_gen.counter     = 0;
-    s.id_gen.random_base = ack_id;
+    s.id_gen.reseed(ack_id);
     CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
     s.pki.load(our_pub.data(), our_priv.data());
     CHECK(s.node_keys.setKey(their_node, their_pub.data()), "could not pin the peer key");
@@ -2244,6 +2241,722 @@ static void runValidationFindings(const json& j, Stats& stats) {
     }
 }
 
+// ---------- security_findings -----------------------------------------------
+//
+// Locks the fixes for the findings of the security review, SEC-01 to SEC-16
+// (STATUS.md). Dispatched on `kind`, every field required.
+
+static bool secAllZero(const uint8_t* p, size_t n) {
+    uint8_t acc = 0;
+    for (size_t i = 0; i < n; ++i) acc |= p[i];
+    return acc == 0;
+}
+
+// [SEC-01] A public key of small order is refused everywhere it could be used.
+static void secX25519LowOrder(const json& v, const std::string& tag, Stats& stats) {
+    auto priv       = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto pub        = hexDecode(v.at("peer_public_hex").get<std::string>());
+    bool exp_ok     = v.at("expected_dh_succeeds").get<bool>();
+    auto exp_shared = hexDecode(v.at("expected_shared_hex").get<std::string>());
+    std::string exp_learn = v.at("expected_learn_result").get<std::string>();
+    bool exp_replace = v.at("expected_replace_succeeds").get<bool>();
+    CHECK(priv.size() == 32 && pub.size() == 32 && exp_shared.size() == 32, "keys and shared secret must be 32 bytes");
+
+    uint8_t shared[32];
+    std::memset(shared, 0xEE, sizeof(shared));
+    bool dh_ok = meshX25519DH(priv.data(), pub.data(), shared);
+    CHECK(dh_ok == exp_ok, "meshX25519DH result mismatch (SEC-01)");
+    CHECK(std::memcmp(shared, exp_shared.data(), 32) == 0,
+          "shared secret mismatch (SEC-01: on failure the output must be all zeros)");
+
+    uint8_t derived[32];
+    std::memset(derived, 0xEE, sizeof(derived));
+    bool dok = meshDeriveSharedKey(priv.data(), pub.data(), derived);
+    CHECK(dok == exp_ok, "meshDeriveSharedKey result mismatch (SEC-01)");
+    if (exp_ok) {
+        uint8_t want[32];
+        CHECK(meshSHA256(exp_shared.data(), 32, want), "meshSHA256 failed");
+        CHECK(std::memcmp(derived, want, 32) == 0, "derived key is not SHA-256 of the shared secret");
+    } else {
+        CHECK(secAllZero(derived, 32), "a failed derivation left bytes in the key buffer (SEC-01)");
+    }
+    CHECK(meshy_detail::x25519IsLowOrder(pub.data()) == !exp_ok, "x25519IsLowOrder disagrees with the vector");
+
+    MeshNodeKeyStore learn, pin, repl;
+    learn.init(); pin.init(); repl.init();
+    CHECK(exp_learn == valPinResultName(learn.learnKey(0x77u, pub.data())), "learnKey result mismatch (SEC-01)");
+    CHECK(exp_learn == valPinResultName(pin.pinKey(0x77u, pub.data())), "pinKey result mismatch (SEC-01)");
+    CHECK(repl.replaceKey(0x77u, pub.data()) == exp_replace, "replaceKey result mismatch (SEC-01)");
+    CHECK(repl.setKey(0x78u, pub.data()) == exp_replace, "setKey result mismatch (SEC-01)");
+    CHECK(learn.hasKey(0x77u) == exp_replace && repl.hasKey(0x77u) == exp_replace, "key presence mismatch (SEC-01)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-01] The same, as frames arriving at a session.
+static void secPkiLowOrderSession(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    uint32_t sender   = v.at("sender_node").get<uint32_t>();
+    auto our_priv = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto our_pub  = hexDecode(v.at("our_public_hex").get<std::string>());
+    auto ni       = hexDecode(v.at("nodeinfo_frame_hex").get<std::string>());
+    auto dm       = hexDecode(v.at("forged_dm_frame_hex").get<std::string>());
+    bool exp_ni     = v.at("expected_nodeinfo_decrypted").get<bool>();
+    bool exp_stored = v.at("expected_key_stored").get<bool>();
+    bool exp_dm     = v.at("expected_dm_decrypted").get<bool>();
+    bool exp_forced = v.at("expected_dm_decrypted_with_key_forced_in").get<bool>();
+    CHECK(our_priv.size() == 32 && our_pub.size() == 32, "keys must be 32 bytes");
+
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
+    CHECK(s.pki.load(our_pub.data(), our_priv.data()), "pki.load failed");
+
+    MeshRxResult r{};
+    CHECK(s.processRx(ni.data(), ni.size(), -60.0f, 8.0f, &r), "processRx returned false on the NODEINFO");
+    CHECK(r.decrypted == exp_ni, "NODEINFO decrypted flag mismatch");
+    CHECK(r.packet.from == sender, "vector NODEINFO is not from sender_node");
+    MeshUser u{};
+    CHECK(meshDecodeUser(r.data.payload, r.data.payload_len, &u) && u.public_key_len == 32,
+          "vector NODEINFO does not carry a 32-byte key");
+    CHECK(s.node_keys.hasKey(sender) == exp_stored, "key presence after the NODEINFO mismatch (SEC-01)");
+
+    CHECK(s.processRx(dm.data(), dm.size(), -60.0f, 8.0f, &r), "processRx returned false on the DM");
+    CHECK(r.decrypted == exp_dm, "forged DM decrypted flag mismatch (SEC-01)");
+    CHECK(r.is_pki == exp_dm, "forged DM is_pki mismatch (SEC-01)");
+
+    // A table that already holds the key, written directly: the store's own
+    // methods refuse it, but state saved by an older build might not have.
+    // The refusal inside meshX25519DH is what is left.
+    s.node_keys.init();
+    s.node_keys.entries[0].node_num = sender;
+    std::memcpy(s.node_keys.entries[0].public_key, u.public_key, 32);
+    s.node_keys.entries[0].has_key = true;
+    s.node_keys.count = 1;
+    s.rx_history.init();
+    s.packet_history.init();
+    CHECK(s.processRx(dm.data(), dm.size(), -60.0f, 8.0f, &r), "processRx returned false on the DM (key forced in)");
+    CHECK(r.decrypted == exp_forced, "forged DM opened once the small-order key was in the table (SEC-01)");
+    CHECK(s.node_keys.isVerified(sender) == exp_forced, "the small-order key was marked verified (SEC-01)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-02] A list of operations on the key store, each with the result an
+// independent model of the eviction policy gives, and the table that must
+// be left at the end, in order.
+static void secKeyStoreOps(const json& v, const std::string& tag, Stats& stats) {
+    size_t capacity = v.at("capacity").get<size_t>();
+    auto exp_nodes  = v.at("expected_nodes").get<std::vector<uint32_t>>();
+    size_t exp_pinned   = v.at("expected_pinned_count").get<size_t>();
+    size_t exp_verified = v.at("expected_verified_count").get<size_t>();
+    CHECK(capacity == MESH_MAX_NODE_KEYS, "vector written for a different MESH_MAX_NODE_KEYS");
+
+    MeshNodeKeyStore ks;
+    ks.init();
+    size_t op_index = 0;
+    for (const auto& o : v.at("ops")) {
+        std::string op   = o.at("op").get<std::string>();
+        uint32_t node    = o.at("node").get<uint32_t>();
+        uint32_t count   = o.at("count").get<uint32_t>();
+        uint32_t seed    = o.at("key_seed").get<uint32_t>();
+        std::string want = o.at("expected").get<std::string>();
+        CHECK(count >= 1 && count <= 4096, "op count out of range");
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t n = node + i;
+            uint8_t k[32];
+            valFloodKey(seed + i, k);
+            std::string got;
+            if      (op == "learn")   got = valPinResultName(ks.learnKey(n, k));
+            else if (op == "pin")     got = valPinResultName(ks.pinKey(n, k));
+            else if (op == "prove")   got = ks.markVerified(n)  ? "true" : "false";
+            else if (op == "replace") got = ks.replaceKey(n, k) ? "true" : "false";
+            else if (op == "remove")  got = ks.removeKey(n)     ? "true" : "false";
+            else CHECK(false, "unknown key store op: " + op);
+            CHECK(got == want, "op " + std::to_string(op_index) + " (" + op + ") on node " + std::to_string(n)
+                               + ": got " + got + ", expected " + want + " (SEC-02)");
+        }
+        ++op_index;
+    }
+
+    CHECK(ks.count == exp_nodes.size(), "store holds " + std::to_string(ks.count) + " keys, expected "
+                                        + std::to_string(exp_nodes.size()) + " (SEC-02)");
+    size_t pinned = 0, verified = 0;
+    for (size_t i = 0; i < ks.count; ++i) {
+        CHECK(ks.entries[i].node_num == exp_nodes[i],
+              "slot " + std::to_string(i) + " holds node " + std::to_string(ks.entries[i].node_num)
+              + ", expected " + std::to_string(exp_nodes[i]) + " (SEC-02: eviction order)");
+        CHECK(ks.isPinned(exp_nodes[i]) == ks.entries[i].pinned, "isPinned disagrees with the table");
+        if (ks.entries[i].pinned)   ++pinned;
+        if (ks.entries[i].verified) ++verified;
+        CHECK(!ks.entries[i].pinned || ks.entries[i].verified, "a pinned key must also read as verified");
+    }
+    CHECK(pinned == exp_pinned, "pinned key count mismatch: " + std::to_string(pinned) + " (SEC-02)");
+    CHECK(verified == exp_verified, "verified key count mismatch: " + std::to_string(verified) + " (SEC-02)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-02] The attack as frames: invented nodes, one key pair, a NODEINFO
+// and a valid PKI message from each.
+static void secKeyStoreSybilSession(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    auto our_priv = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto our_pub  = hexDecode(v.at("our_public_hex").get<std::string>());
+    auto att_priv = hexDecode(v.at("attacker_private_hex").get<std::string>());
+    auto att_pub  = hexDecode(v.at("attacker_public_hex").get<std::string>());
+    uint32_t invented = v.at("invented_nodes").get<uint32_t>();
+    uint32_t base     = v.at("invented_node_base").get<uint32_t>();
+    uint32_t pinned_node = v.at("pinned_peer_node").get<uint32_t>();
+    auto pinned_pub      = hexDecode(v.at("pinned_peer_public_hex").get<std::string>());
+    uint32_t new_node    = v.at("new_peer_node").get<uint32_t>();
+    auto new_pub         = hexDecode(v.at("new_peer_public_hex").get<std::string>());
+    uint32_t exp_authed  = v.at("expected_dms_authenticated").get<uint32_t>();
+    std::string exp_pin   = v.at("expected_pin_after").get<std::string>();
+    std::string exp_learn = v.at("expected_learn_after").get<std::string>();
+    bool   exp_present    = v.at("expected_pinned_peer_present").get<bool>();
+    size_t exp_count      = v.at("expected_count_after").get<size_t>();
+    CHECK(our_priv.size() == 32 && our_pub.size() == 32 && att_priv.size() == 32 && att_pub.size() == 32
+          && pinned_pub.size() == 32 && new_pub.size() == 32, "keys must be 32 bytes");
+    CHECK(invented >= 1 && invented <= 1024, "invented_nodes out of range");
+
+    MeshSession s{};
+    s.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    CHECK(s.channels.addDefaultChannel() >= 0, "addDefaultChannel failed");
+    CHECK(s.pki.load(our_pub.data(), our_priv.data()), "pki.load failed");
+    CHECK(s.node_keys.pinKey(pinned_node, pinned_pub.data()) == MESH_KEY_PIN_STORED, "could not pin the peer's key");
+
+    uint32_t authed = 0;
+    uint8_t f[MESH_MAX_PAYLOAD];
+    MeshRxResult r{};
+    for (uint32_t i = 0; i < invented; ++i) {
+        MeshSession a{};
+        a.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, base + i);
+        CHECK(a.channels.addDefaultChannel() >= 0, "addDefaultChannel failed (attacker)");
+        CHECK(a.pki.load(att_pub.data(), att_priv.data()), "pki.load failed (attacker)");
+        CHECK(a.node_keys.setKey(our_node, our_pub.data()), "attacker could not store our key");
+        size_t n = a.buildNodeInfoTx(0, MESH_ADDR_BROADCAST, "!a", "A", "A", 0, false, false, f, att_pub.data(), 32);
+        CHECK(n > 0 && s.processRx(f, n, -60.0f, 8.0f, &r) && r.decrypted, "attacker NODEINFO was not received");
+        g_audit_rand_value = 0x10000000u + i;
+        n = a.buildTextDm(our_node, "hello", /*want_ack=*/false, f, auditRandFn);
+        CHECK(n > 0 && s.processRx(f, n, -60.0f, 8.0f, &r), "attacker DM was not received");
+        if (r.decrypted && r.is_pki) ++authed;
+    }
+    CHECK(authed == exp_authed, "number of attacker DMs that authenticated: " + std::to_string(authed));
+
+    MeshKeyPinResult pr = s.node_keys.pinKey(new_node, new_pub.data());
+    CHECK(exp_pin == valPinResultName(pr),
+          std::string("pinKey after the flood returned ") + valPinResultName(pr) + " (SEC-02: the store must not lock)");
+    MeshKeyPinResult lr = s.node_keys.learnKey(new_node + 1, new_pub.data());
+    CHECK(exp_learn == valPinResultName(lr),
+          std::string("learnKey after the flood returned ") + valPinResultName(lr) + " (SEC-02)");
+    CHECK(s.node_keys.hasKey(pinned_node) == exp_present, "the pinned peer's key presence mismatch (SEC-02)");
+    if (exp_present) {
+        CHECK(std::memcmp(s.node_keys.getKey(pinned_node), pinned_pub.data(), 32) == 0, "the pinned peer's key changed");
+    }
+    CHECK(s.node_keys.count == exp_count, "store count mismatch: " + std::to_string(s.node_keys.count));
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-03] The id permutation, pinned against an independent implementation.
+static void secPacketIdPermutation(const json& v, const std::string& tag, Stats& stats) {
+    auto key       = hexDecode(v.at("perm_key_hex").get<std::string>());
+    uint32_t start = v.at("start").get<uint32_t>();
+    auto expected  = v.at("expected_ids").get<std::vector<uint32_t>>();
+    CHECK(key.size() == 16, "perm_key_hex must be 16 bytes");
+
+    MeshPacketIdGen g;
+    g.init();
+    g.restore(key.data(), start);
+    CHECK(g.ready && g.permuted, "restore() did not leave the generator ready and permuted");
+    CHECK(g.position() == start, "position() after restore mismatch");
+    for (size_t i = 0; i < expected.size(); ++i) {
+        uint32_t id = g.next();
+        CHECK(id == expected[i], "packet id " + std::to_string(i) + " mismatch: got " + std::to_string(id)
+                                 + " expected " + std::to_string(expected[i]) + " (SEC-03)");
+    }
+    // A second generator restored from the first one's saved state carries on where it is.
+    MeshPacketIdGen h;
+    h.restore(g.perm_key, g.position());
+    CHECK(h.next() == g.next(), "a generator restored from saved state does not continue the sequence (SEC-03)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-03] What can be said about ids from init() without knowing the key.
+static void secPacketIdUnpredictable(const json& v, const std::string& tag, Stats& stats) {
+    int  n            = v.at("ids").get<int>();
+    bool exp_ready    = v.at("expected_ready").get<bool>();
+    bool exp_permuted = v.at("expected_permuted").get<bool>();
+    bool exp_distinct = v.at("expected_distinct").get<bool>();
+    bool exp_zero     = v.at("expected_any_zero").get<bool>();
+    int  exp_pairs    = v.at("expected_consecutive_pairs").get<int>();
+    bool exp_differ   = v.at("expected_generators_differ").get<bool>();
+    CHECK(n >= 16 && n <= 65536, "ids out of range");
+
+    MeshPacketIdGen a, b;
+    bool ra = a.init();
+    bool rb = b.init();
+    CHECK(ra == exp_ready && rb == exp_ready && a.ready == exp_ready, "init() result mismatch (SEC-05)");
+    CHECK(a.permuted == exp_permuted, "permuted flag after init() mismatch (SEC-03)");
+
+    std::vector<uint32_t> ia, ib;
+    bool any_zero = false;
+    int  pairs = 0;
+    for (int i = 0; i < n; ++i) {
+        uint32_t x = a.next(), y = b.next();
+        if (x == 0 || y == 0) any_zero = true;
+        if (i > 0 && x == ia.back() + 1u) ++pairs;
+        ia.push_back(x);
+        ib.push_back(y);
+    }
+    CHECK(pairs == exp_pairs, std::to_string(pairs) + " ids were the previous id plus one (SEC-03: ids must not count up)");
+    CHECK(any_zero == exp_zero, "a generator returned packet id 0");
+    CHECK((ia != ib) == exp_differ, "two generators produced the same sequence (SEC-03)");
+    std::vector<uint32_t> sorted = ia;
+    std::sort(sorted.begin(), sorted.end());
+    bool distinct = std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end();
+    CHECK(distinct == exp_distinct, "a generator repeated a packet id (SEC-03)");
+
+    ok(tag); ++stats.passed;
+}
+
+// A session, and a list of things that happen to it. Used for the findings
+// that are about what the session does with a sequence of frames: SEC-03,
+// SEC-05, SEC-06, SEC-07, SEC-08, SEC-15, SEC-16.
+static void secSessionScript(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    MeshRole role = ROLE_CLIENT;
+    CHECK(roleFromString(v.at("role").get<std::string>(), &role), "unknown role string");
+    auto id_priv = hexDecode(v.at("identity_private_hex").get<std::string>());
+    auto id_pub  = hexDecode(v.at("identity_public_hex").get<std::string>());
+    uint32_t first_id = v.at("first_packet_id").get<uint32_t>();
+    CHECK((id_priv.empty() && id_pub.empty()) || (id_priv.size() == 32 && id_pub.size() == 32),
+          "identity must be absent or two 32-byte keys");
+
+    static MeshSession s;
+    s.init(REGION_US, MODEM_LONG_FAST, role, our_node);
+    for (const auto& c : v.at("channels")) {
+        std::string name = c.at("name").get<std::string>();
+        auto psk         = hexDecode(c.at("psk_hex").get<std::string>());
+        bool primary     = c.at("primary").get<bool>();
+        CHECK(s.channels.addChannel(name.c_str(), psk.empty() ? nullptr : psk.data(),
+                                    static_cast<uint8_t>(psk.size()), primary) >= 0, "addChannel failed in setup");
+    }
+    if (!id_priv.empty()) CHECK(s.pki.load(id_pub.data(), id_priv.data()), "pki.load failed");
+    for (const auto& k : v.at("peer_keys")) {
+        uint32_t node   = k.at("node").get<uint32_t>();
+        auto pub        = hexDecode(k.at("public_hex").get<std::string>());
+        std::string how = k.at("how").get<std::string>();
+        CHECK(pub.size() == 32, "peer key must be 32 bytes");
+        if      (how == "pin")         CHECK(s.node_keys.pinKey(node, pub.data()) == MESH_KEY_PIN_STORED, "pinKey failed in setup");
+        else if (how == "learn")       CHECK(s.node_keys.learnKey(node, pub.data()) == MESH_KEY_PIN_STORED, "learnKey failed in setup");
+        else if (how == "learn+prove") CHECK(s.node_keys.learnKey(node, pub.data()) == MESH_KEY_PIN_STORED
+                                             && s.node_keys.markVerified(node), "learnKey + markVerified failed in setup");
+        else CHECK(false, "unknown peer key 'how': " + how);
+    }
+    s.id_gen.reseed(first_id);
+
+    size_t step_index = 0;
+    for (const auto& st : v.at("steps")) {
+        std::string op = st.at("op").get<std::string>();
+        std::string at = "step " + std::to_string(step_index) + " (" + op + "): ";
+        ++step_index;
+
+        if (op == "rx") {
+            auto f         = hexDecode(st.at("frame_hex").get<std::string>());
+            bool exp_ret   = st.at("expected_returns").get<bool>();
+            bool exp_dec   = st.at("expected_decrypted").get<bool>();
+            bool exp_pki   = st.at("expected_is_pki").get<bool>();
+            bool exp_dup   = st.at("expected_is_duplicate").get<bool>();
+            bool exp_echo  = st.at("expected_is_own_echo").get<bool>();
+            bool exp_relay = st.at("expected_should_rebroadcast").get<bool>();
+            bool exp_down  = st.at("expected_pki_downgraded").get<bool>();
+            auto exp_ack   = hexDecode(st.at("expected_ack_hex").get<std::string>());
+
+            MeshRxResult r{};
+            CHECK(s.processRx(f.data(), f.size(), -60.0f, 8.0f, &r) == exp_ret, at + "processRx return value mismatch");
+            CHECK(r.decrypted == exp_dec, at + "decrypted mismatch");
+            CHECK(r.is_pki == exp_pki, at + "is_pki mismatch");
+            CHECK(r.is_duplicate == exp_dup, at + "is_duplicate mismatch");
+            CHECK(r.is_own_echo == exp_echo, at + "is_own_echo mismatch");
+            CHECK(r.should_rebroadcast == exp_relay, at + "should_rebroadcast mismatch");
+            CHECK(r.pki_downgraded == exp_down, at + "pki_downgraded mismatch");
+            CHECK(s.pendingAckLen() == exp_ack.size(),
+                  at + "pending ACK is " + std::to_string(s.pendingAckLen()) + " bytes, expected " + std::to_string(exp_ack.size()));
+            if (!exp_ack.empty()) {
+                CHECK(std::memcmp(s.pendingAckBytes(), exp_ack.data(), exp_ack.size()) == 0, at + "ACK bytes mismatch");
+            }
+        } else if (op == "rx_junk") {
+            uint32_t count     = st.at("count").get<uint32_t>();
+            uint32_t from_base = st.at("from_base").get<uint32_t>();
+            uint32_t id_base   = st.at("id_base").get<uint32_t>();
+            uint8_t  ch        = st.at("channel_hash").get<uint8_t>();
+            size_t   plen      = st.at("payload_len").get<size_t>();
+            CHECK(count >= 1 && count <= 4096 && plen <= 32, at + "junk parameters out of range");
+            uint8_t junk[32];
+            std::memset(junk, 0x5A, sizeof(junk));
+            for (uint32_t i = 0; i < count; ++i) {
+                uint8_t f[MESH_MAX_PAYLOAD];
+                size_t n = meshBuildPacket(f, MESH_ADDR_BROADCAST, from_base + i, id_base + i, 3, 3, false, false, ch, 0, 0, junk, plen);
+                MeshRxResult r{};
+                CHECK(n > 0 && s.processRx(f, n, -60.0f, 8.0f, &r), at + "junk frame was not parsed");
+                CHECK(!r.decrypted, at + "a junk frame decrypted; pick another channel_hash for the vector");
+            }
+        } else if (op == "tx_text") {
+            uint8_t  ch       = st.at("channel").get<uint8_t>();
+            uint32_t to       = st.at("to").get<uint32_t>();
+            std::string text  = st.at("text").get<std::string>();
+            bool     want_ack = st.at("want_ack").get<bool>();
+            uint8_t  hop      = st.at("hop_limit").get<uint8_t>();
+            auto     exp      = hexDecode(st.at("expected_frame_hex").get<std::string>());
+            static uint8_t out[512];
+            std::memset(out, 0xEE, sizeof(out));
+            size_t n = s.buildTextTx(ch, to, text.c_str(), want_ack, /*ok_to_mqtt=*/false, out, hop);
+            CHECK(n == exp.size(), at + "built " + std::to_string(n) + " bytes, expected " + std::to_string(exp.size()));
+            CHECK(exp.empty() || std::memcmp(out, exp.data(), n) == 0, at + "transmitted frame bytes mismatch");
+            for (size_t i = n; i < sizeof(out); ++i) {
+                CHECK(out[i] == 0xEE, at + "byte " + std::to_string(i) + " written past the returned length");
+            }
+        } else if (op == "add_channel") {
+            std::string name = st.at("name").get<std::string>();
+            auto psk         = hexDecode(st.at("psk_hex").get<std::string>());
+            bool primary     = st.at("primary").get<bool>();
+            int  exp_index   = st.at("expected_index").get<int>();
+            int  idx = s.channels.addChannel(name.c_str(), psk.empty() ? nullptr : psk.data(),
+                                             static_cast<uint8_t>(psk.size()), primary);
+            CHECK(idx == exp_index, at + "addChannel returned " + std::to_string(idx));
+        } else if (op == "set_ids_not_ready") {
+            s.id_gen.ready = false;
+            CHECK(!s.txReady(), at + "txReady() still true");
+        } else {
+            CHECK(false, at + "unknown op");
+        }
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-11] The DM builder that draws its own extra nonce.
+static void secDmInternalNonce(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node  = v.at("our_node").get<uint32_t>();
+    uint32_t peer_node = v.at("peer_node").get<uint32_t>();
+    auto our_priv  = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto our_pub   = hexDecode(v.at("our_public_hex").get<std::string>());
+    auto peer_priv = hexDecode(v.at("peer_private_hex").get<std::string>());
+    auto peer_pub  = hexDecode(v.at("peer_public_hex").get<std::string>());
+    uint32_t first_id = v.at("first_packet_id").get<uint32_t>();
+    std::string text  = v.at("text").get<std::string>();
+    auto   exp_header = hexDecode(v.at("expected_header_hex").get<std::string>());
+    size_t exp_len    = v.at("expected_frame_len").get<size_t>();
+    bool   exp_differ = v.at("expected_nonces_differ").get<bool>();
+    bool   exp_opens  = v.at("expected_peer_decrypts").get<bool>();
+    CHECK(our_priv.size() == 32 && our_pub.size() == 32 && peer_priv.size() == 32 && peer_pub.size() == 32, "keys must be 32 bytes");
+    CHECK(exp_header.size() == MESH_HEADER_LEN, "expected_header_hex must be 16 bytes");
+
+    MeshSession a{}, b{};
+    a.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, our_node);
+    b.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, peer_node);
+    CHECK(a.pki.load(our_pub.data(), our_priv.data()) && b.pki.load(peer_pub.data(), peer_priv.data()), "pki.load failed");
+    CHECK(a.node_keys.setKey(peer_node, peer_pub.data()) && b.node_keys.setKey(our_node, our_pub.data()), "setKey failed");
+    a.id_gen.reseed(first_id);
+
+    uint32_t nonces[3] = { 0, 0, 0 };
+    for (int i = 0; i < 3; ++i) {
+        uint8_t f[MESH_MAX_PAYLOAD];
+        size_t n = a.buildTextDm(peer_node, text.c_str(), /*want_ack=*/true, f);
+        CHECK(n == exp_len, "DM frame length mismatch: " + std::to_string(n) + " (SEC-11)");
+        if (i == 0) CHECK(std::memcmp(f, exp_header.data(), MESH_HEADER_LEN) == 0, "DM header bytes mismatch (SEC-11)");
+        nonces[i] = meshReadU32LE(f + n - 4);
+        MeshRxResult r{};
+        CHECK(b.processRx(f, n, -60.0f, 8.0f, &r), "peer could not parse the DM");
+        bool opens = r.decrypted && r.is_pki && r.data.portnum == PORT_TEXT_MESSAGE
+                  && r.data.payload_len == text.size()
+                  && std::memcmp(r.data.payload, text.data(), text.size()) == 0;
+        CHECK(opens == exp_opens, "peer decrypt result mismatch (SEC-11)");
+    }
+    bool differ = !(nonces[0] == nonces[1] && nonces[1] == nonces[2]);
+    CHECK(differ == exp_differ, "extra nonces of three DMs are all the same (SEC-11: must come from the DRBG)");
+
+    // The free function of the same shape.
+    uint8_t enc[64], dec[64];
+    const uint8_t msg[5] = { 'h', 'e', 'l', 'l', 'o' };
+    size_t en = meshPkiEncrypt(our_priv.data(), peer_pub.data(), our_node, 0x77u, msg, sizeof(msg), enc);
+    CHECK(en == sizeof(msg) + MESH_PKI_OVERHEAD, "meshPkiEncrypt without rand_fn failed (SEC-11)");
+    CHECK(meshPkiDecrypt(peer_priv.data(), our_pub.data(), our_node, 0x77u, enc, en, dec) == sizeof(msg)
+          && std::memcmp(dec, msg, sizeof(msg)) == 0, "meshPkiEncrypt without rand_fn does not round trip (SEC-11)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-12] What the protobuf readers accept.
+static void secPbStrict(const json& v, const std::string& tag, Stats& stats) {
+    std::string message = v.at("message").get<std::string>();
+    auto in             = hexDecode(v.at("input_hex").get<std::string>());
+    bool exp_ok         = v.at("expected_decodes").get<bool>();
+    std::string exp_val = v.at("expected_value").get<std::string>();
+
+    bool ok_ = false;
+    unsigned long long value = 0;
+    if (message == "data") {
+        MeshData d{};
+        ok_ = meshDecodeData(in.data(), in.size(), &d);
+        value = ok_ ? static_cast<unsigned long long>(d.portnum) : 0;
+    } else if (message == "routing") {
+        MeshRouting r{};
+        ok_ = meshDecodeRouting(in.data(), in.size(), &r);
+        value = (ok_ && r.has_error) ? static_cast<unsigned long long>(r.error) : 0;
+    } else if (message == "user_role" || message == "user_hw_model") {
+        MeshUser u{};
+        ok_ = meshDecodeUser(in.data(), in.size(), &u);
+        value = !ok_ ? 0 : (message == "user_role" ? u.role : u.hw_model);
+    } else if (message == "varint") {
+        PbCursor c = pbCursor(in.data(), in.size());
+        uint64_t x = 0;
+        ok_ = c.readVarint(&x);
+        value = ok_ ? x : 0;
+        if (ok_) CHECK(c.pos == in.size(), "readVarint did not consume the whole input");
+    } else {
+        CHECK(false, "unknown message: " + message);
+    }
+    CHECK(ok_ == exp_ok, std::string("decode ") + (ok_ ? "succeeded" : "failed") + " (SEC-12)");
+    CHECK(std::to_string(value) == exp_val, "decoded value " + std::to_string(value) + ", expected " + exp_val + " (SEC-12)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-13] Each named call, handed a null pointer where it needs a buffer,
+// must report failure. Before the fix most of these dereferenced it.
+static void secNullArguments(const json& v, const std::string& tag, Stats& stats) {
+    std::string call = v.at("call").get<std::string>();
+    bool exp_fails   = v.at("expected_fails").get<bool>();
+
+    uint8_t pub[32], priv[32], out[64], buf[32];
+    CHECK(meshGenerateKeyPair(pub, priv), "could not generate a key pair for the test");
+    std::memset(out, 0xEE, sizeof(out));
+    for (size_t i = 0; i < sizeof(buf); ++i) buf[i] = static_cast<uint8_t>(i + 1);
+    uint8_t nonce[16] = { 0 };
+
+    bool failed = false;
+    if (call == "decode_data")                { MeshData m;          failed = !meshDecodeData(nullptr, 4, &m); }
+    else if (call == "decode_user")           { MeshUser m;          failed = !meshDecodeUser(nullptr, 4, &m); }
+    else if (call == "decode_position")       { MeshPosition m;      failed = !meshDecodePosition(nullptr, 4, &m); }
+    else if (call == "decode_telemetry")      { MeshTelemetry m;     failed = !meshDecodeTelemetry(nullptr, 4, &m); }
+    else if (call == "decode_device_metrics") { MeshDeviceMetrics m; failed = !meshDecodeDeviceMetrics(nullptr, 4, &m); }
+    else if (call == "decode_routing")        { MeshRouting m;       failed = !meshDecodeRouting(nullptr, 4, &m); }
+    else if (call == "cursor_read_into_null") {
+        PbCursor c = pbCursor(buf, sizeof(buf));
+        failed = !c.readByte(nullptr) && !c.readVarint(nullptr) && !c.readFixed32(nullptr) && !c.readFixed64(nullptr)
+              && !c.readFloat(nullptr) && !c.readTag(nullptr, nullptr) && !c.readString(nullptr, 8, nullptr)
+              && !c.readLengthDelimited(nullptr) && c.pos == 0;
+        PbCursor n = pbCursor(nullptr, 8);
+        uint8_t b = 0;
+        failed = failed && n.exhausted() && !n.readByte(&b);
+    }
+    else if (call == "writer_on_null_buffer") {
+        PbWriter w = pbWriter(nullptr, 16);
+        failed = !w.writeByte(1) && !w.writeVarint(5) && !w.writeFixed32(1) && w.written() == 0
+              && meshEncodeData(nullptr, 16, PORT_TEXT_MESSAGE, buf, 1) == 0;
+    }
+    else if (call == "try_decrypt_null_payload") {
+        MeshChannelTable t;
+        t.init(MODEM_LONG_FAST);
+        CHECK(t.addDefaultChannel() == 0, "addDefaultChannel failed");
+        failed = t.tryDecrypt(nullptr, 8, t.channels[0].hash, 1, 2, out, nullptr) == -1;
+    }
+    else if (call == "x25519_null_public")       { failed = !meshX25519DH(priv, nullptr, out) && secAllZero(out, 32); }
+    else if (call == "x25519_null_private")      { failed = !meshX25519DH(nullptr, pub, out) && secAllZero(out, 32); }
+    else if (call == "derive_null_output")       { failed = !meshDeriveSharedKey(priv, pub, nullptr); }
+    else if (call == "public_from_private_null") {
+        failed = !meshy_detail::x25519PublicFromPrivate(nullptr, out) && !meshy_detail::x25519PublicFromPrivate(priv, nullptr);
+    }
+    else if (call == "generate_key_pair_null")   { failed = !meshGenerateKeyPair(nullptr, out) && !meshGenerateKeyPair(out, nullptr); }
+    else if (call == "ccm_encrypt_null_key")     { failed = !meshCcmEncrypt(nullptr, nonce, buf, 4, out, out + 8, MESH_PKI_TAG_SIZE); }
+    else if (call == "ccm_decrypt_null_tag")     { failed = !meshCcmDecrypt(priv, nonce, buf, 4, nullptr, MESH_PKI_TAG_SIZE, out); }
+    else if (call == "pki_encrypt_null_key") {
+        failed = meshPkiEncrypt(nullptr, pub, 1, 2, buf, 4, out, auditRandFn) == 0
+              && meshPkiEncrypt(priv, nullptr, 1, 2, buf, 4, out, auditRandFn) == 0
+              && meshPkiEncrypt(nullptr, pub, 1, 2, buf, 4, out) == 0;
+    }
+    else if (call == "pki_decrypt_null_key") {
+        failed = meshPkiDecrypt(nullptr, pub, 1, 2, buf, 20, out) == 0 && meshPkiDecrypt(priv, nullptr, 1, 2, buf, 20, out) == 0;
+    }
+    else if (call == "identity_load_null") {
+        MeshPkiIdentity id;
+        id.init();
+        failed = !id.load(nullptr, priv) && !id.initialized && !id.load(pub, nullptr) && !id.initialized
+              && secAllZero(id.private_key, 32);
+    }
+    else if (call == "sha256_null_data") { failed = !meshSHA256(nullptr, 5, out) && secAllZero(out, 32) && !meshSHA256(buf, 5, nullptr); }
+    else if (call == "permute_null_key") { uint32_t o = 0; failed = !meshy_detail::permuteId(nullptr, 1, &o) && !meshy_detail::permuteId(priv, 1, nullptr); }
+    else CHECK(false, "unknown call: " + call);
+
+    CHECK(failed == exp_fails, call + " did not report failure for a null argument (SEC-13)");
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-14] Inputs that are not numbers, or not sensible ones.
+static void secFloatInputs(const json& v, const std::string& tag, Stats& stats) {
+    std::string fn  = v.at("function").get<std::string>();
+    std::string in  = v.at("input").get<std::string>();
+    uint32_t    exp = v.at("expected_value").get<uint32_t>();
+
+    float x;
+    if      (in == "nan")  x = std::numeric_limits<float>::quiet_NaN();
+    else if (in == "inf")  x = std::numeric_limits<float>::infinity();
+    else if (in == "-inf") x = -std::numeric_limits<float>::infinity();
+    else                   x = std::strtof(in.c_str(), nullptr);
+
+    uint32_t got = 0;
+    if (fn == "rebroadcast_cw") {
+        got = meshRebroadcastCw(x);
+    } else if (fn == "tx_delay_window_slots") {
+        // The window is 2^cw slots. With 512 draws the largest is in the
+        // upper half of the window, short of a 2^-512 chance, so the largest
+        // draw pins the window size to one power of two.
+        uint32_t slot = meshSlotTimeMs(MODEM_LONG_FAST);
+        uint32_t max_slots = 0;
+        for (int i = 0; i < 512; ++i) {
+            uint32_t d = meshTxDelayMs(MODEM_LONG_FAST, x);
+            CHECK(d % slot == 0, "a TX delay is not a whole number of slots");
+            if (d / slot > max_slots) max_slots = d / slot;
+        }
+        got = 1;
+        while (got <= max_slots) got *= 2;
+    } else if (fn == "freq_channels_backwards_band") {
+        RegionDef bad{ REGION_US, 928.0f, 902.0f, 100, 30, "backwards" };
+        MeshFreqConfig fc = meshCalcFrequency(&bad, MODEM_LONG_FAST, "LongFast");
+        CHECK(fc.frequency_mhz == 0.0f, "a band with no channels produced a frequency");
+        got = fc.num_channels;
+    } else if (fn == "freq_channels_nan_band") {
+        float nan = std::numeric_limits<float>::quiet_NaN();
+        RegionDef bad{ REGION_US, nan, nan, 100, 30, "nan" };
+        MeshFreqConfig fc = meshCalcFrequency(&bad, MODEM_LONG_FAST, "LongFast");
+        CHECK(fc.frequency_mhz == 0.0f, "a band with no channels produced a frequency");
+        got = fc.num_channels;
+    } else if (fn == "airtime_long_fast") {
+        got = meshPacketAirtimeMs(MODEM_LONG_FAST, static_cast<size_t>(std::strtoull(in.c_str(), nullptr, 10)));
+    } else {
+        CHECK(false, "unknown function: " + fn);
+    }
+    CHECK(got == exp, fn + "(" + in + ") gave " + std::to_string(got) + ", expected " + std::to_string(exp) + " (SEC-14)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-14] Relaying a frame in its own buffer.
+static void secRelayInPlace(const json& v, const std::string& tag, Stats& stats) {
+    uint32_t our_node = v.at("our_node").get<uint32_t>();
+    auto f   = hexDecode(v.at("frame_hex").get<std::string>());
+    auto exp = hexDecode(v.at("expected_frame_hex").get<std::string>());
+    CHECK(f.size() == exp.size() && !f.empty(), "frame and expected frame must be the same length");
+
+    size_t n = meshBuildRelay(f.data(), f.data(), f.size(), our_node);
+    CHECK(n == exp.size(), "in-place relay returned " + std::to_string(n));
+    CHECK(std::memcmp(f.data(), exp.data(), n) == 0, "in-place relay bytes mismatch (SEC-14)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-10] A channel probe that finds nothing leaves nothing in the output.
+static void secChannelDecryptMiss(const json& v, const std::string& tag, Stats& stats) {
+    std::string name  = v.at("channel_name").get<std::string>();
+    auto psk          = hexDecode(v.at("psk_hex").get<std::string>());
+    uint8_t  wire     = v.at("wire_hash").get<uint8_t>();
+    uint32_t from     = v.at("from_node").get<uint32_t>();
+    uint32_t id       = v.at("packet_id").get<uint32_t>();
+    auto payload      = hexDecode(v.at("payload_hex").get<std::string>());
+    int  exp_index    = v.at("expected_index").get<int>();
+    auto exp_out      = hexDecode(v.at("expected_output_hex").get<std::string>());
+    CHECK(exp_out.size() == payload.size() && payload.size() <= 200, "expected output must be as long as the payload");
+
+    MeshChannelTable t;
+    t.init(MODEM_LONG_FAST);
+    CHECK(t.addChannel(name.c_str(), psk.data(), static_cast<uint8_t>(psk.size()), true) == 0, "addChannel failed");
+    CHECK(t.channels[0].hash == wire, "vector's wire_hash is not this channel's hash, so nothing would be tried");
+
+    uint8_t out[240];
+    std::memset(out, 0xEE, sizeof(out));
+    int idx = t.tryDecrypt(payload.data(), payload.size(), wire, from, id, out, nullptr, meshValidateData);
+    CHECK(idx == exp_index, "tryDecrypt returned " + std::to_string(idx));
+    CHECK(std::memcmp(out, exp_out.data(), exp_out.size()) == 0,
+          "output buffer after the probe mismatch (SEC-10: a miss must leave zeros)");
+    for (size_t i = payload.size(); i < sizeof(out); ++i) {
+        CHECK(out[i] == 0xEE, "tryDecrypt wrote past the payload length");
+    }
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-10] PKI decrypt: what is in the output buffer afterwards.
+static void secPkiDecryptFailure(const json& v, const std::string& tag, Stats& stats) {
+    auto priv     = hexDecode(v.at("our_private_hex").get<std::string>());
+    auto pub      = hexDecode(v.at("their_public_hex").get<std::string>());
+    uint32_t from = v.at("from_node").get<uint32_t>();
+    uint32_t id   = v.at("packet_id").get<uint32_t>();
+    auto enc      = hexDecode(v.at("encrypted_hex").get<std::string>());
+    size_t exp_len = v.at("expected_len").get<size_t>();
+    auto exp_out   = hexDecode(v.at("expected_output_hex").get<std::string>());
+    CHECK(priv.size() == 32 && pub.size() == 32, "keys must be 32 bytes");
+    CHECK(enc.size() > MESH_PKI_OVERHEAD && exp_out.size() == enc.size() - MESH_PKI_OVERHEAD,
+          "expected output must be as long as the plaintext would be");
+
+    uint8_t out[240];
+    std::memset(out, 0xEE, sizeof(out));
+    size_t n = meshPkiDecrypt(priv.data(), pub.data(), from, id, enc.data(), enc.size(), out);
+    CHECK(n == exp_len, "meshPkiDecrypt returned " + std::to_string(n));
+    CHECK(std::memcmp(out, exp_out.data(), exp_out.size()) == 0, "output buffer after meshPkiDecrypt mismatch (SEC-10)");
+
+    ok(tag); ++stats.passed;
+}
+
+// [SEC-16] Parsing into a struct that was used before.
+static void secParseReuse(const json& v, const std::string& tag, Stats& stats) {
+    auto first  = hexDecode(v.at("first_frame_hex").get<std::string>());
+    auto second = hexDecode(v.at("second_frame_hex").get<std::string>());
+    size_t exp_len  = v.at("expected_payload_len").get<size_t>();
+    size_t exp_left = v.at("expected_bytes_left_from_first_frame").get<size_t>();
+    CHECK(first.size() > second.size() && second.size() >= MESH_HEADER_LEN, "the first frame must be the longer one");
+
+    MeshRxPacket p{};
+    CHECK(meshParsePacket(first.data(), first.size(), &p), "first frame did not parse");
+    size_t first_len = p.payload_len;
+    CHECK(meshParsePacket(second.data(), second.size(), &p), "second frame did not parse");
+    CHECK(p.payload_len == exp_len, "payload_len mismatch");
+    size_t left = 0;
+    for (size_t i = p.payload_len; i < first_len; ++i) {
+        if (p.payload[i] == first[MESH_HEADER_LEN + i]) ++left;
+    }
+    CHECK(left == exp_left, std::to_string(left) + " bytes of the first frame's payload are still in the struct (SEC-16)");
+
+    ok(tag); ++stats.passed;
+}
+
+static void runSecurityFindings(const json& j, Stats& stats) {
+    for (const auto& v : j.at("vectors")) {
+        std::string tag  = "security_findings:" + v.at("name").get<std::string>();
+        std::string kind = v.at("kind").get<std::string>();
+
+        if      (kind == "x25519_low_order")        secX25519LowOrder(v, tag, stats);
+        else if (kind == "pki_low_order_session")   secPkiLowOrderSession(v, tag, stats);
+        else if (kind == "key_store_ops")           secKeyStoreOps(v, tag, stats);
+        else if (kind == "key_store_sybil_session") secKeyStoreSybilSession(v, tag, stats);
+        else if (kind == "packet_id_permutation")   secPacketIdPermutation(v, tag, stats);
+        else if (kind == "packet_id_unpredictable") secPacketIdUnpredictable(v, tag, stats);
+        else if (kind == "session_script")          secSessionScript(v, tag, stats);
+        else if (kind == "dm_internal_nonce")       secDmInternalNonce(v, tag, stats);
+        else if (kind == "pb_strict")               secPbStrict(v, tag, stats);
+        else if (kind == "null_arguments")          secNullArguments(v, tag, stats);
+        else if (kind == "float_inputs")            secFloatInputs(v, tag, stats);
+        else if (kind == "relay_in_place")          secRelayInPlace(v, tag, stats);
+        else if (kind == "channel_decrypt_miss")    secChannelDecryptMiss(v, tag, stats);
+        else if (kind == "pki_decrypt_failure")     secPkiDecryptFailure(v, tag, stats);
+        else if (kind == "parse_reuse")             secParseReuse(v, tag, stats);
+        else { fail(tag, "unknown vector kind: " + kind); ++stats.failed; }
+    }
+}
+
 // ---------- dispatcher -------------------------------------------------------
 
 // Run the handler for one vector file, given its file name and parsed JSON.
@@ -2271,6 +2984,7 @@ static void dispatchVectors(const std::string& name, const json& j, Stats& stats
     else if (name == "ack_round_trip.json")       runAckRoundTrip(j, stats);
     else if (name == "audit_findings.json")       runAuditFindings(j, stats);
     else if (name == "validation_findings.json")  runValidationFindings(j, stats);
+    else if (name == "security_findings.json")    runSecurityFindings(j, stats);
     else {
         // No handler means the vectors in this file were never checked.
         // That is a failure, not something to skip past.

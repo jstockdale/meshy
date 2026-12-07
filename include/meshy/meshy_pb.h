@@ -35,7 +35,9 @@ enum MeshPortNum : uint16_t {
 // ---------- Zigzag -----------------------------------------------------------
 
 static inline uint32_t pbZigzagEncode32(int32_t n) {
-    return ((uint32_t)n << 1) ^ (uint32_t)(n >> 31);
+    // Written without a right shift of a negative value, which C++17 leaves
+    // to the implementation. [SEC-12]
+    return ((uint32_t)n << 1) ^ (n < 0 ? 0xFFFFFFFFu : 0u);
 }
 
 static inline int32_t pbZigzagDecode32(uint32_t u) {
@@ -59,17 +61,26 @@ struct PbCursor {
     // looks in-bounds, the cursor moves backwards, and a decode loop over
     // attacker-supplied bytes never terminates. [VAL-1]
 
+    // Every read fails, without touching the cursor's buffer, when handed a
+    // null output pointer. [SEC-13]
+
     bool readByte(uint8_t* out) {
+        if (out == nullptr) return false;
         if (pos >= len) return false;
         *out = buf[pos++];
         return true;
     }
 
+    // [SEC-12]: a varint is at most ten bytes, and the tenth can only carry
+    // bit 63. Any other bit set there is a value wider than 64 bits; it used
+    // to be accepted with the extra bits dropped.
     bool readVarint(uint64_t* out) {
+        if (out == nullptr) return false;
         uint64_t result = 0;
         int shift = 0;
         while (pos < len) {
             uint8_t b = buf[pos++];
+            if (shift == 63 && (b & 0xFE) != 0) return false;
             result |= (uint64_t)(b & 0x7F) << shift;
             if ((b & 0x80) == 0) {
                 *out = result;
@@ -82,6 +93,7 @@ struct PbCursor {
     }
 
     bool readFixed32(uint32_t* out) {
+        if (out == nullptr) return false;
         if (remaining() < 4) return false;
         *out = (uint32_t)buf[pos]
              | ((uint32_t)buf[pos + 1] <<  8)
@@ -92,6 +104,7 @@ struct PbCursor {
     }
 
     bool readFixed64(uint64_t* out) {
+        if (out == nullptr) return false;
         if (remaining() < 8) return false;
         uint64_t v = 0;
         for (int i = 0; i < 8; ++i) {
@@ -103,6 +116,7 @@ struct PbCursor {
     }
 
     bool readFloat(float* out) {
+        if (out == nullptr) return false;
         uint32_t u;
         if (!readFixed32(&u)) return false;
         // IEEE 754 little-endian on the wire — copy the bit pattern into
@@ -111,9 +125,16 @@ struct PbCursor {
         return true;
     }
 
+    // [SEC-12]: a tag is a 32-bit value and field numbers start at 1. A
+    // wider tag used to be cut down to 32 bits, which made field 2^32 + 1
+    // read as field 1; field 0 was skipped as if it were an unknown field.
+    // Both now fail the decode.
     bool readTag(uint32_t* field, uint8_t* wire_type) {
+        if (field == nullptr || wire_type == nullptr) return false;
         uint64_t tag;
         if (!readVarint(&tag)) return false;
+        if (tag > 0xFFFFFFFFull) return false;
+        if ((tag >> 3) == 0) return false;
         *field     = (uint32_t)(tag >> 3);
         *wire_type = (uint8_t)(tag & 0x07);
         return true;
@@ -122,6 +143,7 @@ struct PbCursor {
     // Reads the length-prefix and creates a sub-cursor over the inner bytes.
     // Advances *this* past the inner region.
     bool readLengthDelimited(PbCursor* sub) {
+        if (sub == nullptr) return false;
         uint64_t l;
         if (!readVarint(&l)) return false;
         if (l > remaining()) return false;
@@ -165,7 +187,7 @@ struct PbCursor {
     }
 
     bool readString(char* out, size_t max_len, size_t* out_len) {
-        if (max_len == 0) return false;
+        if (out == nullptr || max_len == 0) return false;
         uint64_t l;
         if (!readVarint(&l)) return false;
         if (l > remaining()) return false;
@@ -209,8 +231,9 @@ struct PbCursor {
     }
 };
 
+// A null buffer gives an empty cursor, whatever length is claimed. [SEC-13]
 static inline PbCursor pbCursor(const uint8_t* buf, size_t len) {
-    return PbCursor{ buf, 0, len };
+    return PbCursor{ buf, 0, (buf == nullptr) ? 0 : len };
 }
 
 // ---------- Writer -----------------------------------------------------------
@@ -244,7 +267,7 @@ struct PbWriter {
     }
 
     bool writeFixed32(uint32_t v) {
-        if (pos + 4 > capacity) return false;
+        if (pos > capacity || capacity - pos < 4) return false;
         buf[pos + 0] = (uint8_t)( v        & 0xFF);
         buf[pos + 1] = (uint8_t)((v >>  8) & 0xFF);
         buf[pos + 2] = (uint8_t)((v >> 16) & 0xFF);
@@ -281,8 +304,9 @@ struct PbWriter {
     }
 };
 
+// A null buffer gives a writer with no room, so every write fails. [SEC-13]
 static inline PbWriter pbWriter(uint8_t* buf, size_t capacity) {
-    return PbWriter{ buf, 0, capacity };
+    return PbWriter{ buf, 0, (buf == nullptr) ? 0 : capacity };
 }
 
 // ============================================================================
@@ -307,6 +331,7 @@ struct MeshData {
 static inline bool meshDecodeData(const uint8_t* buf, size_t len, MeshData* out) {
     if (out == nullptr) return false;
     std::memset(out, 0, sizeof(*out));
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
 
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
@@ -317,7 +342,10 @@ static inline bool meshDecodeData(const uint8_t* buf, size_t len, MeshData* out)
                 if (wt != 0) return false;
                 uint64_t v;
                 if (!c.readVarint(&v)) return false;
-                out->portnum = (MeshPortNum)(v & 0xFFFFu);
+                // [SEC-12]: a port number that does not fit is not a port.
+                // Masking it used to turn 0x10001 into PORT_TEXT_MESSAGE.
+                if (v > 0xFFFFu) return false;
+                out->portnum = (MeshPortNum)v;
                 break;
             }
             case 2: {  // payload (bytes)
@@ -414,6 +442,7 @@ struct MeshPosition {
 static inline bool meshDecodePosition(const uint8_t* buf, size_t len, MeshPosition* out) {
     if (out == nullptr) return false;
     std::memset(out, 0, sizeof(*out));
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
         uint32_t field; uint8_t wt;
@@ -491,6 +520,7 @@ struct MeshUser {
 static inline bool meshDecodeUser(const uint8_t* buf, size_t len, MeshUser* out) {
     if (out == nullptr) return false;
     std::memset(out, 0, sizeof(*out));
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
         uint32_t field; uint8_t wt;
@@ -525,7 +555,9 @@ static inline bool meshDecodeUser(const uint8_t* buf, size_t len, MeshUser* out)
                 if (wt != 0) return false;
                 uint64_t v;
                 if (!c.readVarint(&v)) return false;
-                out->hw_model = (uint16_t)v;
+                // [SEC-12]: informational, so a value too large for the
+                // field saturates instead of wrapping onto another model.
+                out->hw_model = (v > 0xFFFFu) ? (uint16_t)0xFFFFu : (uint16_t)v;
                 break;
             }
             case 6: {  // is_licensed (bool)  [FIX-5]
@@ -539,7 +571,7 @@ static inline bool meshDecodeUser(const uint8_t* buf, size_t len, MeshUser* out)
                 if (wt != 0) return false;
                 uint64_t v;
                 if (!c.readVarint(&v)) return false;
-                out->role = (uint8_t)v;
+                out->role = (v > 0xFFu) ? (uint8_t)0xFFu : (uint8_t)v;   // saturates, as hw_model does
                 break;
             }
             case 8: {  // public_key (bytes, up to 32)
@@ -605,6 +637,7 @@ struct MeshTelemetry {
 static inline bool meshDecodeDeviceMetrics(const uint8_t* buf, size_t len, MeshDeviceMetrics* out) {
     if (out == nullptr) return false;
     std::memset(out, 0, sizeof(*out));
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
         uint32_t field; uint8_t wt;
@@ -650,6 +683,7 @@ static inline bool meshDecodeDeviceMetrics(const uint8_t* buf, size_t len, MeshD
 static inline bool meshDecodeTelemetry(const uint8_t* buf, size_t len, MeshTelemetry* out) {
     if (out == nullptr) return false;
     std::memset(out, 0, sizeof(*out));
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
         uint32_t field; uint8_t wt;
@@ -711,6 +745,7 @@ static inline bool meshDecodeRouting(const uint8_t* buf, size_t len, MeshRouting
     if (out == nullptr) return false;
     out->has_error = false;
     out->error     = MESH_ROUTING_NONE;
+    if (buf == nullptr && len > 0) return false;   // [SEC-13]
     PbCursor c = pbCursor(buf, len);
     while (!c.exhausted()) {
         uint32_t field; uint8_t wt;
@@ -724,6 +759,10 @@ static inline bool meshDecodeRouting(const uint8_t* buf, size_t len, MeshRouting
                 if (wt != 0) return false;
                 uint64_t v;
                 if (!c.readVarint(&v)) return false;
+                // [SEC-12]: an error code that does not fit is not a code.
+                // Cutting it to 8 bits used to turn 256 into
+                // MESH_ROUTING_NONE, which is what an ACK carries.
+                if (v > 0xFFu) return false;
                 out->error     = (MeshRoutingError)(uint8_t)v;
                 out->has_error = true;
                 break;

@@ -18,13 +18,36 @@ The detection half exists on `main`, after 1.0.1: `processRx` sets `is_own_echo`
 when it hears a packet this session built. What is missing is the
 queue that would act on it, cancelling a pending retransmission.
 
+### A time window for the packet history
+
+`MeshPacketHistory` records when each packet was heard and never looks at
+it: an entry lasts until 100 newer ones push it out, however long that
+takes. A window would let a sender's id come round again after a known
+time. Its length should come from the wire specification, not from a
+guess. (SEC-03)
+
+### A cache of derived PKI keys
+
+Every PKI packet from a known sender costs an x25519 multiplication, about
+67 ms on an ESP32-P4, and its ACK costs a second. Keeping the derived key
+per peer, wiped when the peer's key or our identity changes, would bring
+both under a millisecond. (SEC-08)
+
+### `relay_node` for a node whose low byte is 0
+
+Such a node stamps 0 into relayed frames, which is also what an unset
+field holds. Whether the protocol remaps it needs the specification.
+(SEC-16)
+
 ### Unverified keys can still be flushed
 
-Verified keys are never evicted (after 1.0.1), but a key that was only learned
-from a NODEINFO and never proven can be pushed out by 64 newer ones and
-re-learned from a forged NODEINFO. That is the limit of trust on first
-use. Ways to narrow it: persist verified keys across reboots, rate-limit
-learning per time window, or evict by least recent use rather than age.
+Keys the application stores are never evicted, and proven keys go after
+learned ones (after 1.0.1). But a key that was only learned from a NODEINFO
+can be pushed out by 64 newer ones and re-learned from a forged NODEINFO,
+and a proven key can be pushed out by a flood whose sender sends a valid
+PKI message for each invented node. That is the limit of trust on first
+use. Ways to narrow it: have the application persist and pin the keys of
+its contacts, or rate-limit learning per time window.
 
 ### Cheaper backoff draws
 
