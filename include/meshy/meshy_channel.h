@@ -120,6 +120,11 @@ struct MeshChannel {
     // a copy of the first primary's key, kept current by
     // MeshChannelTable::resolveInheritedKeys(). [AUD-09]
     bool          inherits_primary;
+    // True while an inheriting channel has no primary to take its key from.
+    // Such a channel has no key yet, which is not the same as being
+    // unencrypted: it neither transmits nor matches received frames until a
+    // primary is registered. [SEC-06]
+    bool          key_pending;
 };
 
 // ---------- Channel table ----------------------------------------------------
@@ -130,9 +135,21 @@ struct MeshChannelTable {
     MeshModemPreset preset;
 
     void init(MeshModemPreset p) {
-        std::memset(channels, 0, sizeof(channels));
-        count  = 0;
+        wipe();
         preset = p;
+    }
+
+    // Erase every channel, keys included, in a way the compiler may not
+    // drop. Call it before discarding a table that held keys. [SEC-10]
+    void wipe() {
+        meshy_detail::secureZero(channels, sizeof(channels));
+        count = 0;
+    }
+
+    // True if channel `idx` exists and can be used: it is enabled and is not
+    // an inheriting channel still waiting for a primary. [SEC-06]
+    bool usable(uint8_t idx) const {
+        return idx < count && channels[idx].enabled && !channels[idx].key_pending;
     }
 
     // Returns the channel's user-set name if non-empty, else the modem
@@ -208,7 +225,13 @@ struct MeshChannelTable {
     // Re-derive the key and hash of every channel that inherits the
     // primary's key. addChannel calls this; call it yourself after editing
     // a primary channel's key in place. With no primary registered an
-    // inheriting channel has no key (length 0) until one is added.
+    // inheriting channel has no key (length 0) until one is added, and is
+    // marked key_pending.
+    //
+    // [SEC-06]: a pending channel used to be treated as unencrypted. A
+    // message built for it went out in plaintext, and a plaintext frame
+    // carrying its hash was accepted as arriving on it. Neither is what
+    // "use the primary's key" asks for.
     void resolveInheritedKeys() {
         const MeshChannel* prim = nullptr;
         for (uint8_t i = 0; i < count; ++i) {
@@ -222,8 +245,10 @@ struct MeshChannelTable {
             if (!ch.inherits_primary) continue;
             if (prim != nullptr) {
                 ch.key = prim->key;
+                ch.key_pending = false;
             } else {
                 ch.key = MeshCryptoKey{};
+                ch.key_pending = true;
             }
             ch.hash = meshComputeChannelHash(effectiveNameOf(ch), &ch.key);
         }
@@ -244,6 +269,7 @@ struct MeshChannelTable {
     int findByHash(uint8_t wire_hash, MeshCryptoKey* out_key) const {
         for (uint8_t i = 0; i < count; ++i) {
             if (!channels[i].enabled) continue;
+            if (channels[i].key_pending) continue;      // [SEC-06]
             if (channels[i].hash != wire_hash) continue;
             if (out_key) *out_key = channels[i].key;
             return static_cast<int>(i);
@@ -261,6 +287,11 @@ struct MeshChannelTable {
     // valid Data protobuf with non-zero portnum. The session passes
     // meshValidateData as a defense against false-positive decrypts of
     // garbage ciphertext.
+    //
+    // On a miss, out_plaintext[0..payload_len) is zeroed: what a failed
+    // attempt leaves there is the payload under the wrong keystream, or a
+    // right decrypt that did not validate, and neither should be read.
+    // [SEC-10]
     int tryDecrypt(const uint8_t* payload, size_t payload_len,
                    uint8_t wire_hash,
                    uint32_t from_node, uint32_t packet_id,
@@ -268,8 +299,10 @@ struct MeshChannelTable {
                    MeshCryptoKey* out_key,
                    bool (*validate_fn)(const uint8_t*, size_t) = nullptr) const {
         if (out_plaintext == nullptr) return -1;
+        if (payload == nullptr && payload_len > 0) return -1;   // [SEC-13]
         for (uint8_t i = 0; i < count; ++i) {
             if (!channels[i].enabled) continue;
+            if (channels[i].key_pending) continue;              // [SEC-06]
             if (channels[i].hash != wire_hash) continue;
 
             if (payload_len > 0) {
@@ -285,6 +318,7 @@ struct MeshChannelTable {
             if (out_key) *out_key = channels[i].key;
             return static_cast<int>(i);
         }
+        meshy_detail::secureZero(out_plaintext, payload_len);
         return -1;
     }
 };

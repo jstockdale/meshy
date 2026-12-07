@@ -55,29 +55,55 @@ static inline uint32_t now_ms_default() {
 //      including meshy: a function-like name returning uint32_t.
 //   2. The library CTR-DRBG, seeded from the mbedtls entropy source (the
 //      hardware RNG on ESP-IDF).
-//   3. Last resort, when there is no DRBG: std::rand() stirred with the
-//      clock and a call counter. Not cryptographic and not guaranteed to
-//      differ between boots; a build without mbedtls should define the
-//      override.
+//   3. std::rand() stirred with the clock and a call counter. Not
+//      cryptographic and not guaranteed to differ between boots.
+//
+// [SEC-05]: the third source is good enough to spread relay delays and
+// nothing else. Packet ids are AES-CTR nonces, and seeding them from it puts
+// a rebooted node back on keystream it has already used. So:
+//
+//   - backoff delays (randomU32) fall back to it when the first two fail;
+//   - packet ids (strongRandomU32) do not. If neither of the first two can
+//     supply a number, MeshPacketIdGen::init() reports failure and the TX
+//     builders refuse to build until the application seeds the ids itself;
+//   - a build that has neither, no mbedtls and no override, does not
+//     compile, unless MESHY_ALLOW_WEAK_RANDOM is defined to say the weak
+//     source is acceptable (a test build, say).
+
+#if !MESH_CRYPTO_USE_MBEDTLS && !defined(MESH_RANDOM_U32_OVERRIDE) && !defined(MESHY_ALLOW_WEAK_RANDOM)
+#error "meshy: no random source for packet ids. This build has no mbedtls (MESH_CRYPTO_USE_MBEDTLS=0) and no MESH_RANDOM_U32_OVERRIDE. Define MESH_RANDOM_U32_OVERRIDE as the name of a function returning uint32_t from a real RNG, or define MESHY_ALLOW_WEAK_RANDOM to accept std::rand() in a test build."
+#endif
 
 static inline uint32_t weakRandomU32() {
     static uint32_t stir = 0;
-    uint32_t v = (static_cast<uint32_t>(std::rand()) << 17)
-               ^ (static_cast<uint32_t>(std::rand()) << 3)
-               ^  static_cast<uint32_t>(std::rand());
+    // One call per statement: inside a single expression the order of the
+    // three calls is up to the compiler.
+    uint32_t a = static_cast<uint32_t>(std::rand());
+    uint32_t b = static_cast<uint32_t>(std::rand());
+    uint32_t c = static_cast<uint32_t>(std::rand());
+    uint32_t v = (a << 17) ^ (b << 3) ^ c;
     v ^= now_ms_default() * 2654435761u;
     v ^= (++stir) * 0x9E3779B9u;
     return v;
 }
 
-static inline uint32_t randomU32() {
+// A number from a source fit to seed packet ids: the override, else the
+// DRBG. Returns false, leaving *out alone, if neither can supply one.
+static inline bool strongRandomU32(uint32_t* out) {
+    if (out == nullptr) return false;
 #ifdef MESH_RANDOM_U32_OVERRIDE
-    return static_cast<uint32_t>(MESH_RANDOM_U32_OVERRIDE());
+    *out = static_cast<uint32_t>(MESH_RANDOM_U32_OVERRIDE());
+    return true;
 #else
-    uint32_t v = 0;
-    if (pkiRandomU32(&v)) return v;
-    return weakRandomU32();
+    return pkiRandomU32(out);
 #endif
+}
+
+// A number for backoff: never fails.
+static inline uint32_t randomU32() {
+    uint32_t v = 0;
+    if (strongRandomU32(&v)) return v;
+    return weakRandomU32();
 }
 
 } // namespace meshy_detail
@@ -110,7 +136,14 @@ static inline MeshFreqConfig meshCalcFrequency(const RegionDef* region,
     ModemParams pp = meshPresetParams(preset);
     float bw_mhz = pp.bw_khz / 1000.0f;
 
-    uint32_t num_channels = static_cast<uint32_t>((region->freq_end - region->freq_start) / bw_mhz);
+    // [SEC-14]: a band that is empty or backwards, or a bandwidth that is
+    // not positive, has no channels. Converting such a quotient (negative,
+    // infinite or NaN) to an unsigned integer is undefined. The comparisons
+    // are written so that NaN fails them.
+    if (!(bw_mhz > 0.0f) || !(region->freq_end > region->freq_start)) return out;
+    float span = (region->freq_end - region->freq_start) / bw_mhz;
+    if (!(span < 4.0e9f)) return out;
+    uint32_t num_channels = static_cast<uint32_t>(span);
     if (num_channels == 0) num_channels = 1;
 
     uint32_t channel_num;
@@ -170,8 +203,11 @@ static inline uint32_t meshSlotTimeMs(MeshModemPreset preset) {
 }
 
 static inline uint32_t meshTxDelayMs(MeshModemPreset preset, float channel_util_pct = 0.0f) {
-    if (channel_util_pct < 0.0f)   channel_util_pct = 0.0f;
-    if (channel_util_pct > 100.0f) channel_util_pct = 100.0f;
+    // [SEC-14]: `!(x <= hi)` is also true for NaN, which every ordinary
+    // comparison lets through. An unknown utilization counts as a busy
+    // channel, the cautious reading.
+    if (!(channel_util_pct <= 100.0f)) channel_util_pct = 100.0f;
+    if (channel_util_pct < 0.0f)       channel_util_pct = 0.0f;
 
     float cw_f = static_cast<float>(MESH_CW_MIN)
                + static_cast<float>(MESH_CW_MAX - MESH_CW_MIN) * (channel_util_pct / 100.0f);
@@ -188,10 +224,16 @@ static inline uint32_t meshTxDelayMs(MeshModemPreset preset, float channel_util_
 // SNR is clamped to [-20, +10] and mapped linearly onto
 // [MESH_CW_MIN, MESH_CW_MAX]: a weak (distant) reception gets a small
 // window and so tends to relay first. The window itself is 2^cw slots.
+//
+// [SEC-14]: an SNR that is not a number gets the widest window, as a strong
+// reception would: a node that does not know how well it heard a packet
+// should not be the one to relay it first. It used to slip through both
+// comparisons and reach a float-to-integer conversion, which is undefined
+// for NaN.
 static inline uint8_t meshRebroadcastCw(float snr) {
     float clamped = snr;
-    if (clamped < -20.0f) clamped = -20.0f;
-    if (clamped >  10.0f) clamped =  10.0f;
+    if (!(clamped <= 10.0f)) clamped =  10.0f;   // also catches NaN
+    if (clamped < -20.0f)    clamped = -20.0f;
 
     float cw_f = static_cast<float>(MESH_CW_MIN)
                + static_cast<float>(MESH_CW_MAX - MESH_CW_MIN) * ((clamped + 20.0f) / 30.0f);
@@ -250,6 +292,9 @@ static inline uint32_t meshPacketAirtimeMs(MeshModemPreset preset, size_t total_
 
     float preamble_syms = static_cast<float>(MESH_PREAMBLE_LENGTH) + 4.25f;
     int de = (pp.bw_khz <= 125.0f && pp.sf >= 11) ? 1 : 0;
+    // A LoRa frame carries at most 255 bytes. A longer length is counted as
+    // 255, which also keeps the arithmetic below inside an int. [SEC-14]
+    if (total_bytes > MESH_MAX_PAYLOAD) total_bytes = MESH_MAX_PAYLOAD;
     int PL = static_cast<int>(total_bytes);
     int num   = 8 * PL - 4 * static_cast<int>(pp.sf) + 28 + 16;   // +16 = CRC
     int denom = 4 * (static_cast<int>(pp.sf) - 2 * de);
@@ -274,32 +319,132 @@ static inline uint32_t meshPacketAirtimeMs(MeshModemPreset preset, size_t total_
 // dedup tracking and request_id matching), so producing 0 from this generator
 // would silently bypass both.
 //
-// [VAL-3]: init() starts the sequence at a value from the library's random
-// source, so a node that reboots does not replay the ids, and with them the
-// AES-CTR nonces, of its previous run. Ids then count up from there. They
-// are sequential rather than drawn fresh each time because a sequence never
-// collides with itself, while 32-bit random ids would be expected to
-// collide after tens of thousands of packets.
+// A packet id has two jobs. With the sender's node number it is the AES-CTR
+// nonce, so a node must never use one twice under the same key. And every
+// node on the mesh drops a (sender, id) pair it has seen before, so an id
+// that can be guessed ahead of time can be used up by someone else.
 //
-// An application that keeps state across reboots can do better still by
-// saving the last id it used and calling reseed(saved + 1) after init().
+// [VAL-3]: init() starts from values drawn from the library's random source,
+// so a node that reboots does not replay the ids, and with them the nonces,
+// of its previous run.
+//
+// [SEC-03]: ids used to count up from that start. One overheard frame then
+// gave away every id that would follow, and a bare 16-byte header carrying
+// the next one, sent first, made every node that heard it drop the real
+// packet as a duplicate. init() now runs the counter through a keyed
+// permutation of the 32-bit values. A permutation never gives the same
+// output for two inputs, so the ids still cannot collide with each other
+// until 2^32 of them have been used (which independent random ids would do
+// after tens of thousands), and without the key the next one cannot be
+// worked out from the ones already sent.
+//
+// reseed(base) switches back to plain counting from `base`. That is for
+// tests, which need to know the ids in advance, and for nothing else: an
+// application that calls it gives the predictability back.
+//
+// An application that keeps state across reboots can rule out reuse
+// entirely: save perm_key and position() and hand them to restore().
+
+namespace meshy_detail {
+
+// The permutation: an 8-round Feistel network over the two 16-bit halves of
+// `x`. The round function is the first two bytes of
+// AES-128(key, "id" || round || right half, little-endian || zeros).
+// Returns false only if the AES call fails.
+static inline bool permuteId(const uint8_t key[16], uint32_t x, uint32_t* out) {
+    if (key == nullptr || out == nullptr) return false;
+    uint16_t left  = static_cast<uint16_t>(x >> 16);
+    uint16_t right = static_cast<uint16_t>(x & 0xFFFFu);
+    for (uint8_t round = 0; round < 8; ++round) {
+        uint8_t in[16] = { 'i', 'd', round,
+                           static_cast<uint8_t>(right & 0xFFu),
+                           static_cast<uint8_t>(right >> 8) };
+        uint8_t e[16];
+        if (!aesBlockEncrypt(key, 128, in, e)) return false;
+        uint16_t f    = static_cast<uint16_t>(e[0] | (e[1] << 8));
+        uint16_t next = static_cast<uint16_t>(left ^ f);
+        left  = right;
+        right = next;
+    }
+    *out = (static_cast<uint32_t>(left) << 16) | right;
+    return true;
+}
+
+} // namespace meshy_detail
 
 struct MeshPacketIdGen {
     uint32_t counter;
     uint32_t random_base;
+    // False until the generator has been seeded from a source fit for
+    // nonces. The TX builders refuse to build while it is false. [SEC-05]
+    bool     ready;
+    // True when ids come from the keyed permutation (after init or
+    // restore), false when they simply count up (after reseed). [SEC-03]
+    bool     permuted;
+    uint8_t  perm_key[16];
 
-    void init() { reseed(meshy_detail::randomU32()); }
-
-    // Restart the sequence at `base` (1 if base is 0).
-    void reseed(uint32_t base) {
-        counter = 0;
-        random_base = (base == 0) ? 1 : base;
+    // Seed from the library's random source. Returns false, and leaves the
+    // generator not ready, if no source fit for nonces is available; call
+    // reseed() or restore() with values of your own, or init() again later.
+    // (Returned void up to 1.0.1, when it could not fail because it fell
+    // back to std::rand().) [SEC-05]
+    bool init() {
+        uint32_t w[5];
+        bool strong = true;
+        for (size_t i = 0; i < 5; ++i) {
+            w[i] = 0;
+            if (!meshy_detail::strongRandomU32(&w[i])) strong = false;
+        }
+#ifdef MESHY_ALLOW_WEAK_RANDOM
+        if (!strong) {
+            for (size_t i = 0; i < 5; ++i) w[i] = meshy_detail::weakRandomU32();
+            strong = true;
+        }
+#endif
+        counter     = 0;
+        random_base = w[4];
+        for (size_t i = 0; i < 4; ++i) meshWriteU32LE(perm_key + 4 * i, w[i]);
+        permuted = strong;
+        ready    = strong;
+        meshy_detail::secureZero(w, sizeof(w));
+        return ready;
     }
+
+    // Count up from `base` (1 if base is 0): base, base + 1, ... For tests.
+    void reseed(uint32_t base) {
+        counter     = 0;
+        random_base = (base == 0) ? 1 : base;
+        permuted    = false;
+        ready       = true;
+        meshy_detail::secureZero(perm_key, sizeof(perm_key));
+    }
+
+    // Continue a permuted sequence saved from an earlier run: `key` is that
+    // run's perm_key and `pos` its position() at the time. Ids then pick up
+    // where they left off instead of starting somewhere new.
+    void restore(const uint8_t key[16], uint32_t pos) {
+        if (key == nullptr) return;
+        std::memcpy(perm_key, key, sizeof(perm_key));
+        counter     = 0;
+        random_base = pos;
+        permuted    = true;
+        ready       = true;
+    }
+
+    // Where the sequence stands: the input the next id will be made from.
+    uint32_t position() const { return random_base + counter; }
 
     uint32_t next() {
         uint32_t id;
         do {
-            id = random_base + (counter++);
+            uint32_t x = random_base + (counter++);
+            id = x;
+            // If AES cannot be run the ids go back to counting. They stay
+            // unique; they stop being unpredictable.
+            if (permuted && !meshy_detail::permuteId(perm_key, x, &id)) {
+                permuted = false;
+                id = x;
+            }
         } while (id == 0);
         return id;
     }
@@ -383,6 +528,48 @@ struct MeshPacketHistory {
     }
 };
 
+// ---------- Outbound history -------------------------------------------------
+//
+// The ids of the packets this node originated, most recent
+// MESH_MAX_OUTBOUND_HISTORY of them. It is what MeshRxResult::is_own_echo is
+// decided from.
+//
+// [SEC-03]: these used to be flagged entries in the packet history above,
+// which every received frame is written into. A hundred junk frames pushed
+// them out, and the node's own packets, heard back from a relay, then looked
+// like new messages from itself. Nothing received is ever written here.
+
+#ifndef MESH_MAX_OUTBOUND_HISTORY
+#define MESH_MAX_OUTBOUND_HISTORY 32
+#endif
+
+struct MeshOutboundHistory {
+    uint32_t ids[MESH_MAX_OUTBOUND_HISTORY];
+    uint16_t count;
+    uint16_t cursor;
+
+    void init() {
+        std::memset(ids, 0, sizeof(ids));
+        count  = 0;
+        cursor = 0;
+    }
+
+    bool contains(uint32_t id) const {
+        if (id == 0) return false;
+        for (uint16_t i = 0; i < count; ++i) {
+            if (ids[i] == id) return true;
+        }
+        return false;
+    }
+
+    void note(uint32_t id) {
+        if (id == 0 || contains(id)) return;
+        ids[cursor] = id;
+        cursor = static_cast<uint16_t>((cursor + 1) % MESH_MAX_OUTBOUND_HISTORY);
+        if (count < MESH_MAX_OUTBOUND_HISTORY) ++count;
+    }
+};
+
 // Header-and-role-only relay gate; dedup is layered on top at the session level.
 static inline bool shouldRebroadcast(const MeshRxPacket* p, MeshRole role, uint32_t our_node) {
     if (p == nullptr) return false;
@@ -408,7 +595,9 @@ static inline size_t buildRelayFrame(uint8_t* out_buf,
     uint8_t old_hop   = old_flags & MESH_FLAGS_HOP_LIMIT_MASK;
     if (old_hop == 0) return 0;
 
-    std::memcpy(out_buf, received_raw, received_len);
+    // memmove, so relaying a frame in place (out_buf == received_raw) is
+    // defined. [SEC-14]
+    std::memmove(out_buf, received_raw, received_len);
     out_buf[12] = static_cast<uint8_t>(
         (old_flags & ~MESH_FLAGS_HOP_LIMIT_MASK) | ((old_hop - 1) & MESH_FLAGS_HOP_LIMIT_MASK));
     if (stamp_relay_node) out_buf[15] = relay_node;
@@ -470,8 +659,8 @@ static inline uint8_t meshAckHopBudget(uint8_t hop_start, uint8_t hop_limit) {
 // Filled by MeshSession::processRx. When processRx returns true, `packet`,
 // `is_duplicate`, `is_own_echo` and `should_rebroadcast` are always valid. Everything that
 // describes the decoded payload (`data`, `channel_idx`, `is_pki`, the
-// routing fields, `key_mismatch`) is meaningful only when `decrypted` is
-// true.
+// routing fields, `key_mismatch`, `pki_downgraded`) is meaningful only when
+// `decrypted` is true.
 struct MeshRxResult {
     MeshRxPacket     packet;
     MeshData         data;
@@ -488,11 +677,19 @@ struct MeshRxResult {
     // Flooding/dedup (§10)
     bool             should_rebroadcast;
 
-    // True when this (from, id) pair was already in the packet history: a
-    // neighbour's rebroadcast of something we heard, or a sender's
-    // retransmission. The payload is still decoded, and a want_ack packet
-    // addressed to us is still ACKed, but the application should not
-    // deliver the message a second time. [AUD-05]
+    // True when this packet has been here before: a neighbour's rebroadcast
+    // of something we heard, or a sender's retransmission. The payload is
+    // still decoded, and a want_ack packet addressed to us is still ACKed,
+    // but the application should not deliver the message a second time.
+    // [AUD-05]
+    //
+    // [SEC-03]: for a packet we could read, "been here before" means we
+    // read this (from, id) before. A frame we could not read, a bare header
+    // with the same numbers for instance, does not count against it: anyone
+    // can send one, and it used to be enough to have the real message
+    // marked a duplicate. For a packet we cannot read, the header is all
+    // there is to go by, and any earlier frame with the same (from, id)
+    // makes it one.
     bool             is_duplicate;
 
     // True when this packet is a NODEINFO carrying a public key that
@@ -507,6 +704,14 @@ struct MeshRxResult {
     // Hearing an echo also means at least one node received the packet and
     // relayed it. Valid whenever processRx returns true. [VAL-4]
     bool             is_own_echo;
+
+    // True when this is a message addressed to us that was readable with a
+    // channel key, from a sender whose public key we hold as verified. That
+    // sender could have used PKI, and a channel key proves only that the
+    // author is on the channel, not who they are. The message is delivered
+    // and ACKed as usual; whether to trust it is the application's call.
+    // [SEC-07]
+    bool             pki_downgraded;
 };
 
 // ---------- MeshSession ------------------------------------------------------
@@ -521,12 +726,30 @@ struct MeshSession {
     MeshPacketIdGen   id_gen;
     MeshPkiIdentity   pki;
     MeshNodeKeyStore  node_keys;
-    MeshPacketHistory packet_history;
+
+    // Three histories, kept apart so that what an outsider can write into
+    // one cannot disturb the others. [SEC-03]
+    //
+    //   packet_history    every (from, id) heard, read or not. Decides
+    //                     should_rebroadcast. Anyone can write to it by
+    //                     transmitting; that is what a relay's memory is.
+    //   rx_history        every (from, id) we have decoded. Decides
+    //                     is_duplicate for a packet we can read. Only a
+    //                     sender holding a key we accept can write to it.
+    //   outbound_history  the ids we issued. Decides is_own_echo. Nothing
+    //                     received writes to it.
+    MeshPacketHistory   packet_history;
+    MeshPacketHistory   rx_history;
+    MeshOutboundHistory outbound_history;
 
     // Pull-model auto-ACK output buffer
     uint8_t pending_ack_buf[MESH_MAX_PAYLOAD];
     size_t  pending_ack_len;
 
+    // If the library has no random source fit for packet ids, init() leaves
+    // id_gen.ready false and the TX builders return 0 until the application
+    // calls id_gen.reseed() or id_gen.restore(). txReady() reports it.
+    // [SEC-05]
     void init(MeshRegion r, MeshModemPreset p, MeshRole rl, uint32_t node, int32_t slot = -1) {
         region    = r;
         preset    = p;
@@ -538,9 +761,14 @@ struct MeshSession {
         pki.init();
         node_keys.init();
         packet_history.init();
+        rx_history.init();
+        outbound_history.init();
         pending_ack_len = 0;
         std::memset(pending_ack_buf, 0, sizeof(pending_ack_buf));
     }
+
+    // True if the TX builders can issue packet ids. [SEC-05]
+    bool txReady() const { return id_gen.ready; }
 
     MeshRadioConfig radioConfig(int8_t tx_power = 0) const {
         const char* name = (channels.count > 0)
@@ -556,16 +784,25 @@ struct MeshSession {
     // MESH_MAX_PAYLOAD (255) bytes. [AUD-07]: a message too large for one
     // frame returns 0; up to 1.0.1 buildTx could write 256 bytes and
     // buildDmTx up to 268.
+    //
+    // tx_hop_limit above MESH_HOP_MAX (7) is sent as 7. It used to be cut to
+    // its low three bits, which turned 8 into 0 hops. [SEC-16]
 
     size_t buildTx(uint8_t channel_idx, uint32_t to,
                    MeshPortNum portnum, const uint8_t* payload, size_t plen,
                    bool want_ack, bool ok_to_mqtt, uint8_t* out,
                    uint8_t tx_hop_limit = MESH_HOP_RELIABLE) {
         if (channel_idx >= channels.count || out == nullptr) return 0;
+        if (!id_gen.ready) return 0;                                  // [SEC-05]
         const MeshChannel& ch = channels.channels[channel_idx];
+        // [SEC-06]: an inheriting channel with no primary yet has no key.
+        // Sending on it would send in the clear what was meant to go out
+        // under the primary's key.
+        if (ch.key_pending) return 0;
 
         // AES-CTR adds no bytes, so the encoded Data may fill the frame.
         uint8_t data_buf[MESH_MAX_FRAME_PAYLOAD];
+        meshy_detail::WipeOnExit wipe_data(data_buf, sizeof(data_buf));   // [SEC-10]
         size_t data_len = meshEncodeData(data_buf, sizeof(data_buf),
                                          portnum, payload, plen,
                                          /*want_response=*/false,
@@ -581,7 +818,7 @@ struct MeshSession {
             if (!meshEncrypt(&ch.key, node_num, pkt_id, data_buf, data_len)) return 0;
         }
 
-        uint8_t hop = static_cast<uint8_t>(tx_hop_limit & MESH_FLAGS_HOP_LIMIT_MASK);
+        uint8_t hop = clampHops(tx_hop_limit);
         size_t n = meshBuildPacket(out, to, node_num, pkt_id,
                                    hop, hop, want_ack, /*via_mqtt=*/false,
                                    ch.hash, /*next_hop=*/0, /*relay_node=*/0,
@@ -590,41 +827,29 @@ struct MeshSession {
         return n;
     }
 
+    // PKI direct message. The extra nonce comes from rand_fn, which cannot
+    // report failure; it must be a working RNG. Prefer the overload below
+    // unless the nonce has to be injected.
     size_t buildDmTx(uint32_t to_node, MeshPortNum portnum,
                      const uint8_t* payload, size_t plen,
                      bool want_ack, uint8_t* out,
                      uint32_t (*rand_fn)(void),
                      uint8_t tx_hop_limit = MESH_HOP_RELIABLE) {
-        if (out == nullptr || rand_fn == nullptr) return 0;
-        if (!pki.initialized) return 0;
-        const uint8_t* their_pub = node_keys.getKey(to_node);
-        if (their_pub == nullptr) return 0;
+        if (rand_fn == nullptr) return 0;
+        return buildDmWithNonce(to_node, portnum, payload, plen, want_ack, out,
+                                /*have_nonce=*/false, 0, rand_fn, tx_hop_limit);
+    }
 
-        // PKI adds MESH_PKI_OVERHEAD bytes, so the encoded Data is capped
-        // 12 bytes short of the frame payload.
-        uint8_t data_buf[MESH_PKI_MAX_PLAINTEXT];
-        size_t data_len = meshEncodeData(data_buf, sizeof(data_buf),
-                                         portnum, payload, plen,
-                                         /*want_response=*/false,
-                                         /*ok_to_mqtt=*/false,
-                                         /*request_id=*/0);
-        if (data_len == 0) return 0;
-
-        uint8_t enc_buf[MESH_MAX_FRAME_PAYLOAD];
-        uint32_t pkt_id = id_gen.next();
-        size_t enc_len = meshPkiEncrypt(pki.private_key, their_pub,
-                                        node_num, pkt_id,
-                                        data_buf, data_len,
-                                        enc_buf, rand_fn);
-        if (enc_len == 0) return 0;
-
-        uint8_t hop = static_cast<uint8_t>(tx_hop_limit & MESH_FLAGS_HOP_LIMIT_MASK);
-        size_t n = meshBuildPacket(out, to_node, node_num, pkt_id,
-                                   hop, hop, want_ack, /*via_mqtt=*/false,
-                                   /*channel_hash=*/0, 0, 0,
-                                   enc_buf, enc_len);
-        if (n > 0) noteOutboundPacket(pkt_id, hop);
-        return n;
+    // PKI direct message with the extra nonce drawn from the library DRBG.
+    // Returns 0 if that draw fails. [SEC-11]
+    size_t buildDmTx(uint32_t to_node, MeshPortNum portnum,
+                     const uint8_t* payload, size_t plen,
+                     bool want_ack, uint8_t* out,
+                     uint8_t tx_hop_limit = MESH_HOP_RELIABLE) {
+        uint32_t extra_nonce = 0;
+        if (!meshy_detail::pkiRandomU32(&extra_nonce)) return 0;
+        return buildDmWithNonce(to_node, portnum, payload, plen, want_ack, out,
+                                /*have_nonce=*/true, extra_nonce, nullptr, tx_hop_limit);
     }
 
     size_t buildTextTx(uint8_t channel_idx, uint32_t to,
@@ -643,6 +868,16 @@ struct MeshSession {
         return buildDmTx(to_node, PORT_TEXT_MESSAGE,
                          reinterpret_cast<const uint8_t*>(text), std::strlen(text),
                          want_ack, out, rand_fn, tx_hop_limit);
+    }
+
+    // The same, with the extra nonce drawn from the library DRBG. [SEC-11]
+    size_t buildTextDm(uint32_t to_node, const char* text,
+                       bool want_ack, uint8_t* out,
+                       uint8_t tx_hop_limit = MESH_HOP_RELIABLE) {
+        if (text == nullptr) return 0;
+        return buildDmTx(to_node, PORT_TEXT_MESSAGE,
+                         reinterpret_cast<const uint8_t*>(text), std::strlen(text),
+                         want_ack, out, tx_hop_limit);
     }
 
     size_t buildNodeInfoTx(uint8_t channel_idx, uint32_t to,
@@ -669,6 +904,7 @@ struct MeshSession {
     // recognize the packet when another node relays it back
     // (MeshRxResult::is_own_echo). [VAL-4]
     void noteOutboundPacket(uint32_t packet_id, uint8_t hop_limit = 0) {
+        outbound_history.note(packet_id);
         packet_history.noteOutbound(node_num, packet_id, hop_limit);
     }
 
@@ -679,7 +915,7 @@ struct MeshSession {
     // result.should_rebroadcast, with the same raw bytes processRx was
     // given, and transmit after meshRebroadcastDelayMs(preset, role, snr).
     // Returns the frame length, or 0 if the frame cannot be relayed. `out`
-    // needs raw_len bytes. [AUD-04]
+    // needs raw_len bytes, and may be the same buffer as `raw`. [AUD-04]
     size_t buildRelay(uint8_t* out, const uint8_t* raw, size_t raw_len) const {
         return meshBuildRelay(out, raw, raw_len, node_num);
     }
@@ -715,32 +951,36 @@ struct MeshSession {
         result->packet.rssi = rssi;
         result->packet.snr  = snr;
 
-        // 2. Dedup with update.
-        bool seen = packet_history.wasSeenRecently(result->packet.from,
-                                                   result->packet.id,
-                                                   result->packet.hop_limit,
-                                                   /*with_update=*/true);
-        result->is_duplicate = seen;
+        // 2. What the header alone says. The relay history is written by
+        //    every frame, read or not: a relay cannot tell them apart.
+        bool heard = packet_history.wasSeenRecently(result->packet.from,
+                                                    result->packet.id,
+                                                    result->packet.hop_limit,
+                                                    /*with_update=*/true);
         // Ours, heard back from a relay. The address alone is not enough:
         // anyone can put our node number in a header, so the id must be one
         // this session issued. [VAL-4]
-        result->is_own_echo = seen
-                           && result->packet.from == node_num
-                           && packet_history.isOutbound(result->packet.from, result->packet.id);
+        bool own = result->packet.from == node_num
+                && outbound_history.contains(result->packet.id);
+        result->is_own_echo  = own;
+        result->is_duplicate = heard || own;
 
         // 3. Rebroadcast eligibility: header, role and history only. [AUD-02]
         result->should_rebroadcast =
-            !seen
+            !heard && !own
             && shouldRebroadcast(&result->packet, role, node_num);
 
         // 4. Decrypt — try PKI when the addressing pattern fits, else channel-PSK probe.
         uint8_t plaintext_buf[240];
+        meshy_detail::WipeOnExit wipe_plaintext(plaintext_buf, sizeof(plaintext_buf));   // [SEC-10]
 
         if (pki.initialized && meshIsPkiCandidate(&result->packet, node_num)) {
             size_t pn = meshTryPkiDecrypt(&result->packet, &pki, &node_keys, plaintext_buf);
             // The packet passed authentication under the key we hold for its
             // sender, which only the holder of the matching private key can
-            // arrange. That key is now proven, not merely heard. [VAL-5]
+            // arrange. That raises the key above ones that were only heard.
+            // It is not proof of who the sender is: see MeshNodeKeyStore.
+            // [VAL-5] [SEC-02]
             if (pn > 0) node_keys.markVerified(result->packet.from);
             if (pn > 0 && meshDecodeData(plaintext_buf, pn, &result->data)) {
                 result->decrypted   = true;
@@ -749,15 +989,18 @@ struct MeshSession {
             }
         }
 
+        // A PKI candidate that did not open as PKI is still tried against
+        // the channels. A channel whose hash byte happens to be 0 carries
+        // unicast frames with exactly a PKI DM's header, and this is the
+        // only way they are delivered. [SEC-07]
         if (!result->decrypted) {
-            MeshCryptoKey matched_key{};
             int ch_idx = channels.tryDecrypt(result->packet.payload,
                                              result->packet.payload_len,
                                              result->packet.channel_hash,
                                              result->packet.from,
                                              result->packet.id,
                                              plaintext_buf,
-                                             &matched_key,
+                                             /*out_key=*/nullptr,
                                              meshValidateData);
             if (ch_idx >= 0) {
                 if (meshDecodeData(plaintext_buf, result->packet.payload_len,
@@ -773,7 +1016,24 @@ struct MeshSession {
         // should_rebroadcast says so. Nothing below applies to it.
         if (!result->decrypted) return true;
 
-        // 5. Auto-learn keys from NODEINFO broadcasts (trust on first use).
+        // 5. Now that the packet has been read, decide is_duplicate from
+        //    what we have read before, not from what we have merely heard.
+        //    [SEC-03]
+        bool read_before = rx_history.wasSeenRecently(result->packet.from,
+                                                      result->packet.id,
+                                                      result->packet.hop_limit,
+                                                      /*with_update=*/true);
+        result->is_duplicate = read_before || own;
+        if (result->is_duplicate) result->should_rebroadcast = false;
+
+        // [SEC-07]: a message for us under a channel key, from a sender we
+        // hold a verified public key for.
+        result->pki_downgraded = !result->is_pki
+                              && result->packet.to == node_num
+                              && pki.initialized
+                              && node_keys.isVerified(result->packet.from);
+
+        // 6. Auto-learn keys from NODEINFO broadcasts (trust on first use).
         //    Never under our own node number: we hold our own key, and a
         //    NODEINFO claiming to be us is either our echo or a forgery.
         if (result->packet.from != node_num) {
@@ -781,7 +1041,7 @@ struct MeshSession {
                              &result->key_mismatch);
         }
 
-        // 6. Surface ACK/NAK info.
+        // 7. Surface ACK/NAK info.
         if (result->data.portnum == PORT_ROUTING) {
             MeshRouting r{};
             if (meshDecodeRouting(result->data.payload, result->data.payload_len, &r)) {
@@ -792,13 +1052,31 @@ struct MeshSession {
             result->ack_for_packet_id = result->data.request_id;
         }
 
-        // 7. Auto-ACK if asked. A duplicate is ACKed again on purpose: the
+        // 8. Auto-ACK if asked. A duplicate is ACKed again on purpose: the
         //    sender retransmits under the same packet id when it missed our
         //    first ACK, and staying silent would leave it reporting a
         //    delivered message as failed. [AUD-05]
+        //
+        //    Three kinds of packet are never ACKed, whatever want_ack says.
+        //    [SEC-08] [SEC-15]
+        //      id 0             the ACK names the packet by its id, and 0
+        //                       means "no id": such an ACK answers nothing,
+        //                       and since id 0 is never deduplicated it
+        //                       would be sent again for every copy.
+        //      from ourselves   a frame carrying our own address as sender
+        //                       and as destination; the ACK would be
+        //                       addressed to us.
+        //      an ACK or NAK    a routing packet that answers a request id.
+        //                       Acknowledging those has two nodes that both
+        //                       do it answering each other without end.
+        bool answers_a_request = result->data.portnum == PORT_ROUTING
+                              && result->data.request_id != 0;
         if (result->packet.to       == node_num
+         && result->packet.from     != node_num
+         && result->packet.id       != 0
          && result->packet.want_ack
-         && !result->packet.via_mqtt) {
+         && !result->packet.via_mqtt
+         && !answers_a_request) {
             buildAckFrame(*result);
         }
         return true;
@@ -819,9 +1097,60 @@ struct MeshSession {
     void   clearPendingAck()    { pending_ack_len = 0; }
 
 private:
+    static uint8_t clampHops(uint8_t hops) {
+        return (hops > MESH_HOP_MAX) ? MESH_HOP_MAX : hops;
+    }
+
+    // Shared body of the buildDmTx overloads. The extra nonce is either
+    // given (have_nonce) or drawn from rand_fn once everything else that can
+    // fail has been checked.
+    size_t buildDmWithNonce(uint32_t to_node, MeshPortNum portnum,
+                            const uint8_t* payload, size_t plen,
+                            bool want_ack, uint8_t* out,
+                            bool have_nonce, uint32_t extra_nonce,
+                            uint32_t (*rand_fn)(void), uint8_t tx_hop_limit) {
+        if (out == nullptr) return 0;
+        if (!have_nonce && rand_fn == nullptr) return 0;
+        if (!pki.initialized) return 0;
+        if (!id_gen.ready) return 0;                                  // [SEC-05]
+        const uint8_t* their_pub = node_keys.getKey(to_node);
+        if (their_pub == nullptr) return 0;
+
+        // PKI adds MESH_PKI_OVERHEAD bytes, so the encoded Data is capped
+        // 12 bytes short of the frame payload.
+        uint8_t data_buf[MESH_PKI_MAX_PLAINTEXT];
+        meshy_detail::WipeOnExit wipe_data(data_buf, sizeof(data_buf));   // [SEC-10]
+        size_t data_len = meshEncodeData(data_buf, sizeof(data_buf),
+                                         portnum, payload, plen,
+                                         /*want_response=*/false,
+                                         /*ok_to_mqtt=*/false,
+                                         /*request_id=*/0);
+        if (data_len == 0) return 0;
+
+        uint8_t enc_buf[MESH_MAX_FRAME_PAYLOAD];
+        uint32_t pkt_id = id_gen.next();
+        if (!have_nonce) extra_nonce = rand_fn();
+        size_t enc_len = meshy_detail::pkiEncryptWithExtraNonce(
+                             pki.private_key, their_pub,
+                             node_num, pkt_id,
+                             data_buf, data_len,
+                             enc_buf, extra_nonce);
+        if (enc_len == 0) return 0;
+
+        uint8_t hop = clampHops(tx_hop_limit);
+        size_t n = meshBuildPacket(out, to_node, node_num, pkt_id,
+                                   hop, hop, want_ack, /*via_mqtt=*/false,
+                                   /*channel_hash=*/0, 0, 0,
+                                   enc_buf, enc_len);
+        if (n > 0) noteOutboundPacket(pkt_id, hop);
+        return n;
+    }
+
     // Build the auto-ACK frame for a successfully-decrypted want_ack packet
     // addressed to us. Writes into pending_ack_buf / pending_ack_len.
     bool buildAckFrame(const MeshRxResult& result) {
+        if (!id_gen.ready) return false;                              // [SEC-05]
+
         // Inner Routing(NONE) → 0x18 0x00.
         MeshRouting r{ true, MESH_ROUTING_NONE };
         uint8_t routing_buf[8];
@@ -838,8 +1167,6 @@ private:
                                          /*request_id=*/result.packet.id);
         if (data_len == 0) return false;
 
-        uint32_t ack_id = id_gen.next();
-
         // [AUD-01]: give the ACK enough hops to retrace the path the packet
         // took. hop_limit and hop_start are both set to the budget so nodes
         // along the way can tell how far the ACK has travelled.
@@ -855,6 +1182,7 @@ private:
             uint32_t extra_nonce = 0;
             if (!meshy_detail::pkiRandomU32(&extra_nonce)) return false;
 
+            uint32_t ack_id = id_gen.next();
             uint8_t enc_buf[MESH_MAX_FRAME_PAYLOAD];
             size_t enc_len = meshy_detail::pkiEncryptWithExtraNonce(
                                  pki.private_key, their_pub,
@@ -877,7 +1205,9 @@ private:
             int8_t ci = result.channel_idx;
             if (ci < 0 || static_cast<uint8_t>(ci) >= channels.count) return false;
             const MeshChannel& ch = channels.channels[ci];
+            if (ch.key_pending) return false;                         // [SEC-06]
 
+            uint32_t ack_id = id_gen.next();
             if (ch.key.length != 0) {
                 if (!meshEncrypt(&ch.key, node_num, ack_id, data_buf, data_len)) return false;
             }

@@ -14,7 +14,9 @@
 //   * The receiver's processRx detects want_ack, queues a Routing(NONE)
 //     ACK with request_id == original.id.
 //   * The originator's processRx of the ACK surfaces ack_for_packet_id,
-//     which the application can use to cancel a retransmit timer.
+//     which the application can use to cancel a retransmit timer. Before
+//     it does, it checks that the ACK came from the node the message was
+//     sent to and names the id that was sent.
 
 #include <meshy/meshy.h>
 #include <cstdio>
@@ -37,7 +39,15 @@ int main() {
                                        "ping",
                                        /*want_ack=*/true,
                                        /*ok_to_mqtt=*/false, tx);
-    std::printf("alice → bob: %zu-byte frame, want_ack=true\n", tx_len);
+    if (tx_len == 0) {
+        // 0 means nothing was built: the message does not fit in a frame,
+        // the channel is not usable, or there is no source for packet ids.
+        std::printf("alice: could not build the message\n");
+        return 1;
+    }
+    // The id is in the frame header; remember it to match the ACK against.
+    const uint32_t sent_id = meshReadU32LE(tx + 8);
+    std::printf("alice → bob: %zu-byte frame, want_ack=true, id=0x%08x\n", tx_len, sent_id);
 
     // Bob receives.
     MeshRxResult bob_rx{};
@@ -59,9 +69,13 @@ int main() {
     }
     std::printf("bob queued a %zu-byte ACK to TX back to alice\n", ack_len);
 
-    // Alice receives the ACK.
+    // Alice receives the ACK. In a real program bob would hand the bytes to
+    // his radio here and then empty the slot: it is a single slot, and his
+    // next processRx call would discard whatever is still in it.
     MeshRxResult alice_rx{};
-    if (!alice.processRx(ack_bytes, ack_len, -68, 7, &alice_rx) || !alice_rx.decrypted) {
+    bool heard = alice.processRx(ack_bytes, ack_len, -68, 7, &alice_rx);
+    bob.clearPendingAck();
+    if (!heard || !alice_rx.decrypted) {
         std::printf("alice: failed to decrypt ACK\n");
         return 1;
     }
@@ -70,8 +84,20 @@ int main() {
     std::printf("                    routing_error=%d  has_routing_error=%d\n",
                 (int)alice_rx.routing_error, alice_rx.has_routing_error);
 
-    // The ack_for_packet_id matches the original message's id, so an
-    // application's outbound queue would now cancel its retransmit timer.
+    // An ACK settles a message only if it is the right ACK: from the node
+    // the message went to, an ACK and not a NAK, and for the id that was
+    // sent. On a shared channel anyone holding the channel key can send
+    // something shaped like an ACK, so for a message that matters use a PKI
+    // DM and also require alice_rx.is_pki here.
+    bool settles = alice_rx.packet.from == kBob
+                && alice_rx.is_ack_or_nak
+                && alice_rx.routing_error == MESH_ROUTING_NONE
+                && alice_rx.ack_for_packet_id == sent_id;
+    if (!settles) {
+        std::printf("alice: that is not the ACK for the message she sent\n");
+        return 1;
+    }
+    // An application's outbound queue would now cancel its retransmit timer.
     std::printf("\nDone.\n");
     return 0;
 }

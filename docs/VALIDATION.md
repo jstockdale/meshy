@@ -11,9 +11,75 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are two entries, newest first: the [re-test after the
+There are three entries, newest first: the [run after the security
+review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## Run after the security review, 2026-12-07
+
+The fixes for the security review (SEC-01 to SEC-17 in
+[STATUS.md](../STATUS.md)) change the receive path, the transmit builders,
+the key store and where packet ids come from. They were run on the same
+board, ESP-IDF and network as before, from the working tree that became
+the commit. Nothing was transmitted in this run.
+
+| Test | Result |
+|---|---|
+| Conformance vectors executed on the device | 366 of 366 pass; same set of names as the desktop run |
+| Starting packet id over five boots | Five different values; id source ready and ids permuted on each |
+| Backoff sample over five boots | Five different pairs |
+| Live frames, device against desktop | Identical: 53 of 53 headers, 37 of 37 payloads |
+| Relay frames built for that traffic | 42 checked byte for byte, none wrong |
+| Earlier captures replayed through the new desktop build | Same number of frames decoded in each: 108, 44, 62 and 44 |
+| Our own packets in the last transmit capture, replayed | Recognized as before; all 52 lines identical to the earlier result |
+
+**The stricter decoders against real traffic.** The review's protobuf
+changes reject input that used to decode: field number 0, tags wider than
+32 bits, enum values that do not fit. The question that matters is whether
+anything on a live mesh looks like that. Four stored captures, 287 frames
+in all, were replayed through the new build, and each decodes exactly as
+many frames as it did before. In the eight-minute capture taken for this
+run, all 37 frames on the channel the node holds a key for decoded, with no
+application decoder failure, and the 16 that did not decode were on six
+other channel bytes.
+
+**Packet ids.** Five resets of the receive-only firmware gave five
+different next ids (the firmware works the next id out on a copy of the
+generator, so looking does not use it up), `tx_ready=1` and
+`ids_permuted=1` each time, and five different pairs of backoff draws.
+
+**On-device run.**
+
+```
+target esp32p4, chip rev v1.0, 2 core(s); ESP-IDF v5.4.1; mbedtls 3.6.2
+sizeof(MeshSession)=7376
+366 passed, 0 failed, 0 skipped
+23 vector file(s), total 32814 ms, minimum free heap 275304
+=== DEVICE RUN PASS ===
+```
+
+This includes the small-order key vectors, so mbedtls 3.6.2 as ESP-IDF
+builds it refuses those points too, and the vector that feeds a session 64
+invented nodes with a NODEINFO and a valid PKI message each. The run takes
+33 seconds where the last took 19, most of it the x25519 operations in that
+vector and in the others that generate key pairs.
+
+**Live capture.** 53 frames with a good CRC from 37 senders in 477 seconds
+on Bay Mesh, Medium Fast; 13 more failed the radio's CRC. 46 distinct
+packets and 7 later copies, every one of the 7 flagged `is_duplicate` and
+none of them relayed. 42 first copies were marked for relay, 14 of them
+frames the node could not read; the 4 that were not had no hops left. All
+16 position packets decoded a non-zero `precision_bits`. `processRx` took a
+median of 244 microseconds and at most 568.
+
+Not tested in this run: transmitting. The changes on the transmit side
+(permuted ids, the hop limit clamp, no ACK for id 0, for our own address or
+for an ACK, and the refusal to send without an id source or on a channel
+whose key is pending) are covered by vectors on the desktop and on the
+device, and the own-echo path by the replay above, but none of it has been
+put on the air since the change. Everything under [Not
+tested](#not-tested) in the first run also still stands.
 
 ## Re-test after the fixes, 2026-11-30
 

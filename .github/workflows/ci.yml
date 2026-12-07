@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 20
     env:
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      SAN: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+      SAN: "-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
     steps:
       - uses: actions/checkout@v4
       - name: Install deps

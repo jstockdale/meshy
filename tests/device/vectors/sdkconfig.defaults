@@ -1,6 +1,6 @@
 # The runner uses nlohmann/json and try/catch.
 CONFIG_COMPILER_CXX_EXCEPTIONS=y
-# Handlers keep MeshSession objects (about 5 KB each on a 32-bit target) on the stack.
+# Handlers keep MeshSession objects (about 7.4 KB each) on the stack.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=131072
 # The run is CPU-bound for a few seconds; keep the idle-task watchdog out of the log.
 CONFIG_ESP_TASK_WDT_INIT=n

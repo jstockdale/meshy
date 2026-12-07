@@ -17,6 +17,7 @@
 
 #include <meshy/meshy.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -102,7 +103,15 @@ void checkRx(MeshSession& s, const uint8_t* raw, size_t raw_len, bool parsed, co
         REQUIRE(a.hop_limit == a.hop_start);
         REQUIRE(a.hop_limit == meshAckHopBudget(r.packet.hop_start, r.packet.hop_limit));
         REQUIRE(r.packet.to == kUs && r.packet.want_ack && !r.packet.via_mqtt);
+        // Never for id 0, for our own address, or for an ACK. [SEC-08] [SEC-15]
+        REQUIRE(r.packet.id != 0 && r.packet.from != kUs);
+        REQUIRE(!(r.data.portnum == PORT_ROUTING && r.data.request_id != 0));
     }
+    if (r.pki_downgraded) {
+        REQUIRE(r.decrypted && !r.is_pki && r.packet.to == kUs);
+    }
+    // The key the application pinned is there whatever arrives. [SEC-02]
+    REQUIRE(s.node_keys.isPinned(kPeer) && s.node_keys.count <= MESH_MAX_NODE_KEYS);
 
     if (r.should_rebroadcast) {
         REQUIRE(!r.is_duplicate);
@@ -223,6 +232,114 @@ void fuzzTxRoundTrip(const uint8_t* data, size_t size, bool dm) {
     REQUIRE(size == 0 || std::memcmp(r.data.payload, data, size) == 0);
 }
 
+// The input is a script for one node that lives through all of it: a run of
+// records, each a kind byte and a length byte followed by that many bytes.
+// The single-frame targets above start from a fresh node every time, so
+// nothing that depends on what came before (the three histories, the key
+// store filling up and evicting, ids being used up) is reached by them.
+//
+//   kind 0  the bytes are a raw frame
+//   kind 1  the bytes are a Data protobuf; sent to us on the public channel
+//           by one of 16 senders picked by the first byte
+//   kind 2  the same, as a PKI message from the peer whose key we hold
+//   kind 3  we transmit a broadcast of the bytes and then hear a relay's copy
+void fuzzSessionScript(const uint8_t* data, size_t size) {
+    static MeshSession s;
+    setUp(s, ROLE_CLIENT);
+    uint32_t next_id = 0x02000000u;
+
+    while (size >= 2) {
+        uint8_t kind = data[0] & 0x03;
+        size_t  len  = data[1];
+        data += 2; size -= 2;
+        if (len > size) len = size;
+        const uint8_t* body = data;
+        data += len; size -= len;
+
+        uint8_t frame[MESH_MAX_PAYLOAD];
+        if (kind == 0) {
+            feed(s, body, len);
+        } else if (kind == 1) {
+            if (len < 2) continue;
+            uint32_t from  = 0x87654300u | (body[0] & 0x0Fu);
+            uint8_t  flags = body[1];
+            const MeshChannel& ch = s.channels.channels[0];
+            uint8_t enc[MESH_MAX_FRAME_PAYLOAD];
+            size_t  n = len - 2;
+            if (n > sizeof(enc)) n = sizeof(enc);
+            std::memcpy(enc, body + 2, n);
+            uint32_t id = next_id++;
+            REQUIRE(meshEncrypt(&ch.key, from, id, enc, n));
+            size_t fl = meshBuildPacket(frame, (flags & 0x40) ? MESH_ADDR_BROADCAST : kUs, from, id,
+                                        flags & 0x07, (flags >> 3) & 0x07, (flags & 0x80) != 0, false,
+                                        ch.hash, 0, 0, enc, n);
+            REQUIRE(fl == MESH_HEADER_LEN + n);
+            feed(s, frame, fl);
+        } else if (kind == 2) {
+            if (len > MESH_PKI_MAX_PLAINTEXT) len = MESH_PKI_MAX_PLAINTEXT;
+            uint8_t enc[MESH_MAX_FRAME_PAYLOAD];
+            uint32_t id = next_id++;
+            size_t en = meshPkiEncrypt(keys().peer_priv, keys().our_pub, kPeer, id, body, len, enc, fixedRand);
+            REQUIRE(en == len + MESH_PKI_OVERHEAD);
+            size_t fl = meshBuildPacket(frame, kUs, kPeer, id, 3, 3, /*want_ack=*/true, false, 0, 0, 0, enc, en);
+            feed(s, frame, fl);
+        } else {
+            size_t n = s.buildTx(0, MESH_ADDR_BROADCAST, PORT_TEXT_MESSAGE, body, len, false, false, frame);
+            if (n == 0) continue;
+            uint8_t relay[MESH_MAX_PAYLOAD];
+            REQUIRE(meshBuildRelay(relay, frame, n, 0x000000A5u) == n);
+            // However much has been thrown at the node, its own packet is
+            // still its own. [SEC-03]
+            MeshRxResult own{};
+            REQUIRE(s.processRx(relay, n, -80.0f, 5.0f, &own));
+            REQUIRE(own.is_own_echo && own.is_duplicate && !own.should_rebroadcast);
+            REQUIRE(s.pendingAckLen() == 0);
+        }
+    }
+}
+
+// The input is numbers for the functions that take them from a radio driver
+// or a caller: SNR, channel utilisation, a region's band edges, a length.
+// Any bit pattern is a float, NaN and the infinities included. [SEC-14]
+void fuzzNumbers(const uint8_t* data, size_t size) {
+    if (size < 20) return;
+    float f[4];
+    std::memcpy(f, data, sizeof(f));
+    uint32_t big;
+    std::memcpy(&big, data + 16, sizeof(big));
+    MeshModemPreset preset = MODEM_LONG_FAST;
+    uint32_t slot = meshSlotTimeMs(preset);
+
+    uint8_t cw = meshRebroadcastCw(f[0]);
+    REQUIRE(cw >= MESH_CW_MIN && cw <= MESH_CW_MAX);
+    const MeshRole relaying_roles[2] = { ROLE_CLIENT, ROLE_ROUTER_LATE };
+    for (MeshRole role : relaying_roles) {
+        MeshDelayWindow w = meshRebroadcastWindowMs(preset, role, f[0]);
+        uint32_t d = meshRebroadcastDelayMs(preset, role, f[0]);
+        REQUIRE(d >= w.min_ms && d <= w.max_ms && d % slot == 0);
+    }
+    REQUIRE(meshRebroadcastDelayMs(preset, ROLE_CLIENT_MUTE, f[0]) == UINT32_MAX);
+    REQUIRE(meshTxDelayMs(preset, f[1]) <= ((1u << MESH_CW_MAX) - 1u) * slot);
+
+    RegionDef region{ REGION_US, f[2], f[3], 100, 30, "fuzz" };
+    MeshFreqConfig fc = meshCalcFrequency(&region, preset, "LongFast", static_cast<int32_t>(big));
+    REQUIRE(fc.num_channels == 0 || fc.channel_num < fc.num_channels);
+
+    REQUIRE(meshPacketAirtimeMs(preset, big) <= meshPacketAirtimeMs(preset, MESH_MAX_PAYLOAD));
+    (void)meshResolveTxPower(static_cast<int8_t>(data[19]), &region);
+
+    // A relay built in the frame's own buffer is the relay built beside it.
+    const uint8_t* fr = data + 20;
+    size_t fl = size - 20;
+    if (fl > MESH_MAX_PAYLOAD) fl = MESH_MAX_PAYLOAD;
+    uint8_t beside[MESH_MAX_PAYLOAD], inplace[MESH_MAX_PAYLOAD];
+    std::memcpy(inplace, fr, fl);
+    size_t a = meshBuildRelay(beside, fr, fl, kUs);
+    size_t b = meshBuildRelay(inplace, inplace, fl, kUs);
+    REQUIRE(a == b);
+    REQUIRE(a == 0 || std::memcmp(beside, inplace, a) == 0);
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -230,7 +347,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     uint8_t mode = data[0];
     ++data; --size;
 
-    switch (mode % 8) {
+    switch (mode % 10) {
         case 0: fuzzDecoders(data, size); break;
         case 1: fuzzRawFrame(data, size, ROLE_CLIENT); break;
         case 2: fuzzRawFrame(data, size, ROLE_ROUTER_LATE); break;
@@ -239,6 +356,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         case 5: fuzzDecryptedPayload(data, size, /*via_pki=*/true); break;
         case 6: fuzzTxRoundTrip(data, size, /*dm=*/false); break;
         case 7: fuzzTxRoundTrip(data, size, /*dm=*/true); break;
+        case 8: fuzzSessionScript(data, size); break;
+        case 9: fuzzNumbers(data, size); break;
     }
     return 0;
 }

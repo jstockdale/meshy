@@ -37,15 +37,16 @@ have, stop and ask the user. Don't route around the hook.
 ## Build and test
 
 ```sh
-make test       # 274 conformance vectors; expect "274 passed, 0 failed, 0 skipped"
+make test       # 366 conformance vectors; expect "366 passed, 0 failed, 0 skipped"
 make examples   # four demo programs in examples/build/
 make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
 make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default
 ```
 
 `make check` is what to run before opening a pull request. Its parts:
-`make headers` (each header compiles alone, two source files link, the
-deprecated API warns), `make tamper` (changing any `expected...` value in
+`make headers` (each header compiles alone, two source files link and
+share one DRBG, the deprecated API warns, a failing SHA-256 fails key
+derivation, builds without mbedtls crypto behave), `make tamper` (changing any `expected...` value in
 any vector must fail the runner), `make mutation` (putting a known bug
 back into the headers must fail a vector) and `make fuzz-replay` (the
 checked-in fuzz corpus under ASan and UBSan).
@@ -146,6 +147,9 @@ Known test gaps worth closing when you're nearby:
 2. No end-to-end session vector pinning bytes through
    `buildTx → meshParsePacket → processRx`.
 3. No AES-CTR vector large enough to carry the counter past byte 15.
+4. The checks inside `meshX25519DH` for a small-order key and an all-zero
+   result cannot be shown to matter on mbedtls 3.x, which refuses those
+   points first. The `sec01_*` vectors pass either way there.
 
 ## Style
 

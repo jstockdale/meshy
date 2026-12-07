@@ -195,11 +195,21 @@ now, and the edit to make.
 | 7 | `meshCryptCtr` / `meshEncrypt` / `meshDecrypt` with a bad key length | Behavior change | Use key lengths 0, 16 or 32 only |
 | 8 | Secondary channel with PSK `{0x00}` | Behavior change | None, unless you relied on it inheriting the primary key |
 | 9 | Auto-ACK hop fields, `ROLE_ROUTER_LATE` relay delay | On-air change | None in code; expect different timing and ACK reach |
-| 10 | Packet ids and backoff delays | Behavior change | None, unless a test depends on fixed ids: use `id_gen.reseed()` |
+| 10 | Packet ids and backoff delays | Behavior change | Use `id_gen.reseed()` where a test depends on fixed ids; do not assign `id_gen`'s fields |
 | 11 | `MeshRxResult::is_own_echo`; own packets are flagged duplicates | New field | None if you already skip duplicates |
-| 12 | `MeshNodeKeyStore` when full | Behavior change | Handle a false return from `setKey`; `removeKey` to make room |
+| 12 | `MeshNodeKeyStore` when full | Behavior change | Handle a false return from `setKey`; pin the keys that must not be lost |
 | 13 | `meshParsePacket` on frames over 255 bytes; `addChannel` on an unstorable PSK | Behavior change | Handle the error return |
 | 14 | `MeshPosition::precision_bits` | Behavior change | None; it now holds the real value |
+| 15 | TX builders with no packet id source, or on a channel whose key is pending | Behavior change | Handle a return of 0; check `txReady()` |
+| 16 | Auto-ACK for id 0, for our own address, and for ACKs | On-air change | None in code |
+| 17 | `is_duplicate` for a packet whose header was heard before it could be read | Behavior change | None |
+| 18 | Keys of small order; the broadcast address as a node | Behavior change | Handle a false return from `setKey` |
+| 19 | Protobuf decoders on malformed tags, varints and enum values | Behavior change | None, unless you relied on them decoding |
+| 20 | `meshSHA256`, `MeshPkiIdentity::load`, `MeshPacketIdGen::init` return bool | Signature change | None for ordinary calls |
+| 21 | DM builders without `rand_fn`; `MeshRxResult::pki_downgraded` | New API | Optional, recommended |
+| 22 | Builds without mbedtls crypto | Build change | Define `MESH_RANDOM_U32_OVERRIDE` |
+| 23 | One DRBG for the program | Behavior change | Define the RNG lock hooks if two threads use meshy |
+| 24 | `tx_hop_limit` above 7; NaN inputs | Behavior change | None |
 
 ### 1. `meshBuildRelay` needs your node number
 
@@ -401,13 +411,19 @@ router's relay now goes out between 7616 and 14756 ms after reception,
 instead of between 448 and 7588 ms. `meshRebroadcastWindowMs` returns the
 bounds for a role.
 
-### 10. Packet ids and backoff delays are random per boot
+### 10. Packet ids are random per boot and not consecutive
 
 In 1.0.x the first packet id after `MeshSession::init` was the same on
 every boot, and so were the backoff delays, because both came from
 `std::rand()`. The AES-CTR nonce is built from the packet id, so a rebooted
-node reused keystream. Ids now start from a value drawn from the library's
-DRBG and count up from there; backoff slots are drawn from it too.
+node reused keystream. Ids and backoff slots now come from the library's
+DRBG.
+
+In 1.0.x ids also counted up, so one overheard frame gave away every id
+that would follow, and a bare header carrying the next one, sent first,
+made every node that heard it drop the real packet as a duplicate. Ids are
+now a keyed permutation of a counter: they still cannot repeat until 2^32
+have been issued, and the next one cannot be worked out from the last.
 
 Nothing changes for an application. A test that expects particular ids
 should set them:
@@ -416,6 +432,25 @@ should set them:
 session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, node);
 session.id_gen.reseed(0x1000);          // next ids: 0x1000, 0x1001, ...
 ```
+
+`reseed` is the way to do that. Assigning `id_gen.counter` and
+`id_gen.random_base` directly, which was the only way in 1.0.x, no longer
+chooses the ids after `init`:
+
+Before:
+
+```cpp
+session.id_gen.counter     = 0;
+session.id_gen.random_base = 0x1000;
+```
+
+After:
+
+```cpp
+session.id_gen.reseed(0x1000);
+```
+
+Use `reseed` in tests only. It gives the predictability back.
 
 If you seeded `std::rand()` yourself to work around this, you can stop. To
 supply your own random source, define `MESH_RANDOM_U32_OVERRIDE` before
@@ -434,17 +469,30 @@ the packet and relayed it.
 If you build frames with `meshBuildPacket` directly, call
 `session.noteOutboundPacket(id)` for each one you send.
 
-### 12. The key store keeps verified keys
+### 12. The key store keeps the keys you store
 
-A key is verified when the application stored it (`setKey`, `pinKey`,
-`replaceKey`) or when a PKI packet from that node has passed authentication
-under it. Keys learned from NODEINFO start unverified. When the 64 slots
-are full, a new key evicts the oldest unverified one. In 1.0.x it evicted
-the oldest key of any kind.
+Keys come in three strengths. A key is *pinned* when the application stored
+it (`setKey`, `pinKey`, `replaceKey`), *proven* when it was learned from a
+NODEINFO and a PKI packet from that node has since passed authentication
+under it, and *learned* when it has only been heard. When the 64 slots are
+full, a new key takes the place of the oldest learned key; if there is
+none, of the proven key that was proven longest ago. Pinned keys are never
+evicted. In 1.0.x the oldest key of any kind went.
 
-The visible change: if all 64 keys are verified, `setKey` and `replaceKey`
-for a new node return false and `pinKey` returns `MESH_KEY_PIN_FULL`. Call
-`removeKey` for a peer you no longer need first.
+Two things are visible to a caller. If all 64 keys are pinned, `setKey` and
+`replaceKey` for a new node return false and `pinKey` returns
+`MESH_KEY_PIN_FULL`: call `removeKey` for a peer you no longer need first.
+And a key your application did not store can be evicted, even one that has
+carried PKI messages, if enough newer ones arrive. If a peer's key must
+survive, store it:
+
+```cpp
+// when the user accepts a contact, or when loading saved contacts at boot
+session.node_keys.pinKey(peer_node, peer_public_key);
+```
+
+`isPinned(node)` tells the two apart; `isVerified(node)` is true for proven
+and pinned keys alike.
 
 ### 13. More inputs are refused instead of adjusted
 
@@ -459,6 +507,127 @@ used to register the channel with no key.
 position packets carry it in field 23, so the field was always 0. It now
 reads field 23. No code change is needed, but code that treated 0 as "full
 precision" will now see values such as 13 or 32.
+
+### 15. TX builders refuse in two more cases
+
+`buildTx`, `buildTextTx`, `buildNodeInfoTx`, `buildDmTx` and `buildTextDm`
+return 0, and no ACK is queued, when the library has no random source fit
+for packet ids. `session.txReady()` reports it. With mbedtls present that
+means its entropy source failed; 1.0.x carried on with `std::rand()`.
+
+```cpp
+session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, node);
+if (!session.txReady()) {
+    // No RNG. Seed the ids from somewhere you trust, or do not transmit.
+    session.id_gen.restore(saved_key, saved_position + 1000);
+}
+```
+
+`buildTx` and its wrappers also return 0 for a secondary channel that was
+registered with an empty PSK while no primary channel exists. Such a
+channel inherits the primary's key and has none until there is a primary.
+1.0.x sent the message in plaintext. Register the primary, or give the
+channel the PSK `{0x00}` if plaintext is what you want.
+
+### 16. Three kinds of packet are no longer ACKed
+
+`processRx` does not queue an ACK for a packet with id 0, for a packet
+whose sender is this node's own number, or for a packet that is itself an
+ACK or NAK (a routing packet that answers a request id), whatever its
+`want_ack` bit says. Nothing to change in code. A test that expects one of
+those ACKs is expecting the bug.
+
+### 17. A bare header no longer makes a real message a duplicate
+
+`is_duplicate` for a packet the session can read now means the session read
+that `(from, id)` before. In 1.0.x any earlier frame with the same numbers
+counted, including one with no payload that anyone could have sent. Nothing
+to change in code. A `MeshSession` is about 2 kB larger for the two extra
+histories this takes (7.4 kB in all on a 64-bit build).
+
+### 18. Some keys and one node number are refused
+
+`setKey`, `pinKey`, `learnKey` and `replaceKey` refuse the broadcast address
+as a node number, and refuse a public key of small order (the seven
+Curve25519 values for which x25519 gives every private key the same all
+zero result). `pinKey` and `learnKey` return `MESH_KEY_PIN_INVALID`; the
+other two return false. No genuine key is affected. `meshX25519DH` and
+`meshDeriveSharedKey` return false for those keys as well.
+
+### 19. The protobuf decoders reject more malformed input
+
+A tag with field number 0, a tag wider than 32 bits, and a ten-byte varint
+with more than bit 63 set in its last byte now fail the decode. So do a
+port number above 65535 in `meshDecodeData` and an error code above 255 in
+`meshDecodeRouting`; the last used to read as `MESH_ROUTING_NONE`, an ACK.
+`MeshUser::role` and `hw_model` saturate instead of wrapping. Nothing to
+change unless a test feeds the decoders such input and expects success.
+
+### 20. Four functions that returned void return bool
+
+`meshSHA256`, `meshSHA256InPlace`, `MeshPkiIdentity::load` and
+`MeshPacketIdGen::init` now return true on success. Calls that ignore the
+result compile as before. Code that stores one of them in a function
+pointer typed to return void needs the type changed.
+
+`meshSHA256` failing is not hypothetical on a target with a hardware SHA
+engine, and in 1.0.x a failure inside `meshDeriveSharedKey` produced an
+all-zero AES key and reported success. Check the result where you call
+these yourself.
+
+### 21. New, and worth adopting
+
+`buildDmTx`, `buildTextDm` and `meshPkiEncrypt` each have a form without the
+`rand_fn` argument. It draws the PKI nonce from the library DRBG and
+returns 0 if the draw fails, which a callback cannot report.
+
+Before:
+
+```cpp
+size_t n = session.buildTextDm(peer, "hello", true, frame, myRandFn);
+```
+
+After:
+
+```cpp
+size_t n = session.buildTextDm(peer, "hello", true, frame);
+```
+
+`MeshRxResult::pki_downgraded` is set on a message addressed to you that
+arrived under a channel key from a sender whose key you hold as verified.
+That sender could have used PKI, and anyone on the channel could have
+written the message in its name. Show such messages differently, or drop
+them, as suits the application.
+
+### 22. A build without mbedtls crypto needs a random source
+
+With `MESH_CRYPTO_USE_MBEDTLS=0` the library has no DRBG. It now refuses to
+compile unless `MESH_RANDOM_U32_OVERRIDE` names a function that returns
+random 32-bit values, or `MESHY_ALLOW_WEAK_RANDOM` is defined to accept
+`std::rand()` (a test build).
+
+### 23. One DRBG, and how to lock it
+
+Every session and every source file now shares one DRBG. If your
+application calls meshy from more than one thread, even on different
+sessions, define the lock hooks before including meshy:
+
+```cpp
+#define MESHY_RNG_LOCK()   xSemaphoreTake(g_meshy_rng_mutex, portMAX_DELAY)
+#define MESHY_RNG_UNLOCK() xSemaphoreGive(g_meshy_rng_mutex)
+#include <meshy/meshy.h>
+```
+
+A single-threaded application needs nothing.
+
+### 24. Smaller changes that need no code change
+
+A `tx_hop_limit` above 7 is sent as 7; it used to be cut to three bits, so
+8 went out as 0 hops. An SNR or channel utilisation of NaN is treated as
+the cautious extreme instead of reaching an undefined conversion.
+`meshPacketAirtimeMs` counts a length above 255 as 255. `meshBuildRelay`
+may be given the same buffer for input and output. `meshParsePacket` clears
+the packet struct before filling it.
 
 ### The single ACK slot
 
@@ -571,7 +740,42 @@ C11. Search for `setKey(`, `pinKey(` and `replaceKey(` again and make sure a
      false or `MESH_KEY_PIN_FULL` result is handled; the store can now be
      full. Search for `addChannel(` and make sure -1 is handled.
 
-C12. Build with deprecation warnings enabled and confirm none remain. If the
+C12. Search for `id_gen.counter` and `id_gen.random_base`. Replace a pair
+     of assignments that sets them with `id_gen.reseed(<value>)`. Leave
+     reads alone.
+
+C13. Search for `MESH_CRYPTO_USE_MBEDTLS=0` and
+     `#define MESH_CRYPTO_USE_MBEDTLS 0` in the build files and sources. If
+     either exists and `MESH_RANDOM_U32_OVERRIDE` is not defined before
+     meshy is included, the build will stop with an error that says so.
+     Define the override as a function returning `uint32_t` from the
+     platform's RNG. Do not define `MESHY_ALLOW_WEAK_RANDOM` outside test
+     code.
+
+C14. Find out whether meshy is called from more than one thread or task
+     (search for `xTaskCreate`, `std::thread`, `pthread_create` near code
+     that holds a `MeshSession`). If it is, define `MESHY_RNG_LOCK()` and
+     `MESHY_RNG_UNLOCK()` before the first include of meshy, around a mutex
+     the project owns, as in item 23 of part 3. If it is not, do nothing.
+
+C15. Search for `buildDmTx(`, `buildTextDm(` and `meshPkiEncrypt(`. Where
+     the `rand_fn` argument is a wrapper around `rand()`, a counter or a
+     timer, remove the argument so the library draws the nonce. Leave it
+     where the project passes a real RNG on purpose or a fixed value in a
+     test.
+
+C16. Where the project keeps contacts or saved peer keys, make sure they
+     are given to the session with `pinKey(` or `setKey(` at startup, not
+     left to be learned again from the air. Only keys stored this way are
+     kept when the key store fills.
+
+C17. Search for calls that store `meshSHA256`, `meshSHA256InPlace`,
+     `MeshPkiIdentity::load` or `MeshPacketIdGen::init` in a function
+     pointer or `std::function` declared to return void, and change the
+     declared return type to `bool`.
+
+C18. Build with deprecation warnings enabled and confirm none remain. If the
      project has tests that pin frame bytes, expect auto-ACK frames for
-     multi-hop packets to differ in the flags byte (header byte 12) and relay
-     frames to differ in byte 15.
+     multi-hop packets to differ in the flags byte (header byte 12), relay
+     frames to differ in byte 15, and packet ids to differ unless the test
+     calls `id_gen.reseed`.

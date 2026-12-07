@@ -58,11 +58,11 @@ FUZZ_FLAGS   := -std=c++17 -g -O1 -fno-omit-frame-pointer -fno-sanitize-recover=
 
 tests/build/fuzz_rx: tests/fuzz_rx.cpp $(wildcard include/meshy/*.h)
 	@mkdir -p tests/build
-	$(FUZZ_CXX) $(FUZZ_FLAGS) -fsanitize=fuzzer,address,undefined $(INCLUDES) $< -o $@ $(LDLIBS)
+	$(FUZZ_CXX) $(FUZZ_FLAGS) -fsanitize=fuzzer,address,undefined,float-cast-overflow $(INCLUDES) $< -o $@ $(LDLIBS)
 
 tests/build/fuzz_replay: tests/fuzz_rx.cpp $(wildcard include/meshy/*.h)
 	@mkdir -p tests/build
-	$(CXX) $(FUZZ_FLAGS) -fsanitize=address,undefined -DFUZZ_STANDALONE $(INCLUDES) $< -o $@ $(LDLIBS)
+	$(CXX) $(FUZZ_FLAGS) -fsanitize=address,undefined,float-cast-overflow -DFUZZ_STANDALONE $(INCLUDES) $< -o $@ $(LDLIBS)
 
 # New inputs go to tests/build/fuzz_work, not into the checked-in corpus.
 fuzz: tests/build/fuzz_rx

@@ -1,0 +1,2201 @@
+{
+  "note": "Locks the fixes for the findings of the security review (SEC-01 to SEC-16; see STATUS.md). Dispatched on `kind`. Expected bytes were computed independently of the library.",
+  "vectors": [
+    {
+      "name": "sec01_low_order_point_zero",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_one",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_order_8_a",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_order_8_b",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_p_minus_1",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_p",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_p_plus_1",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_zero_top_bit_set",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "0000000000000000000000000000000000000000000000000000000000000080",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_low_order_point_order_8_a_top_bit_set",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b880",
+      "expected_dh_succeeds": false,
+      "expected_shared_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_learn_result": "MESH_KEY_PIN_INVALID",
+      "expected_replace_succeeds": false,
+      "note": "A public key of small order: x25519 gives all zeros for every private key (RFC 7748 section 6.1). The operation is refused, the output is zeroed, and the key store will not hold the key."
+    },
+    {
+      "name": "sec01_ordinary_public_key_still_works",
+      "kind": "x25519_low_order",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "peer_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "expected_dh_succeeds": true,
+      "expected_shared_hex": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+      "expected_learn_result": "MESH_KEY_PIN_STORED",
+      "expected_replace_succeeds": true,
+      "note": "Control: the RFC 7748 section 6.1 key pair and shared secret."
+    },
+    {
+      "name": "sec01_session_does_not_learn_or_use_low_order_key_zero",
+      "kind": "pki_low_order_session",
+      "our_node": 305419896,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "sender_node": 185273099,
+      "nodeinfo_frame_hex": "ffffffff0b0b0b0b0105000063080000287d78373aa297e66178c27fc086150e0e1a31e446b7ab207eb66de674982df8d8cc0362813bd1e5d7bcb015b7adf4b3ee",
+      "forged_dm_frame_hex": "785634120b0b0b0b02050000630000000e9182bd901af09e71394e9a596989dcdc1181149a690945eb8c84d2015f6962e25a0b029904030201",
+      "expected_nodeinfo_decrypted": true,
+      "expected_key_stored": false,
+      "expected_dm_decrypted": false,
+      "expected_dm_decrypted_with_key_forced_in": false,
+      "note": "A NODEINFO announces a small-order key, then a DM arrives encrypted under SHA-256 of 32 zero bytes, which is what that key would derive for anyone. The key is not learned and the DM does not open. It does not open either when the key is written into the store's table directly, as a store restored from an older build's saved state might hold it."
+    },
+    {
+      "name": "sec01_session_does_not_learn_or_use_low_order_key_order_8_a",
+      "kind": "pki_low_order_session",
+      "our_node": 305419896,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "sender_node": 185273099,
+      "nodeinfo_frame_hex": "ffffffff0b0b0b0b0105000063080000287d78373aa297e66178c27fc086150e0efada9e3a8cea98d0a03b058e69b23cb2160aef6aa7e3542a3ad210a1f2bd0bee",
+      "forged_dm_frame_hex": "785634120b0b0b0b02050000630000000e9182bd901af09e71394e9a596989dcdc1181149a690945eb8c84d2015f6962e25a0b029904030201",
+      "expected_nodeinfo_decrypted": true,
+      "expected_key_stored": false,
+      "expected_dm_decrypted": false,
+      "expected_dm_decrypted_with_key_forced_in": false,
+      "note": "A NODEINFO announces a small-order key, then a DM arrives encrypted under SHA-256 of 32 zero bytes, which is what that key would derive for anyone. The key is not learned and the DM does not open. It does not open either when the key is written into the store's table directly, as a store restored from an older build's saved state might hold it."
+    },
+    {
+      "name": "sec02_proven_keys_cannot_lock_the_store",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 64,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 64,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "pin",
+          "node": 1073741825,
+          "count": 1,
+          "key_seed": 1073741825,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "learn",
+          "node": 1073741826,
+          "count": 1,
+          "key_seed": 1073741826,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        805306370,
+        805306371,
+        805306372,
+        805306373,
+        805306374,
+        805306375,
+        805306376,
+        805306377,
+        805306378,
+        805306379,
+        805306380,
+        805306381,
+        805306382,
+        805306383,
+        805306384,
+        805306385,
+        805306386,
+        805306387,
+        805306388,
+        805306389,
+        805306390,
+        805306391,
+        805306392,
+        805306393,
+        805306394,
+        805306395,
+        805306396,
+        805306397,
+        805306398,
+        805306399,
+        805306400,
+        805306401,
+        805306402,
+        805306403,
+        805306404,
+        805306405,
+        805306406,
+        805306407,
+        805306408,
+        805306409,
+        805306410,
+        805306411,
+        805306412,
+        805306413,
+        805306414,
+        805306415,
+        805306416,
+        805306417,
+        805306418,
+        805306419,
+        805306420,
+        805306421,
+        805306422,
+        805306423,
+        805306424,
+        805306425,
+        805306426,
+        805306427,
+        805306428,
+        805306429,
+        805306430,
+        805306431,
+        1073741825,
+        1073741826
+      ],
+      "expected_pinned_count": 1,
+      "expected_verified_count": 63,
+      "note": "Sixty-four learned keys, each then proven by a PKI packet, used to be permanent and left no room for anything. The application can still pin a key and a new peer can still be learned; the two least recently proven keys make room."
+    },
+    {
+      "name": "sec02_least_recently_proven_key_goes_first",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 64,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 64,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1073741826,
+          "count": 1,
+          "key_seed": 1073741826,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        805306368,
+        805306370,
+        805306371,
+        805306372,
+        805306373,
+        805306374,
+        805306375,
+        805306376,
+        805306377,
+        805306378,
+        805306379,
+        805306380,
+        805306381,
+        805306382,
+        805306383,
+        805306384,
+        805306385,
+        805306386,
+        805306387,
+        805306388,
+        805306389,
+        805306390,
+        805306391,
+        805306392,
+        805306393,
+        805306394,
+        805306395,
+        805306396,
+        805306397,
+        805306398,
+        805306399,
+        805306400,
+        805306401,
+        805306402,
+        805306403,
+        805306404,
+        805306405,
+        805306406,
+        805306407,
+        805306408,
+        805306409,
+        805306410,
+        805306411,
+        805306412,
+        805306413,
+        805306414,
+        805306415,
+        805306416,
+        805306417,
+        805306418,
+        805306419,
+        805306420,
+        805306421,
+        805306422,
+        805306423,
+        805306424,
+        805306425,
+        805306426,
+        805306427,
+        805306428,
+        805306429,
+        805306430,
+        805306431,
+        1073741826
+      ],
+      "expected_pinned_count": 0,
+      "expected_verified_count": 63,
+      "note": "Node B was proven first but proven again last, so it is the most recently used. The key that goes is B+1."
+    },
+    {
+      "name": "sec02_learned_keys_go_before_proven_ones",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 64,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 10,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1073741824,
+          "count": 54,
+          "key_seed": 1073741824,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        805306368,
+        805306369,
+        805306370,
+        805306371,
+        805306372,
+        805306373,
+        805306374,
+        805306375,
+        805306376,
+        805306377,
+        1073741824,
+        1073741825,
+        1073741826,
+        1073741827,
+        1073741828,
+        1073741829,
+        1073741830,
+        1073741831,
+        1073741832,
+        1073741833,
+        1073741834,
+        1073741835,
+        1073741836,
+        1073741837,
+        1073741838,
+        1073741839,
+        1073741840,
+        1073741841,
+        1073741842,
+        1073741843,
+        1073741844,
+        1073741845,
+        1073741846,
+        1073741847,
+        1073741848,
+        1073741849,
+        1073741850,
+        1073741851,
+        1073741852,
+        1073741853,
+        1073741854,
+        1073741855,
+        1073741856,
+        1073741857,
+        1073741858,
+        1073741859,
+        1073741860,
+        1073741861,
+        1073741862,
+        1073741863,
+        1073741864,
+        1073741865,
+        1073741866,
+        1073741867,
+        1073741868,
+        1073741869,
+        1073741870,
+        1073741871,
+        1073741872,
+        1073741873,
+        1073741874,
+        1073741875,
+        1073741876,
+        1073741877
+      ],
+      "expected_pinned_count": 0,
+      "expected_verified_count": 10,
+      "note": "Ten of 64 learned keys are proven. Fifty-four new announcements push out the 54 unproven ones and none of the ten."
+    },
+    {
+      "name": "sec02_bare_announcements_never_evict_a_proven_key",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1073741824,
+          "count": 500,
+          "key_seed": 1073741824,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        805306368,
+        1073742261,
+        1073742262,
+        1073742263,
+        1073742264,
+        1073742265,
+        1073742266,
+        1073742267,
+        1073742268,
+        1073742269,
+        1073742270,
+        1073742271,
+        1073742272,
+        1073742273,
+        1073742274,
+        1073742275,
+        1073742276,
+        1073742277,
+        1073742278,
+        1073742279,
+        1073742280,
+        1073742281,
+        1073742282,
+        1073742283,
+        1073742284,
+        1073742285,
+        1073742286,
+        1073742287,
+        1073742288,
+        1073742289,
+        1073742290,
+        1073742291,
+        1073742292,
+        1073742293,
+        1073742294,
+        1073742295,
+        1073742296,
+        1073742297,
+        1073742298,
+        1073742299,
+        1073742300,
+        1073742301,
+        1073742302,
+        1073742303,
+        1073742304,
+        1073742305,
+        1073742306,
+        1073742307,
+        1073742308,
+        1073742309,
+        1073742310,
+        1073742311,
+        1073742312,
+        1073742313,
+        1073742314,
+        1073742315,
+        1073742316,
+        1073742317,
+        1073742318,
+        1073742319,
+        1073742320,
+        1073742321,
+        1073742322,
+        1073742323
+      ],
+      "expected_pinned_count": 0,
+      "expected_verified_count": 1,
+      "note": "One proven key and a flood of 500 announcements: the flood evicts itself."
+    },
+    {
+      "name": "sec02_pinned_keys_are_never_evicted",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "pin",
+          "node": 1342177280,
+          "count": 3,
+          "key_seed": 1342177280,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 61,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 805306368,
+          "count": 61,
+          "key_seed": 805306368,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1073741824,
+          "count": 150,
+          "key_seed": 1073741824,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 1073741973,
+          "count": 1,
+          "key_seed": 1073741973,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1610612736,
+          "count": 150,
+          "key_seed": 1610612736,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        1342177280,
+        1342177281,
+        1342177282,
+        805306370,
+        805306371,
+        805306372,
+        805306373,
+        805306374,
+        805306375,
+        805306376,
+        805306377,
+        805306378,
+        805306379,
+        805306380,
+        805306381,
+        805306382,
+        805306383,
+        805306384,
+        805306385,
+        805306386,
+        805306387,
+        805306388,
+        805306389,
+        805306390,
+        805306391,
+        805306392,
+        805306393,
+        805306394,
+        805306395,
+        805306396,
+        805306397,
+        805306398,
+        805306399,
+        805306400,
+        805306401,
+        805306402,
+        805306403,
+        805306404,
+        805306405,
+        805306406,
+        805306407,
+        805306408,
+        805306409,
+        805306410,
+        805306411,
+        805306412,
+        805306413,
+        805306414,
+        805306415,
+        805306416,
+        805306417,
+        805306418,
+        805306419,
+        805306420,
+        805306421,
+        805306422,
+        805306423,
+        805306424,
+        805306425,
+        805306426,
+        805306427,
+        805306428,
+        1073741973,
+        1610612885
+      ],
+      "expected_pinned_count": 3,
+      "expected_verified_count": 63,
+      "note": "Three keys stored by the application sit through 300 announcements while proven and learned keys come and go around them."
+    },
+    {
+      "name": "sec02_store_full_of_pinned_keys_refuses_new_ones",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "pin",
+          "node": 1342177280,
+          "count": 64,
+          "key_seed": 1342177280,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_FULL"
+        },
+        {
+          "op": "pin",
+          "node": 805306369,
+          "count": 1,
+          "key_seed": 805306369,
+          "expected": "MESH_KEY_PIN_FULL"
+        },
+        {
+          "op": "replace",
+          "node": 805306370,
+          "count": 1,
+          "key_seed": 805306370,
+          "expected": "false"
+        },
+        {
+          "op": "remove",
+          "node": 1342177280,
+          "count": 1,
+          "key_seed": 1342177280,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        1342177281,
+        1342177282,
+        1342177283,
+        1342177284,
+        1342177285,
+        1342177286,
+        1342177287,
+        1342177288,
+        1342177289,
+        1342177290,
+        1342177291,
+        1342177292,
+        1342177293,
+        1342177294,
+        1342177295,
+        1342177296,
+        1342177297,
+        1342177298,
+        1342177299,
+        1342177300,
+        1342177301,
+        1342177302,
+        1342177303,
+        1342177304,
+        1342177305,
+        1342177306,
+        1342177307,
+        1342177308,
+        1342177309,
+        1342177310,
+        1342177311,
+        1342177312,
+        1342177313,
+        1342177314,
+        1342177315,
+        1342177316,
+        1342177317,
+        1342177318,
+        1342177319,
+        1342177320,
+        1342177321,
+        1342177322,
+        1342177323,
+        1342177324,
+        1342177325,
+        1342177326,
+        1342177327,
+        1342177328,
+        1342177329,
+        1342177330,
+        1342177331,
+        1342177332,
+        1342177333,
+        1342177334,
+        1342177335,
+        1342177336,
+        1342177337,
+        1342177338,
+        1342177339,
+        1342177340,
+        1342177341,
+        1342177342,
+        1342177343,
+        805306368
+      ],
+      "expected_pinned_count": 63,
+      "expected_verified_count": 63,
+      "note": "Only keys the application stored can fill the store for good, and removing one makes room."
+    },
+    {
+      "name": "sec02_pinning_a_learned_key_makes_it_permanent",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "learn",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "pin",
+          "node": 805306368,
+          "count": 1,
+          "key_seed": 805306368,
+          "expected": "MESH_KEY_PIN_UNCHANGED"
+        },
+        {
+          "op": "learn",
+          "node": 1073741824,
+          "count": 63,
+          "key_seed": 1073741824,
+          "expected": "MESH_KEY_PIN_STORED"
+        },
+        {
+          "op": "prove",
+          "node": 1073741824,
+          "count": 63,
+          "key_seed": 1073741824,
+          "expected": "true"
+        },
+        {
+          "op": "learn",
+          "node": 1610612736,
+          "count": 200,
+          "key_seed": 1610612736,
+          "expected": "MESH_KEY_PIN_STORED"
+        }
+      ],
+      "expected_nodes": [
+        805306368,
+        1073741825,
+        1073741826,
+        1073741827,
+        1073741828,
+        1073741829,
+        1073741830,
+        1073741831,
+        1073741832,
+        1073741833,
+        1073741834,
+        1073741835,
+        1073741836,
+        1073741837,
+        1073741838,
+        1073741839,
+        1073741840,
+        1073741841,
+        1073741842,
+        1073741843,
+        1073741844,
+        1073741845,
+        1073741846,
+        1073741847,
+        1073741848,
+        1073741849,
+        1073741850,
+        1073741851,
+        1073741852,
+        1073741853,
+        1073741854,
+        1073741855,
+        1073741856,
+        1073741857,
+        1073741858,
+        1073741859,
+        1073741860,
+        1073741861,
+        1073741862,
+        1073741863,
+        1073741864,
+        1073741865,
+        1073741866,
+        1073741867,
+        1073741868,
+        1073741869,
+        1073741870,
+        1073741871,
+        1073741872,
+        1073741873,
+        1073741874,
+        1073741875,
+        1073741876,
+        1073741877,
+        1073741878,
+        1073741879,
+        1073741880,
+        1073741881,
+        1073741882,
+        1073741883,
+        1073741884,
+        1073741885,
+        1073741886,
+        1610612935
+      ],
+      "expected_pinned_count": 1,
+      "expected_verified_count": 63,
+      "note": "A key heard in a NODEINFO and then stored by the application with the same bytes is pinned from then on."
+    },
+    {
+      "name": "sec02_broadcast_address_is_not_a_node",
+      "kind": "key_store_ops",
+      "capacity": 64,
+      "ops": [
+        {
+          "op": "pin",
+          "node": 4294967295,
+          "count": 1,
+          "key_seed": 4294967295,
+          "expected": "MESH_KEY_PIN_INVALID"
+        },
+        {
+          "op": "learn",
+          "node": 4294967295,
+          "count": 1,
+          "key_seed": 4294967295,
+          "expected": "MESH_KEY_PIN_INVALID"
+        },
+        {
+          "op": "replace",
+          "node": 4294967295,
+          "count": 1,
+          "key_seed": 4294967295,
+          "expected": "false"
+        },
+        {
+          "op": "prove",
+          "node": 4294967295,
+          "count": 1,
+          "key_seed": 4294967295,
+          "expected": "false"
+        }
+      ],
+      "expected_nodes": [],
+      "expected_pinned_count": 0,
+      "expected_verified_count": 0,
+      "note": "No key is stored under the broadcast address."
+    },
+    {
+      "name": "sec02_invented_nodes_with_valid_pki_messages_cannot_lock_the_store",
+      "kind": "key_store_sybil_session",
+      "our_node": 305419896,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "attacker_private_hex": "a8abababababababababababababababababababababababababababababab6b",
+      "attacker_public_hex": "e3712d851a0e5d79b831c5e34ab22b41a198171de209b8b8faca23a11c624859",
+      "invented_nodes": 64,
+      "invented_node_base": 2684354560,
+      "pinned_peer_node": 2271560481,
+      "pinned_peer_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "new_peer_node": 202116108,
+      "new_peer_public_hex": "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13",
+      "expected_dms_authenticated": 64,
+      "expected_pin_after": "MESH_KEY_PIN_STORED",
+      "expected_learn_after": "MESH_KEY_PIN_STORED",
+      "expected_pinned_peer_present": true,
+      "expected_count_after": 64,
+      "note": "The attack as it would arrive: 64 node numbers that do not exist, one key pair, a NODEINFO and one valid PKI message from each. All 64 messages authenticate. The store is full of proven keys and still takes a key from the application and a key from a new peer, and the peer the application pinned beforehand is untouched."
+    },
+    {
+      "name": "sec03_packet_ids_are_a_keyed_permutation_of_a_counter",
+      "kind": "packet_id_permutation",
+      "perm_key_hex": "000102030405060708090a0b0c0d0e0f",
+      "start": 4096,
+      "expected_ids": [
+        1831482210,
+        765695121,
+        1706853551,
+        3066082518,
+        1023272121,
+        2167982153,
+        4085525841,
+        2532602754,
+        3564473545,
+        1439991288,
+        2212772573,
+        729900735
+      ],
+      "note": "Ids are an 8-round Feistel permutation of a counter, with the first two bytes of AES-128(key, 'id' || round || right half LE || zeros) as the round function. Computed here with an independent AES."
+    },
+    {
+      "name": "sec03_packet_id_permutation_wraps_the_counter",
+      "kind": "packet_id_permutation",
+      "perm_key_hex": "ffeeddccbbaa99887766554433221100",
+      "start": 4294967293,
+      "expected_ids": [
+        3211525239,
+        2057458635,
+        1468853446,
+        2742583372,
+        3805765932,
+        3537910258
+      ],
+      "note": "The counter runs through 2^32 - 1 and wraps to 0 without the generator noticing."
+    },
+    {
+      "name": "sec03_packet_id_permutation_skips_zero",
+      "kind": "packet_id_permutation",
+      "perm_key_hex": "000102030405060708090a0b0c0d0e0f",
+      "start": 2610107552,
+      "expected_ids": [
+        1747533833,
+        3702503757,
+        827311256,
+        2311527111,
+        1419664301
+      ],
+      "note": "Counter value 2610107554 maps to id 0 under this key. It is skipped: the third id comes from the counter value after it."
+    },
+    {
+      "name": "sec03_packet_ids_from_init_are_not_consecutive",
+      "kind": "packet_id_unpredictable",
+      "ids": 2048,
+      "expected_ready": true,
+      "expected_permuted": true,
+      "expected_distinct": true,
+      "expected_any_zero": false,
+      "expected_consecutive_pairs": 0,
+      "expected_generators_differ": true,
+      "note": "After init() no id is the previous one plus one, none repeats, none is zero, and two generators do not share a sequence."
+    },
+    {
+      "name": "sec03_spoofed_header_does_not_hide_the_real_message",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "priv",
+          "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658701900000630d0000",
+          "expected_returns": true,
+          "expected_decrypted": false,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658701900000630d0000f1b3afc630eafd3319c6e83f6e85d8e72c1f3a0a",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658701900000620d0021f1b3afc630eafd3319c6e83f6e85d8e72c1f3a0a",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": true,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "Someone without the channel key sends a bare 16-byte header carrying the sender and id of a message that is about to arrive. The real message is then delivered as new. It is not relayed: a relay has only the header to go by, and that pair has been heard. A second copy of the real message is a duplicate."
+    },
+    {
+      "name": "sec03_unreadable_frame_heard_twice_is_a_duplicate",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "priv",
+          "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff214365870290000063770000000102030405060708090a0b0c0d0e0f10111213",
+          "expected_returns": true,
+          "expected_decrypted": false,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff214365870290000062770021000102030405060708090a0b0c0d0e0f10111213",
+          "expected_returns": true,
+          "expected_decrypted": false,
+          "expected_is_pki": false,
+          "expected_is_duplicate": true,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "For a frame the node cannot read the header is all there is, and the second copy is a duplicate that is not relayed again."
+    },
+    {
+      "name": "sec03_junk_flood_does_not_make_a_read_message_new_again",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "priv",
+          "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658703900000630d00006b5d4420a84d69c0fd6bef3f0b",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx_junk",
+          "count": 100,
+          "from_base": 3735879680,
+          "id_base": 1,
+          "channel_hash": 153,
+          "payload_len": 4
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658703900000630d00006b5d4420a84d69c0fd6bef3f0b",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": true,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "A message is read, then 100 unreadable frames from invented senders fill the relay history, then the message is replayed. It is still a duplicate, and is not relayed."
+    },
+    {
+      "name": "sec03_junk_flood_does_not_make_our_own_packet_look_new",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "priv",
+          "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 20816,
+      "steps": [
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "mine",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": "ffffffff7856341250510000630d000013e7e59c95e29167"
+        },
+        {
+          "op": "rx_junk",
+          "count": 100,
+          "from_base": 3735879680,
+          "id_base": 1,
+          "channel_hash": 153,
+          "payload_len": 4
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff7856341250510000620d002113e7e59c95e29167",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": true,
+          "expected_is_own_echo": true,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "We send a broadcast, 100 unreadable frames arrive, and then a relay's copy of our broadcast. It is still ours."
+    },
+    {
+      "name": "sec03_a_header_with_our_address_and_a_fresh_id_is_not_our_echo",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "priv",
+          "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 20816,
+      "steps": [
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "mine",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": "ffffffff7856341250510000630d000013e7e59c95e29167"
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff7856341251510000620d00210000000000000000",
+          "expected_returns": true,
+          "expected_decrypted": false,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "Our node number in the sender field is not enough; the id has to be one this session issued."
+    },
+    {
+      "name": "sec06_inheriting_channel_without_a_primary_neither_sends_nor_receives",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "ops",
+          "psk_hex": "",
+          "primary": false
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "secret plan",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658710900000636c00000801120c696e2074686520636c656172",
+          "expected_returns": true,
+          "expected_decrypted": false,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "add_channel",
+          "name": "",
+          "psk_hex": "01",
+          "primary": true,
+          "expected_index": 1
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "secret plan",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": "ffffffff7856341200400000636e00002d0cfbd444b04dfba4b357a936c30f"
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff2143658711900000636e000070e282c575740a1ce19c5b72edb63636cdcd7eaa58e1aca09c",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "A secondary channel registered with an empty PSK takes the primary's key. Until there is a primary it has no key at all: a message for it is refused instead of going out in plaintext, and a plaintext frame carrying its hash is not accepted as arriving on it. Once the primary is added the same call sends under the primary's key."
+    },
+    {
+      "name": "sec06_secondary_with_explicit_zero_psk_still_sends_in_the_clear",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "open",
+          "psk_hex": "00",
+          "primary": false
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "public notice",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": "ffffffff7856341200400000631400000801120d7075626c6963206e6f74696365"
+        }
+      ],
+      "note": "Control: the one-byte PSK 0x00 asks for no encryption, and gets it whether or not a primary exists."
+    },
+    {
+      "name": "sec07_channel_message_for_us_from_a_verified_peer_is_flagged",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "identity_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "peer_keys": [
+        {
+          "node": 2271560481,
+          "public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+          "how": "pin"
+        }
+      ],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587209000006b08000097bb24f2557453aa60a9ff5b74bd9e491c80996c8e0a58c14e",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": true,
+          "expected_ack_hex": "214365877856341200400000000800002d08fbdd2fd51ba951c777"
+        },
+        {
+          "op": "rx",
+          "frame_hex": "785634120b0b0b0b219000006b080000fbe6cc60311d633dbb2ea57bee22a3190f66ab",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": "0b0b0b0b785634120140000000080000139282c73873987a372280"
+        },
+        {
+          "op": "rx",
+          "frame_hex": "ffffffff214365872290000063080000a029d6e5b705d88ace8b7dae3889c6",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": true,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "The peer's public key is pinned, so it could have sent this with PKI. It arrives under the public channel key instead, which proves only that the author knows that key. It is delivered and ACKed, with pki_downgraded set. The same message from a sender we hold no key for is not flagged, and neither is a broadcast."
+    },
+    {
+      "name": "sec07_learned_but_unproven_key_does_not_raise_the_flag",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "identity_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "peer_keys": [
+        {
+          "node": 2271560481,
+          "public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+          "how": "learn"
+        }
+      ],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587239000006308000096a6225451047af8c9d52a0393685922409074",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "A key that was only heard in a NODEINFO says nothing about whether its owner holds ours."
+    },
+    {
+      "name": "sec07_unicast_on_a_channel_with_hash_zero_is_still_delivered",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "AA",
+          "psk_hex": "00",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "identity_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "peer_keys": [
+        {
+          "node": 2271560481,
+          "public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+          "how": "pin"
+        }
+      ],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "785634122143658724900000630000000801121a61206368616e6e656c20756e69636173742c206e6f7420706b69",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": true,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "Channel 'AA' with no key has hash byte 0, so a unicast on it has exactly the header of a PKI message. PKI is tried first and fails; the frame must then still be tried as a channel frame, or this channel could not carry unicast at all."
+    },
+    {
+      "name": "sec15_ordinary_want_ack_message_is_acked",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587309000006b080000ce54af23d44bb02bf059223a7806f2fc8579",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": "214365877856341200400000000800002d08fbdd2fd51bb951c777"
+        }
+      ],
+      "note": "Control for the three cases below: a message for us with want_ack gets its ACK, byte for byte."
+    },
+    {
+      "name": "sec08_packet_id_zero_is_not_acked",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587000000006b08000049cc4d7bce9dc062cc8b66",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587000000006b08000049cc4d7bce9dc062cc8b66",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "An ACK names the packet it answers by id, and id 0 means no id. The ACK would answer nothing, and because id 0 is never deduplicated it would be sent again for every copy."
+    },
+    {
+      "name": "sec15_frame_from_our_own_address_is_not_acked",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341278563412319000006b080000eb568f2caf833a26f6ba28cbac9f4d652d",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "Sender and destination are both our node number. The ACK would be addressed to ourselves."
+    },
+    {
+      "name": "sec15_an_ack_is_not_acked",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587329000006b0800009a6112c437707c93dca862",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587339000006b080000372dba2de70d91208a8ad0",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "A routing packet that answers a request id is an ACK or a NAK. It is not acknowledged even if it sets want_ack; two nodes that both did would answer each other without end."
+    },
+    {
+      "name": "sec15_routing_packet_that_answers_nothing_is_acked",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587349000006b080000bdd83d5d83b6",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": "214365877856341200400000000800002d08fbdd2fd51bbd51c777"
+        }
+      ],
+      "note": "The rule is about answers, not about the routing port: a routing packet with no request id is acknowledged like any other packet."
+    },
+    {
+      "name": "sec16_hop_limit_above_seven_is_sent_as_seven",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 28672,
+      "steps": [
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "hops",
+          "want_ack": false,
+          "hop_limit": 8,
+          "expected_frame_hex": "ffffffff7856341200700000e70800006310750807f65748"
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "hops",
+          "want_ack": false,
+          "hop_limit": 9,
+          "expected_frame_hex": "ffffffff7856341201700000e70800006af0694023fa6f9f"
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "hops",
+          "want_ack": false,
+          "hop_limit": 255,
+          "expected_frame_hex": "ffffffff7856341202700000e70800007b2ac67a465af3dc"
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "hops",
+          "want_ack": false,
+          "hop_limit": 7,
+          "expected_frame_hex": "ffffffff7856341203700000e708000084601fef367af496"
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "hops",
+          "want_ack": false,
+          "hop_limit": 0,
+          "expected_frame_hex": "ffffffff7856341204700000000800009c4693509d30080f"
+        }
+      ],
+      "note": "tx_hop_limit used to be cut to three bits, so 8 went out as 0 hops and 9 as 1."
+    },
+    {
+      "name": "sec05_without_a_packet_id_source_nothing_is_transmitted",
+      "kind": "session_script",
+      "our_node": 305419896,
+      "role": "ROLE_CLIENT",
+      "channels": [
+        {
+          "name": "",
+          "psk_hex": "01",
+          "primary": true
+        }
+      ],
+      "identity_private_hex": "",
+      "identity_public_hex": "",
+      "peer_keys": [],
+      "first_packet_id": 16384,
+      "steps": [
+        {
+          "op": "set_ids_not_ready"
+        },
+        {
+          "op": "tx_text",
+          "channel": 0,
+          "to": 4294967295,
+          "text": "never sent",
+          "want_ack": false,
+          "hop_limit": 3,
+          "expected_frame_hex": ""
+        },
+        {
+          "op": "rx",
+          "frame_hex": "7856341221436587409000006b080000a48c3f81c16fe6335c839ae1d4fc2e9b42cb",
+          "expected_returns": true,
+          "expected_decrypted": true,
+          "expected_is_pki": false,
+          "expected_is_duplicate": false,
+          "expected_is_own_echo": false,
+          "expected_should_rebroadcast": false,
+          "expected_pki_downgraded": false,
+          "expected_ack_hex": ""
+        }
+      ],
+      "note": "When the id generator has not been seeded from a source fit for nonces, the builders refuse and no ACK is queued. Receiving is unaffected."
+    },
+    {
+      "name": "sec11_dm_builder_without_rand_fn_draws_its_own_nonce",
+      "kind": "dm_internal_nonce",
+      "our_node": 305419896,
+      "peer_node": 2271560481,
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "our_public_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "peer_private_hex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+      "peer_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "first_packet_id": 24576,
+      "text": "no rand_fn here",
+      "expected_header_hex": "2143658778563412006000006b000000",
+      "expected_frame_len": 47,
+      "expected_nonces_differ": true,
+      "expected_peer_decrypts": true,
+      "note": "buildTextDm without a rand_fn argument. The header is fixed; the extra nonce is drawn by the library, so three messages carry three different ones; the peer opens each."
+    },
+    {
+      "name": "sec12_field_number_zero_is_rejected",
+      "kind": "pb_strict",
+      "message": "data",
+      "input_hex": "00050801",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "Field numbers start at 1. A tag of 0 used to be skipped as an unknown field."
+    },
+    {
+      "name": "sec12_tag_wider_than_32_bits_is_rejected",
+      "kind": "pb_strict",
+      "message": "data",
+      "input_hex": "88808080800101",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "A tag for field 2^32 + 1. Cut to 32 bits it reads as field 1, the port number, which is how it used to decode."
+    },
+    {
+      "name": "sec12_largest_valid_field_number_is_skipped",
+      "kind": "pb_strict",
+      "message": "data",
+      "input_hex": "f8ffffff0f070801",
+      "expected_decodes": true,
+      "expected_value": "1",
+      "note": "Field 2^29 - 1 is the largest field number there is. It is unknown here and skipped; the port number after it is read."
+    },
+    {
+      "name": "sec12_portnum_too_large_is_rejected",
+      "kind": "pb_strict",
+      "message": "data",
+      "input_hex": "08818004",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "0x10001 masked to 16 bits is 1, the text port. It is not the text port."
+    },
+    {
+      "name": "sec12_portnum_65535_is_accepted",
+      "kind": "pb_strict",
+      "message": "data",
+      "input_hex": "08ffff03",
+      "expected_decodes": true,
+      "expected_value": "65535",
+      "note": "The largest port number that fits."
+    },
+    {
+      "name": "sec12_routing_error_256_is_rejected",
+      "kind": "pb_strict",
+      "message": "routing",
+      "input_hex": "188002",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "256 cut to 8 bits is 0, MESH_ROUTING_NONE, which is what an ACK carries."
+    },
+    {
+      "name": "sec12_routing_error_255_is_accepted",
+      "kind": "pb_strict",
+      "message": "routing",
+      "input_hex": "18ff01",
+      "expected_decodes": true,
+      "expected_value": "255",
+      "note": "The largest error code that fits."
+    },
+    {
+      "name": "sec12_user_role_too_large_saturates",
+      "kind": "pb_strict",
+      "message": "user_role",
+      "input_hex": "388002",
+      "expected_decodes": true,
+      "expected_value": "255",
+      "note": "Informational fields saturate instead of failing the whole User: 256 used to wrap to 0."
+    },
+    {
+      "name": "sec12_user_hw_model_too_large_saturates",
+      "kind": "pb_strict",
+      "message": "user_hw_model",
+      "input_hex": "28f0a204",
+      "expected_decodes": true,
+      "expected_value": "65535",
+      "note": "70000 used to wrap to 4464."
+    },
+    {
+      "name": "sec12_varint_tenth_byte_overflow_is_rejected",
+      "kind": "pb_strict",
+      "message": "varint",
+      "input_hex": "80808080808080808002",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "Ten bytes with bit 64 set: more than a 64-bit value. The extra bit used to be dropped and 0 returned."
+    },
+    {
+      "name": "sec12_varint_minus_one_is_accepted",
+      "kind": "pb_strict",
+      "message": "varint",
+      "input_hex": "ffffffffffffffffff01",
+      "expected_decodes": true,
+      "expected_value": "18446744073709551615",
+      "note": "The ten-byte encoding of -1 as a 64-bit value: the tenth byte carries bit 63 and nothing else."
+    },
+    {
+      "name": "sec12_varint_eleven_bytes_is_rejected",
+      "kind": "pb_strict",
+      "message": "varint",
+      "input_hex": "8080808080808080808001",
+      "expected_decodes": false,
+      "expected_value": "0",
+      "note": "A varint is at most ten bytes."
+    },
+    {
+      "name": "sec13_null_argument_decode_data",
+      "kind": "null_arguments",
+      "call": "decode_data",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_decode_user",
+      "kind": "null_arguments",
+      "call": "decode_user",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_decode_position",
+      "kind": "null_arguments",
+      "call": "decode_position",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_decode_telemetry",
+      "kind": "null_arguments",
+      "call": "decode_telemetry",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_decode_device_metrics",
+      "kind": "null_arguments",
+      "call": "decode_device_metrics",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_decode_routing",
+      "kind": "null_arguments",
+      "call": "decode_routing",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_cursor_read_into_null",
+      "kind": "null_arguments",
+      "call": "cursor_read_into_null",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_writer_on_null_buffer",
+      "kind": "null_arguments",
+      "call": "writer_on_null_buffer",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_try_decrypt_null_payload",
+      "kind": "null_arguments",
+      "call": "try_decrypt_null_payload",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_x25519_null_public",
+      "kind": "null_arguments",
+      "call": "x25519_null_public",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_x25519_null_private",
+      "kind": "null_arguments",
+      "call": "x25519_null_private",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_derive_null_output",
+      "kind": "null_arguments",
+      "call": "derive_null_output",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_public_from_private_null",
+      "kind": "null_arguments",
+      "call": "public_from_private_null",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_generate_key_pair_null",
+      "kind": "null_arguments",
+      "call": "generate_key_pair_null",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_ccm_encrypt_null_key",
+      "kind": "null_arguments",
+      "call": "ccm_encrypt_null_key",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_ccm_decrypt_null_tag",
+      "kind": "null_arguments",
+      "call": "ccm_decrypt_null_tag",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_pki_encrypt_null_key",
+      "kind": "null_arguments",
+      "call": "pki_encrypt_null_key",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_pki_decrypt_null_key",
+      "kind": "null_arguments",
+      "call": "pki_decrypt_null_key",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_identity_load_null",
+      "kind": "null_arguments",
+      "call": "identity_load_null",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_sha256_null_data",
+      "kind": "null_arguments",
+      "call": "sha256_null_data",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec13_null_argument_permute_null_key",
+      "kind": "null_arguments",
+      "call": "permute_null_key",
+      "expected_fails": true,
+      "note": "A null pointer where a buffer is required is reported as a failure, not dereferenced."
+    },
+    {
+      "name": "sec14_rebroadcast_cw_of_nan_is_the_widest_window",
+      "kind": "float_inputs",
+      "function": "rebroadcast_cw",
+      "input": "nan",
+      "expected_value": 8,
+      "note": "An SNR that is not a number gets the widest contention window (CW_MAX), the cautious choice."
+    },
+    {
+      "name": "sec14_rebroadcast_cw_of_plus_infinity",
+      "kind": "float_inputs",
+      "function": "rebroadcast_cw",
+      "input": "inf",
+      "expected_value": 8,
+      "note": "Clamped to +10 dB."
+    },
+    {
+      "name": "sec14_rebroadcast_cw_of_minus_infinity",
+      "kind": "float_inputs",
+      "function": "rebroadcast_cw",
+      "input": "-inf",
+      "expected_value": 3,
+      "note": "Clamped to -20 dB."
+    },
+    {
+      "name": "sec14_rebroadcast_cw_of_zero_db",
+      "kind": "float_inputs",
+      "function": "rebroadcast_cw",
+      "input": "0",
+      "expected_value": 6,
+      "note": "Control: 3 + 5 * (20 / 30) = 6.33, truncated."
+    },
+    {
+      "name": "sec14_tx_delay_window_for_nan_utilisation",
+      "kind": "float_inputs",
+      "function": "tx_delay_window_slots",
+      "input": "nan",
+      "expected_value": 256,
+      "note": "An unknown channel utilisation counts as a busy channel: delays are drawn from 2^8 slots."
+    },
+    {
+      "name": "sec14_tx_delay_window_for_idle_channel",
+      "kind": "float_inputs",
+      "function": "tx_delay_window_slots",
+      "input": "0",
+      "expected_value": 8,
+      "note": "Control: an idle channel draws from 2^3 slots."
+    },
+    {
+      "name": "sec14_tx_delay_window_for_negative_infinity",
+      "kind": "float_inputs",
+      "function": "tx_delay_window_slots",
+      "input": "-inf",
+      "expected_value": 8,
+      "note": "Clamped to 0 percent."
+    },
+    {
+      "name": "sec14_frequency_of_a_backwards_band_has_no_channels",
+      "kind": "float_inputs",
+      "function": "freq_channels_backwards_band",
+      "input": "0",
+      "expected_value": 0,
+      "note": "A region whose end is below its start. The channel count used to come from converting a negative number to unsigned."
+    },
+    {
+      "name": "sec14_frequency_of_a_nan_band_has_no_channels",
+      "kind": "float_inputs",
+      "function": "freq_channels_nan_band",
+      "input": "0",
+      "expected_value": 0,
+      "note": "A region whose bounds are not numbers."
+    },
+    {
+      "name": "sec14_airtime_of_an_impossible_length",
+      "kind": "float_inputs",
+      "function": "airtime_long_fast",
+      "input": "805306368",
+      "expected_value": 2157,
+      "note": "0x30000000 bytes. No LoRa frame is longer than 255 bytes, so it is counted as 255 (2157 ms on LongFast, as in airtime.json). Eight times that length used to overflow an int."
+    },
+    {
+      "name": "sec14_airtime_of_255_bytes",
+      "kind": "float_inputs",
+      "function": "airtime_long_fast",
+      "input": "255",
+      "expected_value": 2157,
+      "note": "Control."
+    },
+    {
+      "name": "sec14_relay_built_in_place",
+      "kind": "relay_in_place",
+      "our_node": 305419896,
+      "frame_hex": "ffffffff214365875090000063080011000102030405060708090a0b0c0d0e0f1011121314151617",
+      "expected_frame_hex": "ffffffff214365875090000062080078000102030405060708090a0b0c0d0e0f1011121314151617",
+      "note": "The output buffer is the input buffer."
+    },
+    {
+      "name": "sec10_channel_probe_miss_leaves_no_bytes_behind",
+      "kind": "channel_decrypt_miss",
+      "channel_name": "priv",
+      "psk_hex": "0102030405060708090a0b0c0d0e0f10",
+      "wire_hash": 13,
+      "from_node": 2271560481,
+      "packet_id": 36960,
+      "payload_hex": "8a742bdc3d11614b4d27864cda52fe816873bf72d7e0882253160bdde07a",
+      "expected_index": -1,
+      "expected_output_hex": "000000000000000000000000000000000000000000000000000000000000",
+      "note": "The hash byte matches a channel but the payload was encrypted under another key. The output buffer used to be left holding the payload XORed with our keystream."
+    },
+    {
+      "name": "sec10_pki_authentication_failure_leaves_no_bytes_behind",
+      "kind": "pki_decrypt_failure",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 2271560481,
+      "packet_id": 36961,
+      "encrypted_hex": "6b7e880d051a0b294cb713dac3c0771684258cad4a6577259ee2c0648a23b40d0c0b0a",
+      "expected_len": 0,
+      "expected_output_hex": "0000000000000000000000000000000000000000000000",
+      "note": "One ciphertext bit flipped. Nothing of the unauthenticated plaintext is left in the output buffer."
+    },
+    {
+      "name": "sec10_pki_decrypt_control",
+      "kind": "pki_decrypt_failure",
+      "our_private_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "their_public_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "from_node": 2271560481,
+      "packet_id": 36961,
+      "encrypted_hex": "6b7e884d051a0b294cb713dac3c0771684258cad4a6577259ee2c0648a23b40d0c0b0a",
+      "expected_len": 23,
+      "expected_output_hex": "0801121374616d706572656420696e207472616e736974",
+      "note": "Control: the untampered message opens."
+    },
+    {
+      "name": "sec16_reused_packet_struct_keeps_nothing_of_the_last_frame",
+      "kind": "parse_reuse",
+      "first_frame_hex": "ffffffff214365877090000063080000abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+      "second_frame_hex": "ffffffff214365877190000063080000cdcdcdcdcd",
+      "expected_payload_len": 5,
+      "expected_bytes_left_from_first_frame": 0,
+      "note": "A 200-byte payload is parsed into a struct, then a 5-byte one into the same struct. None of the first payload's bytes remain beyond the second's length."
+    }
+  ]
+}

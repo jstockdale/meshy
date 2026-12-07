@@ -18,7 +18,9 @@
 //     may go out for a role; meshRebroadcastDelayMs draws one delay from
 //     that window. ROLE_ROUTER_LATE always waits until after ROLE_CLIENT.
 //   * A second copy of the same packet is flagged is_duplicate and is not
-//     relayed again.
+//     relayed again. If it arrives while our own relay of that packet is
+//     still waiting out its delay, someone else has relayed it already and
+//     ours is cancelled.
 
 #include <meshy/meshy.h>
 #include <cstdio>
@@ -81,12 +83,40 @@ int main() {
         if (d < w.min_ms || d > w.max_ms) return 1;
     }
 
-    // The same packet heard again, for example from a neighbour's relay.
+    // What an application keeps while a relay waits out its delay: the
+    // frame, and whose packet it is.
+    struct PendingRelay {
+        bool     waiting;
+        uint32_t from, id;
+        uint8_t  frame[MESH_MAX_PAYLOAD];
+        size_t   len;
+    } pending{};
+    pending.waiting = true;
+    pending.from    = r.packet.from;
+    pending.id      = r.packet.id;
+    pending.len     = n;
+    for (size_t i = 0; i < n; ++i) pending.frame[i] = relay[i];
+
+    // The same packet heard again before the delay has run out: a
+    // neighbour's relay of it, one hop further on.
+    uint8_t neighbour[MESH_MAX_PAYLOAD];
+    size_t  nn = meshBuildRelay(neighbour, rx, sizeof(rx), 0x000000C7u);
     MeshRxResult again{};
-    node.processRx(rx, sizeof(rx), rssi, snr, &again);
+    node.processRx(neighbour, nn, rssi, snr, &again);
     std::printf("second copy: is_duplicate=%d should_rebroadcast=%d\n",
                 again.is_duplicate, again.should_rebroadcast);
     if (!again.is_duplicate || again.should_rebroadcast) return 1;
+
+    // It is the packet we were about to relay, so the mesh already has it
+    // from a node that drew a shorter delay. For a ROLE_CLIENT node, which
+    // this is, sending ours as well is how a busy mesh drowns in its own
+    // relays.
+    if (pending.waiting && again.is_duplicate
+        && again.packet.from == pending.from && again.packet.id == pending.id) {
+        pending.waiting = false;
+        std::printf("our relay of 0x%08x was cancelled: a neighbour sent it first\n", pending.id);
+    }
+    if (pending.waiting) return 1;
 
     std::printf("\nDone.\n");
     return 0;

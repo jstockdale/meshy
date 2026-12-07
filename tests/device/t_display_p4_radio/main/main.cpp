@@ -341,9 +341,14 @@ void startSession(MeshModemPreset preset, uint32_t node) {
     g_session.init(REGION_US, preset, ROLE_CLIENT, node);
     g_session.channels.addDefaultChannel();
     g_session.pki.generate();
+    // The id the next transmission will carry, worked out on a copy of the
+    // generator so that looking does not use it up.
+    MeshPacketIdGen peek = g_session.id_gen;
+    uint32_t next_id = peek.next();
     std::printf("MESHY session node=%08" PRIx32 " preset=%s channel0 name='%s' hash=0x%02x key_len=%d next_packet_id=%08" PRIx32 "\n", node,
                 meshPresetName(preset), g_session.channels.effectiveName(0), g_session.channels.channels[0].hash,
-                g_session.channels.channels[0].key.length, g_session.id_gen.random_base + g_session.id_gen.counter);
+                g_session.channels.channels[0].key.length, next_id);
+    std::printf("MESHY tx_ready=%d ids_permuted=%d\n", g_session.txReady(), g_session.id_gen.permuted);
     // Two backoff draws, so a capture shows whether they repeat from boot to boot.
     std::printf("MESHY backoff_sample_ms=%" PRIu32 ",%" PRIu32 "\n", meshRebroadcastDelayMs(preset, ROLE_CLIENT, 10.0f),
                 meshRebroadcastDelayMs(preset, ROLE_CLIENT, 10.0f));

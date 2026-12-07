@@ -106,6 +106,10 @@ static inline bool meshParsePacket(const uint8_t* raw, size_t len, MeshRxPacket*
     if (len < MESH_HEADER_LEN) return false;
     if (len > MESH_MAX_PAYLOAD) return false;
 
+    // Start from a clean struct, so one that is reused does not keep the
+    // tail of a longer payload it held before. [SEC-16]
+    std::memset(pkt, 0, sizeof(*pkt));
+
     pkt->to   = meshReadU32LE(raw + 0);
     pkt->from = meshReadU32LE(raw + 4);
     pkt->id   = meshReadU32LE(raw + 8);
