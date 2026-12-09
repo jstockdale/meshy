@@ -18,15 +18,45 @@ that carries them needs at least a minor version bump. Code written for
 1.0.x still compiles; see part 3 of
 [docs/MIGRATION.md](docs/MIGRATION.md) for what to change.
 
-Also on `main`: a second protocol. meshy now carries a MeshCore side
-beside the Meshtastic-compatible one, and a front door that says which of
-the two a received frame belongs to. Nothing on the Meshtastic-compatible
+Also on `main`: a second and third protocol. meshy now carries a MeshCore
+side (`meshy::meshcore`) and a Kestrel v1 side (`meshy::kestrel`) beside
+the Meshtastic-compatible one, and a front door that says which of the
+three a received frame belongs to. Nothing on the Meshtastic-compatible
 side moved or was renamed, and it sends and accepts the same bytes as
 before this addition. The MeshCore side is a pre-release with its own
 changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
-425/425 vectors.
+429/429 vectors.
 
-### Added: MeshCore, and telling the two protocols apart
+### Added: Kestrel v1 (`meshy::kestrel`)
+
+- **The Kestrel v1 side**, `meshy::kestrel`, in `include/meshy/kestrel/`
+  with `src/kestrel_impl.cpp` (defaulting to the vendored Monocypher 4.0.3
+  backend; OpenSSL 3 and fail-closed NULL backends are also selectable via
+  `MESHY_KESTREL_CRYPTO_BACKEND`). Implements the Kestrel v1 specification
+  (<https://github.com/kitchensinklabs/kestrel>, RFC-0001..RFC-0006):
+  26-byte LoRa wire headers (sync word `0x56` / SX126x `0x5464`),
+  Deterministic CBOR validation, BLAKE2s NodeIds, Ed25519 identity beacons
+  (rejecting small-order public keys), `Noise_IK` / `Noise_IKpsk2` DM
+  sessions with atomic send, crossing DH ratchet reconciliation,
+  loss-resilient DH pubkey repetition, and monotonic `ACK_RECEIPT` nonces,
+  Mode A (Ed25519 + Sender Keys) and Mode B (monotonic + replay-windowed)
+  groups, and RFC-0006 BLE piconet chunking + `GatewayEnvelope` CBOR.
+- **Front door updated to three protocols**: `meshy::Protocol::Kestrel`,
+  `meshy::kSyncWordKestrel` (`0x56`), `meshy::KestrelBytes`,
+  `Identified::fits_kestrel()`, `Identified::kestrel()`, four-handler
+  `meshy::dispatch(...)` (existing three-handler `dispatch` stays intact),
+  `examples/06_three_protocols.cpp`, 4 Kestrel identification vectors in
+  `tests/test_vectors/protocol_identification.json`, checked-in official
+  Kestrel conformance packs in `tests/kestrel/vectors/`, 8 Kestrel
+  security mutations (`mutation_check.py --backend kestrel`), and mode 11
+  Kestrel decoder fuzzing in `tests/fuzz_rx.cpp`.
+- **Monocypher linkage note**: because `MESHY_BUILD_KESTREL` defaults to
+  `ON` with `MESHY_KESTREL_CRYPTO_BACKEND=MONOCYPHER`, default builds now
+  compile Monocypher 4.0.3 (`src/monocypher/`) even when the MeshCore side
+  uses OpenSSL. Pass `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or
+  `-DMESHY_BUILD_KESTREL=OFF`) to build without Monocypher.
+
+### Added: MeshCore, and telling the protocols apart
 
 - **The MeshCore side**, `meshy::meshcore`, in `include/meshy/meshcore/`
   with one compiled file, `src/meshcore_impl.cpp`. It came in with its

@@ -2996,6 +2996,9 @@ static void runProtocolIdentification(const json& j, Stats& stats) {
                   std::string("basis ") + meshy::to_string(id.basis()) + ", expected " + exp_basis);
             CHECK(id.fits_meshtastic() == exp_fits_mt, "fits_meshtastic mismatch");
             CHECK(id.fits_meshcore() == exp_fits_mc, "fits_meshcore mismatch");
+            if (v.contains("expected_fits_kestrel")) {
+                CHECK(id.fits_kestrel() == v.at("expected_fits_kestrel").get<bool>(), "fits_kestrel mismatch");
+            }
             CHECK(id.ambiguous() == exp_ambiguous, "ambiguous mismatch");
             CHECK(id.well_formed() == exp_well_formed, "well_formed mismatch");
             CHECK(id.size() == frame.size() && id.data() == data, "Identified does not view the bytes it was given");
@@ -3005,16 +3008,21 @@ static void runProtocolIdentification(const json& j, Stats& stats) {
                   "meshtastic() view does not follow protocol()");
             CHECK((id.meshcore() != nullptr) == (id.protocol() == meshy::Protocol::MeshCore),
                   "meshcore() view does not follow protocol()");
+            CHECK((id.kestrel() != nullptr) == (id.protocol() == meshy::Protocol::Kestrel),
+                  "kestrel() view does not follow protocol()");
             if (id.meshtastic() != nullptr) {
                 CHECK(id.meshtastic()->data() == data && id.meshtastic()->size() == frame.size(), "tagged view is not the frame");
             }
             if (id.meshcore() != nullptr) {
                 CHECK(id.meshcore()->data() == data && id.meshcore()->size() == frame.size(), "tagged view is not the frame");
             }
+            if (id.kestrel() != nullptr) {
+                CHECK(id.kestrel()->data() == data && id.kestrel()->size() == frame.size(), "tagged view is not the frame");
+            }
 
             // dispatch() runs exactly one handler, and each handler gets the
             // frame under its own protocol's tag.
-            int ran_mt = 0, ran_mc = 0, ran_unknown = 0;
+            int ran_mt = 0, ran_mc = 0, ran_ks = 0, ran_unknown = 0;
             long long got_from = -1, got_id = -1, got_mt_plen = -1, got_mc_plen = -1;
             int got_mc_type = -1;
             meshy::dispatch(id,
@@ -3032,12 +3040,17 @@ static void runProtocolIdentification(const json& j, Stats& stats) {
                         got_mc_type = f.payload_type; got_mc_plen = static_cast<long long>(f.payload.size);
                     }
                 },
+                [&](meshy::KestrelBytes b) {
+                    ++ran_ks;
+                    meshy::kestrel::Frame f;
+                    (void)meshy::kestrel::decode_frame(b, f);
+                },
                 [&](const meshy::Identified& u) {
                     ++ran_unknown;
                     if (u.protocol() != meshy::Protocol::Unknown) ran_unknown += 100;   // must only see unidentified frames
                 });
-            CHECK(ran_mt + ran_mc + ran_unknown == 1, "dispatch did not run exactly one handler");
-            std::string ran = ran_mt ? "meshtastic" : ran_mc ? "meshcore" : "unknown";
+            CHECK(ran_mt + ran_mc + ran_ks + ran_unknown == 1, "dispatch did not run exactly one handler");
+            std::string ran = ran_mt ? "meshtastic" : ran_mc ? "meshcore" : ran_ks ? "kestrel" : "unknown";
             CHECK(ran == exp_dispatch, "dispatch ran the " + ran + " handler, expected " + exp_dispatch);
             CHECK(got_from == exp_from, "Meshtastic parser's sender mismatch: " + std::to_string(got_from));
             CHECK(got_id == exp_id, "Meshtastic parser's packet id mismatch: " + std::to_string(got_id));

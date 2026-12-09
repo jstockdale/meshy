@@ -91,7 +91,7 @@ directories the user gives you.
 ## Build and test
 
 ```sh
-make test       # 425 conformance vectors; expect "425 passed, 0 failed, 0 skipped"
+make test       # 429 conformance vectors; expect "429 passed, 0 failed, 0 skipped"
 make examples   # five demo programs in examples/build/
 make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
 make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default

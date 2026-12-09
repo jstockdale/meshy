@@ -100,9 +100,17 @@ inline Status validate_origin_label(const std::uint8_t* b, std::size_t n) noexce
 }
 
 inline Status validate_gateway_envelope(const GatewayEnvelope& env) noexcept {
-    if (env.src_net_family != net_family::kKestrel &&
+    // Axiom G1: External and cross-network envelopes can never claim NativeKestrelVerified,
+    // and InboundFromExternal envelopes must originate from an external network family (1..=255).
+    if ((env.src_net_family != net_family::kKestrel ||
+         env.dir == GatewayDir::InboundFromExternal ||
+         env.dir == GatewayDir::CrossNetworkBridge) &&
         env.trust_tier == TrustTier::NativeKestrelVerified) {
         return Status::GatewayInvalidTrustTier;
+    }
+    if (env.dir == GatewayDir::InboundFromExternal &&
+        env.src_net_family == net_family::kKestrel) {
+        return Status::GatewayInvalidField;
     }
     if (env.bridge_hops > kMaxBridgeHops) return Status::GatewayHopLimitExceeded;
     Status st = validate_net_tag(env.src_net_tag, env.src_net_tag_len);

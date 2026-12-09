@@ -27,6 +27,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -69,6 +71,11 @@ std::vector<std::uint8_t> hex_decode(const char* hex) {
 
 const_byte_span span_of(const std::vector<std::uint8_t>& v) noexcept {
     return const_byte_span{ v.empty() ? nullptr : v.data(), v.size() };
+}
+
+template <std::size_t N>
+const_byte_span span_of(const std::uint8_t (&a)[N]) noexcept {
+    return const_byte_span{ a, N };
 }
 
 bool bytes_eq(const std::uint8_t* a, std::size_t a_len,
@@ -675,6 +682,361 @@ void test_three_protocol_front_door() {
 }
 
 // ---------------------------------------------------------------------------
+// Zero-dep JSON vector pack loader (reads official Kestrel JSON packs from
+// MESHY_KESTREL_VECTORS_DIR so tampering with checked-in vectors is caught).
+// ---------------------------------------------------------------------------
+std::string read_vector_file(const char* filename) {
+#ifdef MESHY_KESTREL_VECTORS_DIR
+    const std::string path = std::string(MESHY_KESTREL_VECTORS_DIR) + "/" + filename;
+#else
+    const std::string path = std::string("vectors/") + filename;
+#endif
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return {};
+    return std::string(std::istreambuf_iterator<char>(ifs),
+                       std::istreambuf_iterator<char>());
+}
+
+std::string json_string_field(const std::string& doc, const char* key,
+                              std::size_t start_pos = 0) {
+    const std::string needle = std::string("\"") + key + "\"";
+    std::size_t pos = doc.find(needle, start_pos);
+    if (pos == std::string::npos) return {};
+    pos = doc.find(':', pos + needle.size());
+    if (pos == std::string::npos) return {};
+    pos = doc.find('"', pos + 1);
+    if (pos == std::string::npos) return {};
+    const std::size_t end = doc.find('"', pos + 1);
+    if (end == std::string::npos) return {};
+    return doc.substr(pos + 1, end - pos - 1);
+}
+
+void test_checked_in_vector_packs() {
+    const char* S = "json_vector_packs";
+
+    // 01_wire_headers.json: decode valid header directly from disk
+    const std::string d01 = read_vector_file("01_wire_headers.json");
+    CHECK(S, !d01.empty());
+    if (!d01.empty()) {
+        const std::size_t vh = d01.find("\"valid_headers\"");
+        const std::string hex = (vh != std::string::npos) ? json_string_field(d01, "encoded_hex", vh) : "";
+        CHECK(S, !hex.empty());
+        const auto raw = hex_decode(hex.c_str());
+        Frame f{};
+        CHECK(S, decode_frame(span_of(raw), f) == Status::Ok);
+        CHECK(S, f.header.epoch > 0u);
+    }
+
+    // 02_deterministic_cbor.json: validate valid item directly from disk
+    const std::string d02 = read_vector_file("02_deterministic_cbor.json");
+    CHECK(S, !d02.empty());
+    if (!d02.empty()) {
+        const std::size_t vi = d02.find("\"valid_items\"");
+        const std::string hex = (vi != std::string::npos) ? json_string_field(d02, "expected_hex", vi) : "";
+        CHECK(S, !hex.empty());
+        const auto raw = hex_decode(hex.c_str());
+        CHECK(S, validate_deterministic_cbor(span_of(raw)) == Status::Ok);
+    }
+
+    // 09_ble_piconet_and_gateway.json: decode checked-in GatewayEnvelope CBOR
+    const std::string d09 = read_vector_file("09_ble_piconet_and_gateway.json");
+    CHECK(S, !d09.empty());
+    if (!d09.empty()) {
+        const std::string hex = json_string_field(d09, "cbor_hex");
+        CHECK(S, !hex.empty());
+        const auto raw = hex_decode(hex.c_str());
+        GatewayEnvelope env{};
+        CHECK(S, decode_gateway_envelope_cbor(span_of(raw), env) == Status::Ok);
+        CHECK(S, env.dir == GatewayDir::InboundFromExternal);
+        CHECK(S, env.trust_tier == TrustTier::ExternalSharedSecret);
+    }
+
+    if (crypto_available()) {
+        // 03_identity_beacons.json: verify checked-in beacon directly from disk
+        const std::string d03 = read_vector_file("03_identity_beacons.json");
+        CHECK(S, !d03.empty());
+        if (!d03.empty()) {
+            const std::size_t vb_pos = d03.find("\"valid_beacon\"");
+            const std::string bhex = (vb_pos != std::string::npos) ? json_string_field(d03, "frame_hex", vb_pos) : "";
+            CHECK(S, !bhex.empty());
+            const auto braw = hex_decode(bhex.c_str());
+            VerifiedBeacon vb{};
+            CHECK(S, verify_beacon(span_of(braw), vb) == Status::Ok);
+        }
+
+        // 04_noise_ik_and_ratchet.json: verify Noise_IK vectors directly from disk
+        const std::string d04 = read_vector_file("04_noise_ik_and_ratchet.json");
+        CHECK(S, !d04.empty());
+        if (!d04.empty()) {
+            const auto a_ed  = hex_decode(json_string_field(d04, "alice_ed_seed_hex").c_str());
+            const auto a_x   = hex_decode(json_string_field(d04, "alice_x_seed_hex").c_str());
+            const auto b_ed  = hex_decode(json_string_field(d04, "bob_ed_seed_hex").c_str());
+            const auto b_x   = hex_decode(json_string_field(d04, "bob_x_seed_hex").c_str());
+            const auto e_a   = hex_decode(json_string_field(d04, "e_alice_hex").c_str());
+            const auto e_b   = hex_decode(json_string_field(d04, "e_bob_hex").c_str());
+            const auto exp_m1 = hex_decode(json_string_field(d04, "expected_msg1_hex").c_str());
+            const auto exp_m2 = hex_decode(json_string_field(d04, "expected_msg2_hex").c_str());
+            const auto exp_hh = hex_decode(json_string_field(d04, "expected_handshake_hash_hex").c_str());
+            NodeIdentity alice{}, bob{};
+            CHECK(S, NodeIdentity::from_seeds(a_ed.data(), a_x.data(), alice) == Status::Ok);
+            CHECK(S, NodeIdentity::from_seeds(b_ed.data(), b_x.data(), bob) == Status::Ok);
+            NoiseHandshake hs_a{}, hs_b{};
+            CHECK(S, hs_a.init(alice, bob.node_id, bob.ed_pub, bob.x_pub, true, e_a.data()) == Status::Ok);
+            CHECK(S, hs_b.init(bob, alice.node_id, alice.ed_pub, alice.x_pub, false, e_b.data()) == Status::Ok);
+            std::uint8_t dec1[64] = {}, dec2[64] = {}, m1[128] = {}, m2[128] = {};
+            std::size_t dec1_len = 0, dec2_len = 0, m1_len = 0, m2_len = 0;
+            CHECK(S, hs_b.read_msg1(span_of(exp_m1), byte_span{ dec1, sizeof dec1 }, &dec1_len) == Status::Ok);
+            CHECK(S, hs_a.write_msg1(const_byte_span{ dec1, dec1_len }, byte_span{ m1, sizeof m1 }, &m1_len) == Status::Ok);
+            CHECK(S, m1_len == exp_m1.size() && std::memcmp(m1, exp_m1.data(), m1_len) == 0);
+            DmSession sb{}, sa{};
+            CHECK(S, hs_a.read_msg2(span_of(exp_m2), byte_span{ dec2, sizeof dec2 }, &dec2_len, sa) == Status::Ok);
+            CHECK(S, hs_b.write_msg2(const_byte_span{ dec2, dec2_len }, byte_span{ m2, sizeof m2 }, &m2_len, sb) == Status::Ok);
+            CHECK(S, m2_len == exp_m2.size() && std::memcmp(m2, exp_m2.data(), m2_len) == 0);
+            CHECK(S, std::memcmp(sa.handshake_hash(), exp_hh.data(), 32) == 0);
+            CHECK(S, std::memcmp(sb.handshake_hash(), exp_hh.data(), 32) == 0);
+        }
+
+        // 05_sender_key_groups.json: verify Mode A & Mode B group vectors from disk
+        const std::string d05 = read_vector_file("05_sender_key_groups.json");
+        CHECK(S, !d05.empty());
+        if (!d05.empty()) {
+            const auto gid = hex_decode(json_string_field(d05, "group_id_hex").c_str());
+            const auto exp_tag = hex_decode(json_string_field(d05, "expected_group_tag_hex").c_str());
+            std::uint8_t tag[4] = {};
+            derive_group_tag(gid.data(), tag);
+            CHECK(S, exp_tag.size() == 4u && std::memcmp(tag, exp_tag.data(), 4) == 0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Security regression tests (PR #9 review hardening)
+// ---------------------------------------------------------------------------
+void test_security_gateway_trust_tier_bypass() {
+    const char* S = "sec_gateway_trust";
+
+    GatewayEnvelope env{};
+    env.dir               = GatewayDir::InboundFromExternal;
+    env.src_net_family    = net_family::kKestrel;  // forged family 0 on inbound!
+    env.src_net_tag_len   = 2u;
+    std::memcpy(env.src_net_tag, "MC", 2);
+    env.dst_net_family    = net_family::kKestrel;
+    env.dst_net_tag_len   = 2u;
+    std::memcpy(env.dst_net_tag, "KS", 2);
+    env.trust_tier        = TrustTier::NativeKestrelVerified;  // forged tier 0!
+    env.origin_addr_len   = 4u;
+    env.origin_addr[0]    = 0xAA;
+    env.origin_msg_id_len = 4u;
+    env.origin_msg_id[0]  = 0x01;
+    env.payload_kind      = GatewayPayloadKind::Text;
+    env.payload_len       = 2u;
+    std::memcpy(env.payload, "hi", 2);
+
+    // Must refuse InboundFromExternal claiming NativeKestrelVerified even with family 0
+    CHECK(S, validate_gateway_envelope(env) == Status::GatewayInvalidTrustTier);
+
+    // Must refuse InboundFromExternal with src_net_family == 0 even with lower trust tier
+    env.trust_tier = TrustTier::ExternalUnauthenticated;
+    CHECK(S, validate_gateway_envelope(env) == Status::GatewayInvalidField);
+
+    // Must refuse CrossNetworkBridge claiming NativeKestrelVerified even with family 0
+    env.dir        = GatewayDir::CrossNetworkBridge;
+    env.trust_tier = TrustTier::NativeKestrelVerified;
+    CHECK(S, validate_gateway_envelope(env) == Status::GatewayInvalidTrustTier);
+
+    // Legitimate OutboundToExternal with family 0 + NativeKestrelVerified stays valid
+    env.dir        = GatewayDir::OutboundToExternal;
+    env.trust_tier = TrustTier::NativeKestrelVerified;
+    CHECK(S, validate_gateway_envelope(env) == Status::Ok);
+}
+
+void test_security_crypto_hardening() {
+    const char* S = "sec_crypto";
+
+    // Helper: create two identities and an established Noise_IK session pair
+    const std::uint8_t a_ed[32] = { 0x11, 0x22, 0x33, 0x44 };
+    const std::uint8_t a_x[32]  = { 0x12, 0x23, 0x34, 0x45 };
+    const std::uint8_t b_ed[32] = { 0x55, 0x66, 0x77, 0x88 };
+    const std::uint8_t b_x[32]  = { 0x56, 0x67, 0x78, 0x89 };
+    const std::uint8_t e_a[32]  = { 0x91, 0x92, 0x93, 0x94 };
+    const std::uint8_t e_b[32]  = { 0xa1, 0xa2, 0xa3, 0xa4 };
+    NodeIdentity alice{}, bob{};
+    CHECK(S, NodeIdentity::from_seeds(a_ed, a_x, alice) == Status::Ok);
+    CHECK(S, NodeIdentity::from_seeds(b_ed, b_x, bob) == Status::Ok);
+
+    auto make_pair = [&](DmSession& sa, DmSession& sb) {
+        NoiseHandshake ha{}, hb{};
+        CHECK(S, ha.init(alice, bob.node_id, bob.ed_pub, bob.x_pub, true, e_a) == Status::Ok);
+        CHECK(S, hb.init(bob, alice.node_id, alice.ed_pub, alice.x_pub, false, e_b) == Status::Ok);
+        std::uint8_t m1[128] = {}, m2[128] = {}, dec[32] = {};
+        std::size_t m1l = 0, m2l = 0, dl = 0;
+        const std::uint8_t p1[] = { 0xa1, 0x00, 0x01 };
+        CHECK(S, ha.write_msg1(span_of(p1), byte_span{ m1, sizeof m1 }, &m1l) == Status::Ok);
+        CHECK(S, hb.read_msg1(const_byte_span{ m1, m1l }, byte_span{ dec, sizeof dec }, &dl) == Status::Ok);
+        CHECK(S, hb.write_msg2(span_of(p1), byte_span{ m2, sizeof m2 }, &m2l, sb) == Status::Ok);
+        CHECK(S, ha.read_msg2(const_byte_span{ m2, m2l }, byte_span{ dec, sizeof dec }, &dl, sa) == Status::Ok);
+    };
+
+    // 1. Atomic encrypt_dm: refused FrameTooLarge + 40 refused hop_start=9 sends
+    //    must NOT advance ratchet or chain state.
+    {
+        DmSession sa{}, sb{};
+        make_pair(sa, sb);
+        const std::uint8_t dh_new[32] = { 0x41, 0x42, 0x43, 0x44 };
+        std::uint8_t big_pt[206] = {};
+        std::uint8_t frame[255]  = {};
+        std::size_t flen = 0;
+        CHECK(S, sa.encrypt_dm(1u, 1u, const_byte_span{ big_pt, sizeof big_pt }, 3u, false, false,
+                               dh_new, byte_span{ frame, sizeof frame }, &flen) == Status::FrameTooLarge);
+        const std::uint8_t ok_pt[] = { 0xa1, 0x00, 0x01 };
+        for (int i = 0; i < 40; ++i) {
+            CHECK(S, sa.encrypt_dm(1u, static_cast<std::uint32_t>(i + 2), span_of(ok_pt), 9u, false, false,
+                                   nullptr, byte_span{ frame, sizeof frame }, &flen) == Status::InvalidHopCounts);
+        }
+        // Next valid send MUST still decrypt cleanly at Bob!
+        CHECK(S, sa.encrypt_dm(1u, 50u, span_of(ok_pt), 3u, false, false,
+                               nullptr, byte_span{ frame, sizeof frame }, &flen) == Status::Ok);
+        FrameHeader hdr{};
+        std::uint8_t pt[64] = {};
+        std::size_t ptl = 0;
+        CHECK(S, sb.decrypt_dm(const_byte_span{ frame, flen }, byte_span{ pt, sizeof pt }, hdr, &ptl) == Status::Ok);
+        CHECK(S, ptl == sizeof ok_pt && std::memcmp(pt, ok_pt, ptl) == 0);
+    }
+
+    // 2. Crossing DH ratchet steps: both Alice and Bob step concurrently before
+    //    receiving each other's frame -> both decrypt, converge to same root key,
+    //    and subsequent messages + another DH step succeed in both directions!
+    {
+        DmSession sa{}, sb{};
+        make_pair(sa, sb);
+        const std::uint8_t dh_a1[32] = { 0x31, 0x32, 0x33, 0x34 };
+        const std::uint8_t dh_b1[32] = { 0x61, 0x62, 0x63, 0x64 };
+        const std::uint8_t dh_a2[32] = { 0x71, 0x72, 0x73, 0x74 };
+        const std::uint8_t pt_a[] = { 0xa1, 0x00, 0x01 };
+        const std::uint8_t pt_b[] = { 0xa1, 0x00, 0x02 };
+        std::uint8_t fa[255] = {}, fb[255] = {}, out[64] = {};
+        std::size_t fal = 0, fbl = 0, ol = 0;
+        FrameHeader hdr{};
+
+        CHECK(S, sa.encrypt_dm(1u, 1u, span_of(pt_a), 3u, false, false, dh_a1, byte_span{ fa, sizeof fa }, &fal) == Status::Ok);
+        CHECK(S, sb.encrypt_dm(1u, 1u, span_of(pt_b), 3u, false, false, dh_b1, byte_span{ fb, sizeof fb }, &fbl) == Status::Ok);
+
+        // Back-to-back unacked local DH step must be refused cleanly
+        CHECK(S, sa.encrypt_dm(1u, 2u, span_of(pt_a), 3u, false, false, dh_a2, byte_span{ out, sizeof out }, &ol) == Status::InvalidHandshakeState);
+
+        // Exchange crossing frames: BOTH must decrypt!
+        CHECK(S, sb.decrypt_dm(const_byte_span{ fa, fal }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+        CHECK(S, ol == sizeof pt_a && std::memcmp(out, pt_a, ol) == 0);
+        CHECK(S, sa.decrypt_dm(const_byte_span{ fb, fbl }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+        CHECK(S, ol == sizeof pt_b && std::memcmp(out, pt_b, ol) == 0);
+
+        // Follow-up ordinary messages in the crossed generation work both ways
+        CHECK(S, sa.encrypt_dm(1u, 2u, span_of(pt_a), 3u, false, false, nullptr, byte_span{ fa, sizeof fa }, &fal) == Status::Ok);
+        CHECK(S, sb.decrypt_dm(const_byte_span{ fa, fal }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+        CHECK(S, sb.encrypt_dm(1u, 2u, span_of(pt_b), 3u, false, false, nullptr, byte_span{ fb, sizeof fb }, &fbl) == Status::Ok);
+        CHECK(S, sa.decrypt_dm(const_byte_span{ fb, fbl }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+
+        // Next DH ratchet step after crossing reconciliation MUST converge!
+        CHECK(S, sa.encrypt_dm(1u, 3u, span_of(pt_a), 3u, false, false, dh_a2, byte_span{ fa, sizeof fa }, &fal) == Status::Ok);
+        CHECK(S, sb.decrypt_dm(const_byte_span{ fa, fal }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+        CHECK(S, ol == sizeof pt_a && std::memcmp(out, pt_a, ol) == 0);
+    }
+
+    // 3. Lost DH-carrying frame: drop step 0 of new DH generation; subsequent
+    //    frames carry dh_pub until ACKed, recover seamlessly, then shrink back to 4 B!
+    {
+        DmSession sa{}, sb{};
+        make_pair(sa, sb);
+        const std::uint8_t dh_a1[32] = { 0x81, 0x82, 0x83, 0x84 };
+        const std::uint8_t pt[] = { 0xa1, 0x00, 0x01 };
+        std::uint8_t f0[255] = {}, f1[255] = {}, f2[255] = {}, f3[255] = {}, out[64] = {};
+        std::size_t f0l = 0, f1l = 0, f2l = 0, f3l = 0, ol = 0;
+        FrameHeader hdr{};
+
+        CHECK(S, sa.encrypt_dm(1u, 1u, span_of(pt), 3u, true, false, dh_a1, byte_span{ f0, sizeof f0 }, &f0l) == Status::Ok);
+        // Simulate f0 lost over LoRa! Send f1 and f2 without new_dh_priv:
+        CHECK(S, sa.encrypt_dm(1u, 2u, span_of(pt), 3u, true, false, nullptr, byte_span{ f1, sizeof f1 }, &f1l) == Status::Ok);
+        CHECK(S, sa.encrypt_dm(1u, 3u, span_of(pt), 3u, true, false, nullptr, byte_span{ f2, sizeof f2 }, &f2l) == Status::Ok);
+        // f1 and f2 should still carry the 36-byte DH header while unacked
+        CHECK(S, f1l == f0l && f2l == f0l);
+
+        // Bob decrypts f1 (recovering from dropped f0!) and f2 (idempotent repeated dh_pub!)
+        CHECK(S, sb.decrypt_dm(const_byte_span{ f1, f1l }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+        CHECK(S, sb.decrypt_dm(const_byte_span{ f2, f2l }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+
+        // Bob sends ACK for f1 (epoch 1, seq 2) -> Alice verifies ACK -> f3 shrinks by 32 bytes!
+        std::uint8_t ack_f[128] = {}, ack_dup[128] = {};
+        std::size_t ack_l = 0, ack_l_dup = 0;
+        CHECK(S, sb.build_ack_receipt(1u, 1u, 1u, 2u, 0u, 0u, 2u, byte_span{ ack_f, sizeof ack_f }, &ack_l) == Status::Ok);
+        // Repeating ACK with same (epoch, seq) must be refused (nonce reuse prevention)!
+        CHECK(S, sb.build_ack_receipt(1u, 1u, 1u, 3u, 0u, 0u, 2u, byte_span{ ack_dup, sizeof ack_dup }, &ack_l_dup) == Status::ReplayOrMissingKey);
+        VerifiedAck vack{};
+        CHECK(S, sa.verify_ack_receipt(const_byte_span{ ack_f, ack_l }, vack) == Status::Ok);
+        CHECK(S, sa.encrypt_dm(1u, 4u, span_of(pt), 3u, false, false, nullptr, byte_span{ f3, sizeof f3 }, &f3l) == Status::Ok);
+        CHECK(S, f3l + 32u == f0l);
+        CHECK(S, sb.decrypt_dm(const_byte_span{ f3, f3l }, byte_span{ out, sizeof out }, hdr, &ol) == Status::Ok);
+    }
+
+    // 4. Mode B GroupChannel: refuse (epoch, seq) reuse on encrypt & reject replay on decrypt
+    {
+        const std::uint8_t gid[32] = { 0xaa, 0xbb, 0xcc };
+        const std::uint8_t sec[32] = { 0x10, 0x20, 0x30, 0x40 };
+        GroupChannel<8> g_tx{}, g_rx{};
+        CHECK(S, g_tx.init(gid, GroupMode::SymmetricGroup, sec) == Status::Ok);
+        CHECK(S, g_rx.init(gid, GroupMode::SymmetricGroup, sec) == Status::Ok);
+        const std::uint8_t pt1[] = { 0xa1, 0x00, 0x01 };
+        const std::uint8_t pt2[] = { 0xa1, 0x00, 0x02 };
+        std::uint8_t f1[255] = {}, f2[255] = {}, out[64] = {};
+        std::size_t f1l = 0, f2l = 0;
+        CHECK(S, g_tx.encrypt_group(alice, 1u, 5u, span_of(pt1), 3u, false, byte_span{ f1, sizeof f1 }, &f1l) == Status::Ok);
+        // Repeating (1, 5) or regressing to (1, 4) must fail!
+        CHECK(S, g_tx.encrypt_group(alice, 1u, 5u, span_of(pt2), 3u, false, byte_span{ f2, sizeof f2 }, &f2l) == Status::ReplayOrMissingKey);
+        CHECK(S, g_tx.encrypt_group(alice, 1u, 4u, span_of(pt2), 3u, false, byte_span{ f2, sizeof f2 }, &f2l) == Status::ReplayOrMissingKey);
+        // Newer (1, 6) succeeds
+        CHECK(S, g_tx.encrypt_group(alice, 1u, 6u, span_of(pt2), 3u, false, byte_span{ f2, sizeof f2 }, &f2l) == Status::Ok);
+
+        // Mode B decrypt: out-of-order (1, 6) then (1, 5) accepted, replay rejected!
+        KeyStore<4, 4> ks{};
+        DecryptedGroupFrame res{};
+        CHECK(S, g_rx.decrypt_group(const_byte_span{ f2, f2l }, ks, byte_span{ out, sizeof out }, res) == Status::Ok);
+        CHECK(S, g_rx.decrypt_group(const_byte_span{ f2, f2l }, ks, byte_span{ out, sizeof out }, res) == Status::ReplayOrMissingKey);
+        CHECK(S, g_rx.decrypt_group(const_byte_span{ f1, f1l }, ks, byte_span{ out, sizeof out }, res) == Status::Ok);
+        CHECK(S, g_rx.decrypt_group(const_byte_span{ f1, f1l }, ks, byte_span{ out, sizeof out }, res) == Status::ReplayOrMissingKey);
+    }
+
+    // 5. Small-order Ed25519 public key forgery (01 00..00 with sig 01 00..00) MUST fail!
+    {
+        std::uint8_t small_pub[32] = {};
+        small_pub[0] = 0x01u;
+        std::uint8_t fake_sig[64] = {};
+        fake_sig[0] = 0x01u;
+        const std::uint8_t msg[] = { 'h', 'e', 'l', 'l', 'o' };
+        CHECK(S, is_small_order_ed25519_pubkey(small_pub));
+        CHECK(S, ed25519_verify_checked(small_pub, fake_sig, span_of(msg)) == Status::InvalidSignature);
+
+        // Self-certifying beacon forged with small-order Ed25519 pubkey must be rejected!
+        std::uint8_t forged_nid[8] = {};
+        CHECK(S, derive_node_id(small_pub, forged_nid) == Status::Ok);
+        FrameHeader hdr{};
+        hdr.hop_limit    = 3u;
+        hdr.frame_type   = FrameType::BeaconIdentity;
+        hdr.hop_start    = 3u;
+        hdr.is_broadcast = true;
+        hdr.qos_class    = 0u;
+        std::memcpy(hdr.src_id, forged_nid, 8);
+        hdr.epoch = 1u;
+        hdr.seq   = 1u;
+        std::uint8_t bframe[kHeaderLen + 32u + 32u + 64u] = {};
+        CHECK(S, encode_header(hdr, byte_span{ bframe, sizeof bframe }) == Status::Ok);
+        std::memcpy(bframe + kHeaderLen, small_pub, 32);
+        std::memcpy(bframe + kHeaderLen + 32, alice.x_pub, 32);
+        std::memcpy(bframe + kHeaderLen + 64, fake_sig, 64);
+        VerifiedBeacon vb{};
+        CHECK(S, verify_beacon(const_byte_span{ bframe, sizeof bframe }, vb) == Status::InvalidSignature);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Fail-closed NULL backend tests
 // ---------------------------------------------------------------------------
 void test_null_backend_fails_closed() {
@@ -699,20 +1061,34 @@ void test_null_backend_fails_closed() {
 }  // namespace
 
 int main() {
+    const bool have_crypto = crypto_available();
+#ifdef MESHY_KESTREL_TEST_EXPECT_CRYPTO
+    const bool expect_crypto = (MESHY_KESTREL_TEST_EXPECT_CRYPTO != 0);
+    if (have_crypto != expect_crypto) {
+        std::fprintf(stderr,
+                     "FATAL: crypto_available()=%d but MESHY_KESTREL_TEST_EXPECT_CRYPTO=%d\n",
+                     have_crypto ? 1 : 0, expect_crypto ? 1 : 0);
+        return 1;
+    }
+#endif
+
     test_01_wire_headers();
     test_02_deterministic_cbor();
     test_09_ble_piconet_and_gateway();
     test_three_protocol_front_door();
+    test_checked_in_vector_packs();
+    test_security_gateway_trust_tier_bypass();
 
-    if (crypto_available()) {
+    if (have_crypto) {
         test_03_identity_beacons();
         test_04_noise_ik_and_ratchet();
         test_05_sender_key_groups();
+        test_security_crypto_hardening();
     } else {
         test_null_backend_fails_closed();
     }
 
     std::printf("meshy::kestrel tests: %d passed, %d failed (crypto=%s)\n",
-                g_pass, g_fail, crypto_available() ? "enabled" : "null");
+                g_pass, g_fail, have_crypto ? "enabled" : "null");
     return (g_fail == 0) ? 0 : 1;
 }

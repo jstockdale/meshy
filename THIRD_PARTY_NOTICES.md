@@ -9,10 +9,16 @@ else's work under its own licence, kept exactly as its authors released it.
   [src/monocypher/](src/monocypher/README.md), unmodified. That directory's
   README records where they came from and the SHA-256 of each;
   `tests/check_third_party.sh` holds them to it.
-- **Used for**: Ed25519 (RFC 8032) for the MeshCore side when it is built on
-  mbedTLS, which has none. Builds of the MeshCore side on OpenSSL, and the
-  Meshtastic-compatible side on either library, do not compile or link it.
-  An ESP-IDF build of meshy does.
+- **Used for**:
+  1. Ed25519 (RFC 8032) for the MeshCore side when it is built on mbedTLS,
+     which has none. Builds of the MeshCore side on OpenSSL, and the
+     Meshtastic-compatible side on either library, do not use it.
+  2. Default cryptographic backend (`MONOCYPHER`) for the Kestrel v1 side
+     (`meshy::kestrel`): Ed25519, X25519, ChaCha20-Poly1305, and BLAKE2b.
+     Because `MESHY_BUILD_KESTREL` defaults to `ON` with `MONOCYPHER`,
+     default desktop and ESP-IDF builds compile and link Monocypher. Build
+     with `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or
+     `-DMESHY_BUILD_KESTREL=OFF`) if you need a build without Monocypher.
 - **Licence**: Monocypher is dual-licensed, 2-clause BSD or CC0-1.0, at the
   user's choice. meshy uses it under the 2-clause BSD licence, reproduced
   here as that licence requires of binary distributions:
