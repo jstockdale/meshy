@@ -64,6 +64,7 @@
 
 #include <meshy/protocols.h>
 
+#include "bootloader_random.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_mac.h"
@@ -170,7 +171,13 @@ bool writeReg(uint16_t addr, const uint8_t* data, size_t n) {
     std::memcpy(t + 3, data, n);
     return xfer(t, nullptr, 3 + n);
 }
-float rssiInst() { uint8_t t[3] = {0x15, 0, 0}, r[3] = {0}; xfer(t, r, 3); return -0.5f * r[2]; }
+bool readRssiInst(float* out) {
+    uint8_t t[3] = {0x15, 0, 0}, r[3] = {0};
+    if (!xfer(t, r, 3)) return false;
+    *out = -0.5f * r[2];
+    return true;
+}
+float rssiInst() { float v = -200.0f; readRssiInst(&v); return v; }
 bool readBuffer(uint8_t offset, uint8_t* out, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -322,13 +329,14 @@ void watchResetTransient() {
 }
 
 // Time on the air of the longest frame (255 bytes) on this tuning, with a
-// quarter added. Data sheet 6.1.4, explicit header, CRC on.
+// quarter added. Data sheet 6.1.4, explicit header, CRC on. Explicit-header RX
+// decodes any incoming coding rate (4/5..4/8), so compute using worst-case 4/8.
 uint32_t maxAirtimeMs(const Tuning& t) {
     uint32_t symbol_us = (uint32_t)(((uint64_t)1000000u << t.sf) / t.bw_hz);
     uint32_t de = (symbol_us >= 16380u) ? 2u : 0u;
     uint32_t num = 8u * 255u + 28u + 16u - 4u * t.sf;
     uint32_t den = 4u * (t.sf - de);
-    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * t.cr;
+    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * 8u;
     uint64_t us = (uint64_t)(t.preamble + 5u + payload_symbols) * symbol_us;
     return (uint32_t)(us * 5u / 4000u) + 100u;
 }
@@ -364,7 +372,8 @@ void watchReceiver(const Tuning& t, uint16_t irq) {
 
     if (now - w.last_sample_ms < 5) return;
     w.last_sample_ms = now;
-    float r = rssiInst();
+    float r = 0.0f;
+    if (!readRssiInst(&r)) return;                                                      // ignore transient SPI failure
     if (in_frame) { w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0; return; }     // a frame's power is not the floor
     w.sum += r;
     if (r < w.lo) w.lo = r;
@@ -453,13 +462,16 @@ bool sameBytes(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcm
 // be starting their retransmission, and preserves the watchdog's learned noise-floor
 // baseline so a post-TX deaf latch is still caught immediately.
 bool radioResumeRx(const Tuning& t) {
-    cmd({0x80, 0x00});                                  // SetStandby(STDBY_RC)
+    // Use STDBY_XOSC (0x01) rather than STDBY_RC (0x00) so a DIO3-powered TCXO
+    // stays warm across TX->RX turnaround instead of paying a 5 ms cold restart.
+    cmd({0x80, 0x01});                                  // SetStandby(STDBY_XOSC)
     cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, 0xFF, 0x01, 0x00});
     const uint16_t mask = 0x0002 | 0x0020 | 0x0040;     // RxDone | HeaderErr | CrcErr
     const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid
     cmd({0x08, (uint8_t)(status_mask >> 8), (uint8_t)status_mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
     clearIrq(0xFFFF);
     cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
+    waitBusy(50);
     watchResetTransient();
     uint8_t st = getStatus();
     return ((st >> 4) & 7) == 5;
@@ -493,7 +505,10 @@ int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t d
 
     cmd({0x80, 0x00});                                                   // standby
     cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, (uint8_t)len, 0x01, 0x00});
-    writeBuffer(frame, len);
+    if (!writeBuffer(frame, len)) {
+        if (!radioResumeRx(t)) radioListen(t);
+        return 0;
+    }
     // Data sheet 15.1: bit 2 of 0x0889 set for any LoRa bandwidth other than 500 kHz.
     uint8_t q = 0; readReg(0x0889, &q, 1);
     q = (t.bw_hz == 500000u) ? (uint8_t)(q & ~0x04) : (uint8_t)(q | 0x04);
@@ -893,6 +908,9 @@ void startMeshtasticSession(const Tuning& t, uint32_t node) {
 } // namespace
 
 extern "C" void app_main(void) {
+    // Enable SAR-ADC hardware entropy source for LoRa-only builds where Wi-Fi/BT
+    // RF subsystems are disabled so esp_fill_random() / keygen get true TRNG noise.
+    bootloader_random_enable();
     sleepMs(1500);      // let the USB console attach before the first lines
 #if MESHY_DEVICE_ALLOW_NET_ADVERT
     std::printf("\n# === meshy T3-S3 radio test, ABLE TO SEND ONE REAL ADVERT on a MeshCore network tuning (keys T, p, A; %d dBm) ===\n", kNetTxDbm);
@@ -949,8 +967,14 @@ extern "C" void app_main(void) {
         int ch = std::fgetc(stdin);
         if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
-            for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
-            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm irq=0x%04x status=0x%02x errors=0x%04x\n", (double)lo, (double)(sum / 50), (double)hi,
+            int got = 0;
+            for (int i = 0; i < 50; ++i) {
+                float r = 0.0f;
+                if (readRssiInst(&r)) { if (r < lo) lo = r; if (r > hi) hi = r; sum += r; ++got; }
+                sleepMs(2);
+            }
+            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm n=%d irq=0x%04x status=0x%02x errors=0x%04x\n",
+                        (double)lo, got ? (double)(sum / got) : -200.0, (double)hi, got,
                         getIrq(), getStatus(), getErrors());
         } else if (ch == 'w') {
             g_watch.on = !g_watch.on;
@@ -988,16 +1012,18 @@ extern "C" void app_main(void) {
         if (irq & (0x0002 | 0x0020 | 0x0040)) {
             ++seq;
             uint8_t t[4] = {0x13, 0, 0, 0}, r[4] = {0};         // GetRxBufferStatus
-            xfer(t, r, 4);
+            bool spi_ok = xfer(t, r, 4);
             uint8_t len = r[2], start = r[3];
             uint8_t pt[5] = {0x14, 0, 0, 0, 0}, pr[5] = {0};    // GetPacketStatus
-            xfer(pt, pr, 5);
+            spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
             bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (!hdr_bad) readBuffer(start, g_frame, len);
+            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
             clearIrq(irq);
             uint32_t t_ms = nowMs();
-            if (hdr_bad || crc_bad) {
+            if (!spi_ok) {
+                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
+            } else if (hdr_bad || crc_bad) {
                 if (hdr_bad) ++hdr_err; else ++crc_err;
                 std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
                             hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);

@@ -43,6 +43,7 @@
 
 #include <meshy/protocols.h>
 
+#include "bootloader_random.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
@@ -151,7 +152,13 @@ bool writeReg(uint16_t addr, const uint8_t* data, size_t n) {
     std::memcpy(t + 3, data, n);
     return xfer(t, nullptr, 3 + n);
 }
-float rssiInst() { uint8_t t[3] = {0x15, 0, 0}, r[3] = {0}; xfer(t, r, 3); return -0.5f * r[2]; }
+bool readRssiInst(float* out) {
+    uint8_t t[3] = {0x15, 0, 0}, r[3] = {0};
+    if (!xfer(t, r, 3)) return false;
+    *out = -0.5f * r[2];
+    return true;
+}
+float rssiInst() { float v = -200.0f; readRssiInst(&v); return v; }
 bool readBuffer(uint8_t offset, uint8_t* out, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -286,7 +293,8 @@ uint32_t maxAirtimeMs(const Tuning& t) {
     uint32_t de = (symbol_us >= 16380u) ? 2u : 0u;
     uint32_t num = 8u * 255u + 28u + 16u - 4u * t.sf;
     uint32_t den = 4u * (t.sf - de);
-    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * mc::kDefaultCodingRate;
+    // Explicit-header RX decodes any coding rate (4/5..4/8), so budget worst-case CR 4/8.
+    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * 8u;
     uint64_t us = (uint64_t)(mc::kLoRaPreambleSymbols + 5u + payload_symbols) * symbol_us;
     return (uint32_t)(us * 5u / 4000u) + 100u;
 }
@@ -319,7 +327,8 @@ void watchReceiver(const Tuning& t, uint16_t irq) {
 
     if (now - w.last_sample_ms < 5) return;
     w.last_sample_ms = now;
-    float r = rssiInst();
+    float r = 0.0f;
+    if (!readRssiInst(&r)) return;
     if (in_frame) { w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0; return; }
     w.sum += r;
     if (r < w.lo) w.lo = r;
@@ -508,6 +517,9 @@ bool    g_pub_ready      = false;
 } // namespace
 
 extern "C" void app_main(void) {
+    // Enable hardware TRNG entropy source for LoRa-only builds where Wi-Fi/BT
+    // RF subsystems are disabled.
+    bootloader_random_enable();
     std::printf("\n# === meshy MeshCore sniffer (receive only: this firmware has no transmit code) ===\n");
     std::printf("# meshy MeshCore support %d.%d.%d; frame=%u bytes max, payload=%u max, path=%u max; sizeof(Frame)=%u\n",
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
@@ -541,8 +553,14 @@ extern "C" void app_main(void) {
             restartReceive("key", rssiInst(), true);
         } else if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
-            for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
-            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm\n", (double)lo, (double)(sum / 50), (double)hi);
+            int got = 0;
+            for (int i = 0; i < 50; ++i) {
+                float r = 0.0f;
+                if (readRssiInst(&r)) { if (r < lo) lo = r; if (r > hi) hi = r; sum += r; ++got; }
+                sleepMs(2);
+            }
+            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm n=%d\n",
+                        (double)lo, got ? (double)(sum / got) : -200.0, (double)hi, got);
         } else {
             for (int i = 0; i < kTuningCount; ++i) {
                 if (ch != kTunings[i].key) continue;
@@ -556,16 +574,18 @@ extern "C" void app_main(void) {
         if (irq & (0x0002 | 0x0020 | 0x0040)) {
             ++seq;
             uint8_t t[4] = {0x13, 0, 0, 0}, r[4] = {0};         // GetRxBufferStatus
-            xfer(t, r, 4);
+            bool spi_ok = xfer(t, r, 4);
             uint8_t len = r[2], start = r[3];
             uint8_t pt[5] = {0x14, 0, 0, 0, 0}, pr[5] = {0};    // GetPacketStatus
-            xfer(pt, pr, 5);
+            spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
             bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (!hdr_bad) readBuffer(start, g_frame, len);
+            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
             clearIrq(irq);
             uint32_t t_ms = nowMs();
-            if (hdr_bad || crc_bad) {
+            if (!spi_ok) {
+                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
+            } else if (hdr_bad || crc_bad) {
                 if (hdr_bad) ++hdr_err; else ++crc_err;
                 std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
                             hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
