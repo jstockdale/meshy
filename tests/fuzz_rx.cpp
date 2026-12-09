@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
 // fuzz_rx.cpp – fuzz target for every code path that handles bytes a remote
 // node controls: the protobuf decoders, the frame parser, the full

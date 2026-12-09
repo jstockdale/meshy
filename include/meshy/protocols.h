@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
 // meshy/protocols.h — everything, for a program that handles more than one
 // mesh protocol.

@@ -317,6 +317,12 @@ tag_case "Meshtastic frame reaches the Meshtastic session and parser" compile \
     'bool a = session.processRx(mt, -60.0f, 5.0f, &rx); bool b = meshParsePacket(mt, &pkt); bool c = meshy::meshtastic::parse(mt, &pkt); if (!(a && b && c)) { return 1; }'
 tag_case "MeshCore frame reaches the MeshCore decoder" compile \
     'meshy::meshcore::decode_frame(mc, frame);'
+# The untagged decoder has always been callable with a braced pointer and
+# length. The tagged overload beside it must not make that call ambiguous.
+tag_case "a braced {pointer, length} still means the untagged MeshCore decoder" compile \
+    'if (meshy::meshcore::decode_frame({kBytes, sizeof(kBytes)}, frame) != meshy::meshcore::decode_frame(meshy::meshcore::const_byte_span{kBytes, sizeof(kBytes)}, frame)) { return 1; }'
+tag_case "a braced {pointer, length} is not a tagged frame" fail \
+    'meshy::MeshCoreBytes braced = {kBytes, sizeof(kBytes)}; (void)braced;'
 tag_case "MeshCore frame into MeshSession::processRx does not compile" fail \
     'session.processRx(mc, -60.0f, 5.0f, &rx);'
 tag_case "MeshCore frame into meshParsePacket does not compile" fail \

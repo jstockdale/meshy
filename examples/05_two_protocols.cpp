@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
 // Example 05 – one receive routine for two mesh protocols.
 //

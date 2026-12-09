@@ -1,5 +1,6 @@
 {
   "note": "Vectors for meshy::identify() and meshy::dispatch(). Expected values were computed independently of the headers: the Meshtastic length rule, and the MeshCore envelope written out from the MeshCore specification, section 6. MeshCore frames were copied by the generator from the specification author's synthetic pack; this file itself is meshy's, not the author's.",
+  "codemod": "MESHY-MIGRATE-IGNORE: the lowercase protocol names in the fields of this file are deliberate; the old-name rename codemod must leave them alone.",
   "vectors": [
     {
       "name": "meshcore_by_sync_word_advert_chat_alice_name_only",

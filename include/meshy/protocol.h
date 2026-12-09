@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
 // meshy/protocol.h — which mesh protocol a frame belongs to, and a way to
 // keep that answer attached to the bytes.
@@ -103,7 +104,7 @@ public:
     // queue they were stored in. Nothing is checked here; the protocol's
     // decoder checks the frame when it is handed one.
     static constexpr TaggedBytes assume(const std::uint8_t* data, std::size_t size) noexcept {
-        return TaggedBytes(data, size);
+        return TaggedBytes(FromAssume{}, data, size);
     }
 
     constexpr const std::uint8_t* data()  const noexcept { return data_; }
@@ -111,8 +112,19 @@ public:
     constexpr bool                empty() const noexcept { return size_ == 0; }
 
 private:
+    // The only constructor that takes bytes, and only assume() can call it.
+    //
+    // Its first parameter is what keeps a braced `{pointer, length}` from
+    // ever being read as a tagged frame. Access is checked after an overload
+    // has been chosen, so a private (pointer, length) constructor would still
+    // take part in choosing, and a call such as
+    //     meshy::meshcore::decode_frame({buf, len}, frame)
+    // would be ambiguous between this type and an untagged span instead of
+    // meaning the span, as it always has.
+    struct FromAssume {};
+
     // A null pointer carries no bytes, whatever length came with it.
-    constexpr TaggedBytes(const std::uint8_t* data, std::size_t size) noexcept
+    constexpr TaggedBytes(FromAssume, const std::uint8_t* data, std::size_t size) noexcept
         : data_(data), size_(data == nullptr ? 0 : size) {}
 
     const std::uint8_t* data_ = nullptr;
