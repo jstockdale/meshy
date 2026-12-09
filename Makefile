@@ -18,7 +18,7 @@ TESTS_BIN := tests/run_vectors
 HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h)
 
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
-        meshcore-check meshcore-mutation \
+        meshcore-check meshcore-mutation kestrel-check \
         test-openssl cross-backend mutation-openssl openssl-check third-party \
         cmake-deps
 
@@ -36,7 +36,8 @@ examples: \
 	examples/build/02_build_text_broadcast \
 	examples/build/03_session_round_trip \
 	examples/build/04_relay \
-	examples/build/05_two_protocols
+	examples/build/05_two_protocols \
+	examples/build/06_three_protocols
 
 examples/build/%: examples/%.cpp $(HEADERS)
 	@mkdir -p examples/build
@@ -59,7 +60,7 @@ headers:
 # Everything above plus the vectors. Use before opening a pull request.
 # meshcore-check is part of it when the MeshCore side can be built here
 # (cmake and OpenSSL development files present); see below.
-check: test headers tamper mutation fuzz-replay third-party cmake-deps openssl-check meshcore-check
+check: test headers tamper mutation fuzz-replay third-party cmake-deps openssl-check meshcore-check kestrel-check
 
 # Vendored code is byte for byte what its project released.
 third-party:
@@ -153,6 +154,14 @@ meshcore-mutation:
 	    echo "meshcore-mutation: the mbedTLS backend's Ed25519 glue was not run (set MBEDTLS_DIR to an mbedTLS 3.x prefix)"; \
 	fi
 
+KESTREL_BUILD ?= build-kestrel
+kestrel-check:
+	@if ! command -v cmake >/dev/null 2>&1; then \
+	    echo "kestrel-check: SKIPPED, cmake not found"; \
+	else \
+	    tests/kestrel/build-matrix.sh $(KESTREL_BUILD); \
+	fi
+
 FUZZ_CXX     ?= clang++
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS   := -std=c++17 -g -O1 -fno-omit-frame-pointer -fno-sanitize-recover=all
@@ -176,4 +185,4 @@ fuzz-replay: tests/build/fuzz_replay
 
 clean:
 	rm -f $(TESTS_BIN)
-	rm -rf examples/build tests/build $(MESHCORE_BUILD) $(MESHCORE_BUILD)-mutation $(MESHCORE_BUILD)-mutation-mbedtls
+	rm -rf examples/build tests/build $(MESHCORE_BUILD) $(MESHCORE_BUILD)-mutation $(MESHCORE_BUILD)-mutation-mbedtls $(KESTREL_BUILD)

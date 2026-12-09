@@ -301,7 +301,7 @@ static const uint8_t kBytes[20] = { 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 2, 0, 0,
 CPP
 tag_case() {   # <label> <must: compile|fail> <body of main>
     local label=$1 must=$2 body=$3
-    printf '#include "tag_common.h"\nint main() {\n    MeshSession session;\n    session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1);\n    MeshRxResult rx{};\n    MeshRxPacket pkt{};\n    meshy::meshcore::Frame frame;\n    meshy::MeshtasticBytes mt = meshy::MeshtasticBytes::assume(kBytes, sizeof(kBytes));\n    meshy::MeshCoreBytes mc = meshy::MeshCoreBytes::assume(kBytes, sizeof(kBytes));\n    (void)session; (void)rx; (void)pkt; (void)frame; (void)mt; (void)mc;\n    %s\n    return 0;\n}\n' "$body" > "$work/tag.cpp"
+    printf '#include "tag_common.h"\nint main() {\n    MeshSession session;\n    session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1);\n    MeshRxResult rx{};\n    MeshRxPacket pkt{};\n    meshy::meshcore::Frame frame;\n    meshy::kestrel::Frame kframe;\n    meshy::MeshtasticBytes mt = meshy::MeshtasticBytes::assume(kBytes, sizeof(kBytes));\n    meshy::MeshCoreBytes mc = meshy::MeshCoreBytes::assume(kBytes, sizeof(kBytes));\n    meshy::KestrelBytes ks = meshy::KestrelBytes::assume(kBytes, sizeof(kBytes));\n    (void)session; (void)rx; (void)pkt; (void)frame; (void)kframe; (void)mt; (void)mc; (void)ks;\n    %s\n    return 0;\n}\n' "$body" > "$work/tag.cpp"
     if out=$($CXX -std=$STD $WARN -I "$INC" -I "$work" "$work/tag.cpp" -o "$work/tag" $LIBS 2>&1); then
         if [[ $must == compile ]]; then
             if "$work/tag"; then ok "$label"; else bad "$label" "compiled but exited non-zero"; fi
@@ -346,6 +346,16 @@ tag_case "a tag is not made from a pointer and a length without saying assume" f
     'meshy::MeshCoreBytes direct(kBytes, sizeof(kBytes)); (void)direct;'
 tag_case "a tag does not decay to a raw pointer" fail \
     'const uint8_t* raw = mc; (void)raw;'
+tag_case "Kestrel frame reaches the Kestrel decoder" compile \
+    'meshy::kestrel::decode_frame(ks, kframe);'
+tag_case "Kestrel frame into MeshSession::processRx does not compile" fail \
+    'session.processRx(ks, -60.0f, 5.0f, &rx);'
+tag_case "Kestrel frame into meshcore::decode_frame does not compile" fail \
+    'meshy::meshcore::decode_frame(ks, frame);'
+tag_case "Meshtastic frame into kestrel::decode_frame does not compile" fail \
+    'meshy::kestrel::decode_frame(mt, kframe);'
+tag_case "MeshCore frame into kestrel::decode_frame does not compile" fail \
+    'meshy::kestrel::decode_frame(mc, kframe);'
 
 # 10: OpenSSL as the crypto library.
 if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $CXX -x c++ -fsyntax-only - 2>/dev/null; then

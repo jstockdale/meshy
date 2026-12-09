@@ -299,6 +299,18 @@ jobs:
           # script's header explains is equivalent.
           python3 tests/meshcore/mutation_check.py "$RUNNER_TEMP/meshcore-mutation"
 
+  kestrel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang make cmake libssl-dev libmbedtls-dev
+      - name: Build and test every Kestrel backend configuration
+        run: CLANGXX=clang++ tests/kestrel/build-matrix.sh "$RUNNER_TEMP/kestrel"
+
   cmake:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -407,6 +419,7 @@ jobs:
                       tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py \
                       tests/meshcore/*.cpp tests/meshcore/*.h tests/meshcore/*.py tests/meshcore/*.sh \
                       tests/meshcore/scripts/*.py tests/meshcore/fuzz/*.cpp tests/meshcore/reproducers/*.cpp \
+                      tests/kestrel/*.cpp tests/kestrel/*.sh examples/kestrel/*.cpp \
                       tools/meshcore/mc_inspect/*.cpp tools/meshcore/mc_inspect/*.h \
                       tools/meshcore/meshy_meshcore_sdr/meshy_meshcore_sdr/*.py || true)
           if [ -n "$missing" ]; then echo "missing SPDX line:"; echo "$missing"; exit 1; fi
