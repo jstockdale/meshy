@@ -15,11 +15,18 @@ reference. That part is under way: a T3-S3 running
 `tests/device/t3_s3_radio` has received 217 frames from a live network,
 both decoders agree on every one, and the signatures on its 17 ADVERTs
 verify ([../VALIDATION.md](../VALIDATION.md)). That covers the envelope
-and the ADVERT. What is needed next is frames whose keys we hold, so that
-the encrypted payloads are compared too: a stock device set to known
-channel keys, or a network whose public channel key is known. The SDR
-listener in `tools/meshcore/` receives strong signals correctly and was
-not sensitive enough for that network from where it stood.
+and the ADVERT, and since 2026-12-09 the channel encryption: four group
+messages on the public channel, whose key is in the specification
+author's pack, decrypt and parse as specified. What is needed next is
+frames between two nodes whose keys we hold, so that PAIR-ENC and
+ANON-ENC are compared too: a stock device paired with a test identity.
+The SDR listener in `tools/meshcore/` receives strong signals correctly
+and was not sensitive enough for that network from where it stood.
+
+Seven of the 198 encrypted-type frames in that capture have a length the
+specification does not allow and cannot be read
+([CORRECTIONS.md](CORRECTIONS.md)). The answer to that question may add
+work here.
 
 Then transmit. One ADVERT has been sent on a network and confirmed on the
 air by an SDR; whether a device took it in is not known, and that run

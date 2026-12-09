@@ -11,12 +11,270 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are four entries, newest first: the [SDR and T3-S3 checks of
+There are five entries, newest first: [three sides on the T3-S3,
+2026-12-09](#three-sides-on-the-t3-s3-2026-12-09), which is the first for
+the Kestrel side, the [SDR and T3-S3 checks of
 2026-12-08](#sdr-and-t3-s3-checks-2026-12-08), which are the first for the
 MeshCore side and the first on an ESP32-S3, the [run after the security
 review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## Three sides on the T3-S3, 2026-12-09
+
+The Kestrel side and a change to the T3-S3 firmware's radio handling had
+been merged the day before. This entry is the merged tree on hardware: the
+first run of the Kestrel side on a device, the first Kestrel frames from
+the air, the first encrypted traffic of a MeshCore network read, the
+other two sides run again, and the cause of the deaf receiver of the
+previous entry. **Nothing was transmitted.** Two instruments,
+as before: the LilyGO T3-S3 running the receive-only build of
+`tests/device/t3_s3_radio`, and the RTL-SDR with the tool in
+`tools/meshcore`. The T-Display-P4 took no part.
+
+### Summary
+
+| Check | Result |
+|---|---|
+| ESP-IDF v5.4.1 builds from this tree | esp32p4: the smoke project, the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the smoke project and the T3-S3 firmware three ways (receive-only, with its test transmitter, and as the one-ADVERT build). Eight builds, no warnings. Only the receive-only T3-S3 build was flashed. |
+| T3-S3 start-up, MeshCore side | 12 of 12 known-answer checks, as on 2026-12-08: the backend's five and Ed25519's seven. Public key 14.6 ms, sign 29.2 ms, verify 45.4 ms. |
+| **T3-S3 start-up, Kestrel side: its first run on a device** | **18 of 18 known-answer checks**, every expected value taken by the build from the specification's vector packs: both identities' keys and node ids from their seeds, and one seed for both key pairs refused; the pack's beacon verified, and built on the board byte for byte; its three invalid beacons refused; both Noise_IK messages read, and written byte for byte; the pack's verification code and handshake hash on both sides; its three direct messages decrypted, the third across a DH ratchet step, and encrypted on the board to the pack's bytes; the first and the third refused when offered again; its ACK receipt verified; in group Mode A the pack's frame decrypted and a member's forgery refused, in Mode B the pack's frame decrypted and refused the second time. Monocypher backend. Identity 46.7 ms, beacon verify 45.6 ms, beacon build 30.4 ms, the four handshake operations 330 ms together, three direct messages decrypted in 35 ms; about 2.8 kB of stack beyond what the MeshCore checks had used. |
+| **The Kestrel default radio setting, 906.875 MHz 250 kHz SF9, sync word 0x56: three listens** | **101 frames with a good CRC** in about eleven minutes (14 in 2 minutes, 37 in 3.4, 50 in 6) and 4 with a CRC error. All 101 are identity beacons, and **all 101 signatures verify on the board**. They are 44 different beacons from three nodes, each heard one to three times. There turned out to be three Kestrel nodes within a few metres, which this session did not set up and knew nothing of. See "Kestrel frames from the air". |
+| The same setting, T3-S3 and SDR together, 205 s | T3-S3: 37 frames, no CRC error. SDR (tuner gain 10 dB): 23 with a good CRC and 3 with a bad one; it read the sync word as 0x56 on 21 of the 23 and as 0x66 on 2. 21 frames are the same bytes on both receivers; the SDR's 23 are 14 different packets, all 14 of which the T3-S3 also heard. All 23 verify on the desktop. |
+| Those Kestrel frames through meshy on the desktop | every frame decodes and every beacon verifies with Monocypher and with OpenSSL; the device's verdict and the desktop's agree on every frame; in every one the node id is the hash of the signing key and the metadata is deterministic CBOR |
+| The front door on live frames of all three protocols | told the sync word: 21 of 21 Meshtastic, 216 of 217 MeshCore (the other is the frame of 2026-12-08 that no decoder accepts) and 37 of 37 Kestrel named and well formed. From the bytes alone: the 21 Meshtastic frames are named Meshtastic, none fitting another framing, so adding a third protocol did not make any of them ambiguous; the 216 MeshCore frames also fit the Meshtastic framing and the 37 Kestrel frames fit all three, and `identify` says `ambiguous()` for each, as documented. The sync word is what tells these protocols apart. |
+| The live Meshtastic channel, 913.125 MHz 250 kHz SF9, 300 s | 21 frames with a good CRC, no CRC error; 18 decrypted on the default channel, 3 on other channels; device and desktop agree on all 21 (0 `MESH` lines differ); 14 relay frames identical byte for byte; no relay decision breaks the rule; `processRx` median 554 us, maximum 856 us |
+| The US MeshCore setting, 910.525 MHz 62.5 kHz SF7, 46 minutes over three runs | 78 frames with a good CRC and 64 with a CRC error; all 78 well formed; 12 ADVERTs, every signature valid on the board (45.5 to 46.9 ms each). Every good frame arrived at -91 or -92 dBm with an SNR of -9.75 to -7.25 dB, median -8.5, which is the edge of what SF7 can be received at and is why nearly half failed their CRC. On 2026-12-08 the median was -3.5 dB and 2 frames in 156 failed. Why the same network came in 5 dB worse was not established. Twelve of the frames were group messages, none on the public channel, so the board's own `# GRP_DEC` check had nothing to try. |
+| Group messages on the public channel, in the 2026-12-08 capture, on the desktop | 53 of the 217 frames are GRP_TXT; 5 carry the public channel's hash byte; **4 verify, decrypt and parse** as the specification lays out a group text message (type 0, a timestamp within a day of the capture, a printable body with the `name: text` separator); the fifth fails the MAC. The first encrypted traffic from real MeshCore devices this side has read. The key is the public channel's, from the specification author's pack. A program that prints counts did the reading; the text was not kept. |
+| Lengths of the encrypted frames in that capture | 198 of the 217 are of types whose payload the specification gives a fixed header and whole 16-byte blocks. 191 have such a length. **7 do not** (5 GRP_TXT, 1 PATH, 1 REQ), and the envelope decoders refuse them. A question for the specification's author, recorded in `docs/meshcore/CORRECTIONS.md`; no code changed. |
+| **Why the receiver goes deaf** | It is driven deaf by transmitters a few metres away on other frequencies, and does not recover when they stop. With the SDR timing the three Kestrel nodes' transmissions, 3.65 MHz from where the board was listening, **24 of 25 of them were followed by the board's receiver going deaf**, about 0.4 s after each began; they account for 38 of the 52 deaf events in that run, where chance would give 5. A Meshtastic relay arriving at -33 dBm, 2.6 MHz the other way, did the same **24 times in 24**. Between them they account for about all of the deaf events. See "What makes the receiver go deaf". |
+| The radio's regulator, DC-DC against LDO, on the MeshCore setting | Two runs alternating the two every two minutes with a console key, nine pairs, about 17.5 minutes on each. DC-DC: 262 restarts of a deaf receiver (29.1 a segment, 23 to 35), deaf 7.5% of the time, 25 frames with a good CRC, 31 with a bad one. LDO: 229 (25.4 a segment, 20 to 33), deaf 6.5%, 30 good, 29 bad. The SNR of what was received is the same on both. A small difference against DC-DC, inside the spread between segments. See "The regulator". |
+| The SDR tool with no radio | `doctor` clean; loopback self-test 6 of 6 configurations; its test suite 79 passed, 3 skipped, one more than before: the new test that holds `mc-inspect`'s built-in public channel key to the specification author's pack |
+
+### Setup
+
+| | |
+|---|---|
+| Board | the LilyGO T3-S3 of the previous entry. Its flash was saved before anything was written, as it had been in other use since. |
+| Firmware | `tests/device/t3_s3_radio`, receive-only build, ESP-IDF v5.4.1; mbedTLS backend with Monocypher's Ed25519 for the MeshCore side, Monocypher for the Kestrel side |
+| SDR | the RTL-SDR Blog V4 of the previous entry, 1 MS/s, tuner gain 10 dB for the nearby Kestrel nodes |
+| Decoders on the desktop | meshy from this tree: the Kestrel side on Monocypher and again on OpenSSL 3.5, the MeshCore side on OpenSSL, the Meshtastic-compatible side on mbedtls 3.6 through `tests/device/tools/replay.cpp` |
+| meshy | the three-protocol branch after its merges, 429 of 429 vectors, MeshCore support 0.9.1, Kestrel support 0.1.0 |
+
+### Kestrel frames from the air
+
+Tuned to the profile of RFC-0002 to see that the setting configures and
+stays quiet, the board instead logged a frame within seconds. What was
+heard, over the three listens:
+
+- **Three senders.** Every frame is an identity beacon (frame type 3) of
+  165 to 167 bytes. Three node ids, three signing keys, and in every
+  frame the node id is the hash of the key that signed it.
+- **Every signature verifies**, on the board with Monocypher and on the
+  desktop with Monocypher and with OpenSSL, with no disagreement between
+  device and desktop on any frame: 101 of 101.
+- **They relay each other.** Each node sends a beacon about every 50
+  seconds with the next sequence number, and each beacon is heard up to
+  three times: once with the hop limit it started with (3 of 3) and again
+  with one hop used (2 of 3). The copies differ only in the six header
+  bytes a relay may change, and all of them verify, because the signature
+  covers the rest. That is the mutable and immutable split of RFC-0001
+  seen working on frames this code did not make.
+- **They are close.** -11, -13 and -48 dBm at the board. The SDR, a
+  different receiver with a different demodulator and no meshy code in
+  front of the bytes, heard the same frames and read sync word 0x56.
+
+Whose nodes they are and what software they run was not established from
+the frames, and this session did not put them there. If they run the
+specification's reference implementation, this is the first evidence of
+the Kestrel side agreeing with another implementation, in the receive
+direction and for beacons only. If they run meshy, it is meshy agreeing
+with itself across two devices. The project owner knows which.
+
+The beacons carry their nodes' keys and metadata. They are kept outside
+the repository like every other capture, and only counts are given here.
+
+### What makes the receiver go deaf
+
+The entry of 2026-12-08 found that this board's SX1262, left in
+continuous receive, stops hearing weak signals every few seconds until
+reception is restarted through standby, and said the cause was not
+established. It called the conditions "a busy band". That was a guess,
+and it was wrong. The three Kestrel nodes found today are the main cause.
+
+They arrive at the board at -11 to -13 dBm (one at -48 dBm). The board
+was put on the MeshCore setting, 3.65 MHz higher with a 62.5 kHz filter,
+with a new console key (`x`) that logs every restart with its time, while
+the SDR watched the Kestrel frequency. Each run began with both receivers
+on the Kestrel setting, so that frames both heard would set the two
+clocks against each other; they agreed to within 25 ms over seven
+minutes.
+
+| | First run | Second run |
+|---|---|---|
+| How a Kestrel transmission was found | the SDR tool decoded it | any burst 10 dB above the floor in the raw recording |
+| Time on the MeshCore setting | 360 s | 239 s |
+| Deaf events on the board | 98 | 52 |
+| Kestrel transmissions in that time | 44 seen | 25, each 0.44 to 0.68 s long |
+| of which followed by a deaf event | 41, within 0.2 to 0.8 s of their start | 24 |
+| Deaf events during a transmission or within 0.65 s of its end | | 38 of 52; a random moment is that close 10% of the time |
+
+In the second run the deaf event came 0.3 to 0.5 s after the transmission
+began in 17 cases and 0.5 to 1.0 s after in 18. The firmware declares the
+receiver deaf when the floor has been 8 dB up for 0.3 s, so the floor
+rises as the transmission starts.
+
+What happens, then: a transmitter a few metres away, megahertz off the
+channel, pushes the receiver's floor up 15 dB while it is on the air.
+That much is a receiver being blocked, and the data sheet's figures allow
+for it: blocking immunity of 88 to 90 dB at 1 to 2 MHz, measured for a
+wanted signal 3 dB above sensitivity, and these transmissions are some
+110 dB above this setting's sensitivity. What the data sheet does not
+describe is the rest. The transmission lasts half a second, and the floor
+stays up afterwards: on 2026-12-08, before the firmware had a watchdog, it
+stayed up for minutes, until the radio was taken through standby.
+`SetRx` alone does not bring it back. So one beacon from a neighbour costs
+a receiver that is left alone not half a second but everything after it.
+
+That left a quarter of the deaf events in the second run with no Kestrel
+transmission near them. The Meshtastic listen had shown where to look:
+all 21 of its frames arrived at -32 to -34 dBm, so one relay of that
+network is also close by. A third run put the SDR on the Meshtastic
+channel, 2.6 MHz above the MeshCore setting, in the same way. In 299 s
+the board went deaf 65 times and that relay transmitted 24 times, **and
+all 24 transmissions were followed by a deaf event**, 0.4 to 0.7 s after
+they began in 20 cases. They account for 24 of the 65 (a random moment is
+that close 5% of the time). With the Kestrel nodes' share of about three
+quarters in the run that measured them, the two together cover the deaf
+events; the runs were separate, with one SDR, so the shares are not of
+the same minutes and need not add to exactly one.
+
+The Meshtastic relay settles two things the Kestrel nodes could not. Its
+frames are 0.17 to 0.35 s on the air, shorter than the 0.3 s the firmware
+waits before it declares the receiver deaf and counted from when the
+floor rose. So the floor was still up after the transmission had ended,
+in this run and not only in the earlier day's notes. And it arrives at
+-33 dBm, about 90 dB above the sensitivity the data sheet gives for this
+setting: not an extreme signal, and what a node of ordinary power gives
+from some ten metres away.
+
+Three things follow.
+
+- How often the receiver goes deaf is how often its neighbours transmit.
+  It was 6 times a minute on 2026-12-08 and 13 to 15 today, on the same
+  frequency, and the difference is not the regulator (below).
+- The same transmissions do no harm where they belong. On the Kestrel
+  setting, where they are in the channel and are received as frames, the
+  receiver did not go deaf once in thirteen minutes.
+- A receiver for any of these protocols that shares a desk, a mast or an
+  enclosure with another transmitter needs to restart its receiver, or it
+  will be found "working" and hearing only its neighbour. That includes a
+  gateway with a radio for each network. The watchdog in the test
+  firmware is one way; meshy has no radio driver to put one in.
+
+### The regulator
+
+The firmware that was merged switches the SX1262's supply from its LDO to
+its DC-DC converter at start-up (`SetRegulatorMode`, data sheet section
+13.1.4), as part of a change to how the board returns to receive after
+transmitting. The first listen with it, ten minutes on the MeshCore
+setting, restarted a deaf receiver 147 times and was deaf 7.3% of the
+time, against 3% on 2026-12-08. To see whether the regulator was why, the
+firmware was given a key (`g`) that switches it while running, and the
+MeshCore setting was listened to with the two alternating every two
+minutes: three pairs, then six more.
+
+| | DC-DC | LDO |
+|---|---|---|
+| Segments of about 117 s | 9 | 9 |
+| Restarts of a deaf receiver | 262 | 229 |
+| per segment: mean, and range | 29.1, 23 to 35 | 25.4, 20 to 33 |
+| Time deaf | 79.0 s, 7.5% | 68.7 s, 6.5% |
+| Frames with a good CRC | 25 | 30 |
+| Frames with a CRC error | 31 | 29 |
+| Median SNR of the good frames | -8.75 dB | -8.5 dB |
+
+Taking each DC-DC segment with the LDO segment after it, DC-DC had more
+restarts in 6 pairs, the same number in 2 and fewer in 1, by 3.7 on
+average. Taking each with the LDO segment before it, more in 4 and fewer
+in 3.
+
+What that says: the regulator is not why the receiver went deaf more
+often than the day before. On LDO it did so just as much more; the
+neighbours were transmitting more often. There is a small
+difference against DC-DC, about one restart more every half minute and one
+percentage point more time deaf, and it is not much larger than the
+difference between two segments on the same regulator. Frames received
+and their SNR do not differ. So the merged setting was left as it is.
+What it was for, the turn-round after a transmission, was not tested
+here, because nothing was transmitted.
+
+The same thing shows at 250 kHz. On the Meshtastic channel, 6.25 MHz from
+the Kestrel nodes, the floor stepped from -86.3 to -71 dBm, the same
+15 dB as on the narrow setting, 48 times in five minutes (4.8% of the
+time deaf), which is about how often those nodes transmit.
+
+The merged change also restarts reception when the floor sits above
+-82 dBm and steady for three blocks, for a receiver that was already deaf
+when the floor was first learned. That did not fire on any setting here:
+the highest floor was -85.8 dBm. It is a fixed level, and the floor rises
+with bandwidth: there are 10 dB between it and this board's floor at
+62.5 kHz, 4 dB at 250 kHz, and by the same arithmetic about 1 dB at
+500 kHz, which no setting in the firmware's table uses. Where the band is
+louder than that, the firmware would restart reception about twice a
+second for nothing.
+
+### What these checks do not show
+
+- **Nothing was transmitted, on any protocol.** Every result here is in
+  the receive direction.
+- **Kestrel: beacons only, and from nodes of unknown software.** No direct
+  message, group frame, receipt or link probe was heard, so the session
+  and group code has met only the specification's vectors, on the desktop
+  and on the board. Nothing of ours has been sent as Kestrel.
+- **MeshCore: one kind of encrypted payload.** Group messages on the
+  public channel decrypt. Messages between two nodes and anonymous
+  requests have not been compared with a real device, for want of keys.
+  Seven frames cannot be read at all, and why is not known.
+- **The board's own public-channel check found nothing to try.** The four
+  decryptions were done on the desktop from the earlier capture. In about
+  46 minutes on the MeshCore setting that night the board heard 78 frames,
+  12 of them group messages, none on the public channel, so it never
+  printed a `# GRP_DEC` line. The check on the board is the same library
+  call as on the desktop and has not been seen to succeed there.
+- **Why the receiver does not recover** after a strong transmission ends
+  is not known, only that it does not, and what brings it back. Whether
+  other SX1262 boards do the same has not been tried: one board, one
+  module.
+- **Nothing ran on the ESP32-P4.** Its sniffer now carries the receiver
+  watchdog, the ADVERT check, the public-channel check and the DC-DC
+  setting, all written on the T3-S3 and none of it run on the P4.
+- The Meshtastic-compatible side was received on the T3-S3, not
+  transmitted from it.
+
+### Privacy
+
+As before: the logs and per-frame files are outside the repository, and
+the figures above are counts and signal measurements. No node is
+identified and no message is quoted. The group messages that were
+decrypted were counted and checked for their shape, and their text was
+neither printed nor stored.
+
+### Reproducing this
+
+```sh
+cd tests/device/t3_s3_radio && idf.py set-target esp32s3 && idf.py -p PORT flash
+KEYS="6:k" python ../tools/capture.py PORT kestrel.log 300      # the # KAT kestrel lines, then the Kestrel setting
+KEYS="6:m" python ../tools/capture.py PORT mt.log 300           # then replay and analyze.py, as in tests/device/README.md
+KEYS="6:2,126:g,246:g,366:g" python ../tools/capture.py PORT regulator.log 490   # two minutes on each regulator, twice
+KEYS="6:k,66:2,67:x" python ../tools/capture.py PORT deaf.log 340   # a minute with the SDR's frequency, then every restart logged
+meshy-meshcore-sdr listen --rtl-sdr --frequency 906875000 --bandwidth 250k --sf 9 \
+    --gain 10 --max-runtime 200 --no-plaintext --jsonl kestrel-sdr.jsonl
+```
+
+The SDR tool decodes what it hears as MeshCore, which Kestrel frames are
+not; what it is used for here is its record of each frame's bytes and
+sync word.
 
 ## SDR and T3-S3 checks, 2026-12-08
 
@@ -234,7 +492,8 @@ not interrupted. `capture.py` does not reconnect after such a drop.
   else has been.
 - Nothing ran on the ESP32-P4 in this entry.
 - Why the receiver goes deaf is not established, only how to see it and
-  how to recover.
+  how to recover. (It was found the next day: "What makes the receiver
+  go deaf" in the entry above.)
 - The Meshtastic-compatible side was received on the T3-S3, not
   transmitted from it.
 

@@ -684,7 +684,8 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
 19. **The receiver watchdog is in the test firmware, not in meshy.** An
     SX1262 in continuous receive on a busy band goes deaf every few
     seconds until reception is restarted through standby
-    (`docs/VALIDATION.md`, "The receiver that went deaf"). meshy has no
+    (`docs/VALIDATION.md`, "The receiver that went deaf"; "a busy band"
+    was a guess, corrected in the 2026-12-09 section below). meshy has no
     radio driver, so there is nowhere in the library for the cure to go;
     it is in `tests/device/t3_s3_radio` and described in
     `tests/device/README.md` for anyone writing a driver. The first
@@ -725,6 +726,175 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
   Each transmission needs the owner's go.
 - **The T-Display-P4 firmware has no receiver watchdog.** It uses the same
   radio and should be assumed to go deaf the same way.
+
+## Three sides, after the merges (2026-12-09, after 1.0.1)
+
+A third side came in: Kestrel v1, written by another agent, reviewed here
+before it was merged (ten findings, all fixed first) and merged together
+with a change to the T3-S3 firmware's radio handling and public-channel
+tooling for the MeshCore side. This pass checked the merged tree, ran it
+on hardware and tidied what the merges left. **429 of 429 conformance
+vectors pass.** What ran and what it showed is in
+[docs/VALIDATION.md](docs/VALIDATION.md).
+
+### What the merges left to tidy
+
+- **None of it is on `main`.** The three pull requests were merged into
+  the integration branch, `claude/multi-protocol`, which has no pull
+  request into `main` yet. `main` is where it was on 2026-12-07.
+- **The README rework was stranded.** Its pull request was based on the
+  Kestrel branch and was merged into that branch half a minute after the
+  Kestrel branch had itself been merged, so it reached nothing. It is
+  re-landed here unchanged, and then edited.
+- **The firmware gained a compiler warning**, an unused function in its
+  receive-only build. ESP-IDF does not make that one an error, so CI
+  passed; the device builds had been free of warnings and are again.
+- **Documents that did not know of a third side**: this file, the
+  roadmap, `CLAUDE.md`, `CONTRIBUTING.md`, the third-party notices, the
+  device README, and a build command in the MeshCore status file whose
+  test count the Kestrel tests had changed.
+
+### Decisions made in this pass
+
+1. **The Kestrel vector packs are third-party files and are recorded as
+   such.** They were in the tree with a README that named their source.
+   They now have what vendored code has: the commit they were compared
+   with, the SHA-256 of each, a check in `tests/check_third_party.sh`
+   that fails on any difference, and an entry in
+   `THIRD_PARTY_NOTICES.md` with their licence (Apache-2.0 or MIT). The
+   six in the tree are byte for byte the specification repository's. That
+   repository has nine; the three not here test parts the Kestrel side
+   does not implement, and the documents now say "six of nine" where they
+   said "the six".
+
+2. **The Kestrel mutations run.** Eight entries in
+   `tests/mutation_check.py` take one security check each out of the
+   Kestrel side. Nothing ran them: not `make check`, not CI. `make
+   kestrel-check` and the `kestrel` job now do, after the build matrix.
+   All eight are caught.
+
+3. **The MeshCore matrix builds without the Kestrel side.** With Kestrel
+   built by default, every MeshCore configuration also built it and ran
+   its two tests, so the matrix's counts (31, 31, 20, 31, 31) became 33,
+   33, 22, 33, 33 and no longer meant what `docs/meshcore/STATUS.md` says
+   they mean. The matrix and the MeshCore mutation check pass
+   `-DMESHY_BUILD_KESTREL=OFF`; the Kestrel matrix is where that side is
+   built every way. The two documented commands say the same.
+
+4. **A rule for Kestrel's sources, and for the next protocol's, in
+   `CLAUDE.md`.** Kestrel's specification is public and permissively
+   licensed, so there is no wall as there is for Meshtastic and MeshCore;
+   what holds is that its packs are kept as received and that code from
+   its repository is not retyped into meshy. The paragraph is this pass's
+   reading of the situation and is the owner's to confirm. A second
+   paragraph says that a further protocol gets its rule before any work
+   starts, because Reticulum is planned and the rule of an existing side
+   should not be assumed to carry over.
+
+5. **One T3-S3 firmware carries all three sides.** It compiles the
+   Kestrel side with Monocypher, runs 18 known-answer checks at start-up,
+   and has a Kestrel tuning (key `k`) on which it decodes frames and
+   verifies beacons. The expected values are generated from the
+   specification's packs when the firmware is built
+   (`make_kestrel_kat.py`), as the MeshCore test frames already were;
+   none is typed in. It has no code that sends a Kestrel frame. Two of
+   the checks say something the packs do not spell out: offered again,
+   the first direct message is refused as `UnknownDhGeneration`, because
+   a DH step has since retired its generation, and the third as
+   `ReplayOrMissingKey`. Both are refusals; the firmware pins which.
+
+6. **The public channel's key comes from the specification author's pack,
+   not from a typed constant.** The merged change typed the 16 bytes into
+   both device firmwares and `mc-inspect`, with a note that they came
+   from MeshCore's user documentation. The same key is the `public`
+   fixture channel of the author's synthetic pack, which the T3-S3 build
+   already reads. Both firmwares now take it from the pack at build time
+   (the sniffer through `make_public_channel.py`, which also hands the
+   firmware the hash byte the pack states, to check on the device), and a
+   test holds `mc-inspect`'s copy to the pack and fails if one byte of it
+   changes. The outside-sources row in `docs/meshcore/CORRECTIONS.md`
+   stays, as the record of what was read.
+
+7. **Seven frames of the wrong length are an observation, not a change.**
+   Reading the 2026-12-08 capture with that key showed four group
+   messages that decrypt and parse as specified, and seven frames (of 198
+   that carry ciphertext) whose payload length the specification does not
+   allow for their type. They are tabulated in
+   `docs/meshcore/CORRECTIONS.md` with what was checked and the question
+   for the specification's author, which has not been sent. The decoders
+   still refuse them. Guessing at a layout that would read them is what
+   the cleanroom rule exists to prevent.
+
+8. **The radio's regulator is left as merged, with a switch to compare.**
+   The merged firmware runs the SX1262 from its DC-DC converter, where it
+   had run from its LDO. Its first listen showed the receiver going deaf
+   more than twice as often as the day before, so the firmware got a key
+   (`g`) that switches the regulator while it runs, and the two were
+   compared in alternating two-minute segments: over nine pairs, 29.1
+   restarts a segment on DC-DC and 25.4 on LDO, with frames received and
+   their SNR alike. The regulator is not the cause of the rise, which is
+   there on both; the difference against DC-DC is small and inside the
+   spread between segments. That does not justify undoing another
+   author's choice, whose purpose (the turn-round after a transmission)
+   was not tested here. Two cautions are recorded for whoever runs it
+   next: the same setting was copied into the T-Display-P4 sniffer, where
+   it has never run and where the firmware that has run leaves the
+   regulator alone; and the merged "high floor" restart uses a fixed
+   -82 dBm, which is 4 dB above this board's floor at 250 kHz and would
+   be about 1 dB above it at 500 kHz, so a wider setting or a louder
+   band would trip it continually.
+
+9. **The deaf receiver has a cause, and the earlier account of it is
+   corrected.** The 2026-12-08 pass found that the T3-S3's SX1262 goes
+   deaf in continuous receive, wrote a watchdog, and recorded the cause
+   as unknown and the conditions as "a busy band". The rate of deaf
+   events turned out to match the rate at which the Kestrel nodes on the
+   same bench transmit, so the firmware got a key (`x`) that logs every
+   restart with its time and the SDR timed the neighbours: 24 of 25
+   Kestrel transmissions, 3.65 MHz from the receiver's channel, and 24
+   of 24 transmissions of a Meshtastic relay 2.6 MHz from it and
+   arriving at only -33 dBm, were each followed by a deaf event, and the
+   floor stays up after the transmission has ended. The device README,
+   `CLAUDE.md` and the changelog said "busy band" and now say what was
+   measured; the dated entry in the validation record is left as written
+   with a pointer forward. Why the chip does not recover is still not
+   known, and one board is all that has been tried. It matters beyond the
+   test bench: a gateway with a radio for each network has its own
+   transmitters closer than these were, which the roadmap now says.
+
+### What was run
+
+| | Result |
+|---|---|
+| `make check` with clang and mbedTLS 3 as well | exit 0. 429 vectors on mbedtls and on OpenSSL; 66 header checks; tamper sweep 0 unchecked expectations; 103 of 103 mutations and 13 of 13 of the OpenSSL branches caught; fuzz corpus replay clean; third-party files as released; the Python-free CMake build 9 of 9; the two crypto libraries disagreeing on none of 2,859 cases; MeshCore matrix 31, 31, 20, 31, 31 with no warnings and its 29 reproducers; Kestrel matrix seven configurations, then 8 of 8 mutations caught |
+| `make meshcore-mutation` with the mbedTLS glue | every rule and crypto-result check removed in turn, and the 12 Ed25519 glue mutations: none survives that is not on the documented list |
+| CI's hygiene steps, run here | no upstream identifiers; an SPDX line on every source file; the rename codemod a no-op and its 23 fixture tests passing; 41 cleanroom-hook tests passing; third-party files as released |
+| The specification's Kestrel packs against the tree's copies | six of six identical; the other three of the nine are not in the tree |
+| A build on OpenSSL alone (all three backend options `OPENSSL`) | no Monocypher compiled, 34 of 34 tests, only libcrypto linked |
+| ESP-IDF v5.4.1 | eight builds for esp32p4 and esp32s3, no warnings |
+| The SDR tool's suite | 79 passed, 3 skipped; self-test 6 of 6 |
+| On the T3-S3 and the RTL-SDR, receive only | Kestrel known answers 18 of 18 on the device; 101 Kestrel beacons from three nearby nodes received and every one verified, with a second receiver agreeing byte for byte; 21 live Meshtastic frames with device and desktop agreeing; 12 MeshCore ADVERTs verified on the board; the regulator compared over nine pairs of segments; the receiver's deaf events timed against its neighbours' transmissions in three runs. [docs/VALIDATION.md](docs/VALIDATION.md). |
+
+### Not done, and why
+
+- **Nothing was transmitted.** Each transmission needs the owner's go, and
+  none was asked for in this pass. The Kestrel side has therefore been
+  shown to read real beacons and has sent nothing; the on-network ADVERT
+  of 2026-12-08 has not been repeated.
+- **What the three Kestrel nodes run is not known here.** The claim that
+  can be made from receiving them depends on it; see the validation
+  entry.
+- **The T-Display-P4 was not used.** Its sniffer builds. The additions it
+  received in the merge (watchdog, ADVERT and public-channel checks, the
+  DC-DC setting) have never run on that board, and the firmware that has
+  run there leaves the regulator alone.
+- **PAIR-ENC and ANON-ENC against a real device**: no keys.
+- **The questions for the MeshCore specification's author are unsent**:
+  Round 5, the frame with header byte 0xF8, and now the seven frames of
+  the wrong length. They go through the owner.
+- **The Kestrel side has no documents of its own**, no mutation for the
+  rule that a failed send leaves a session unchanged, and no fuzzing of
+  its beacon, session or group paths. These are in the roadmap.
 
 ## Version labels in the docs (2026-12-01)
 

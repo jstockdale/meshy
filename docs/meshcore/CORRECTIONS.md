@@ -282,6 +282,91 @@ implementation, sent once on that setting with the project owner's
 agreement. An SDR received it and the reference parser accepts it. No
 device is known to have received it.
 
+### The public channel, read from that capture (2026-12-09)
+
+The paragraph above was true when written and is no longer the whole of
+it. One channel key was at hand all along: the public channel's, which
+is in Agent A's synthetic pack (`fixtures/channels/public/psk_hex`, used
+by its vectors 20 and 21) and in `meshcore_synth.py`. It hashes to 0x11
+under section 12.2. The same 217 frames were read again with it, on the
+desktop, by a program that prints counts and no content:
+
+- 53 of the frames are GRP_TXT. 5 carry the hash byte 0x11.
+- 4 of the 5 verify under the MAC of sections 3 and 12.3 and decrypt. The
+  fifth does not verify: another channel whose key hashes to the same
+  byte (section 12.2 expects such collisions), or a frame damaged in a
+  way the LoRa CRC missed. Which, cannot be told.
+- All 4 parse as the plaintext of sections 11.5 and 11.8: text type 0, a
+  timestamp within a day of the capture, a body with no control bytes
+  and the `name: text` separator.
+
+So CHAN-ENC, the channel-key derivation of section 12 and the GRP_TXT
+plaintext have now been compared with what real devices send, in the
+receive direction, and agree. It is the first encrypted thing on this
+side to be checked against anything but Agent A's own vectors. No change
+follows. PAIR-ENC and ANON-ENC are where they were: no key, no
+comparison. The plaintext was not kept and none of it is a test vector,
+for the reason given above.
+
+The device firmware does the same on its own since 2026-12-09
+(`# GRP_DEC` lines, which carry a status, a length and a timestamp and
+never the text), and `mc-inspect` has a `channel_public` command. The
+change that added them took the key from MeshCore's public user
+documentation and recorded it in the table below as an operating
+parameter. That is within the rule, and the row stands as the record of
+what was read; the key did not need an outside source, and nothing else
+was taken from that page.
+
+### Seven frames of a length the specification does not allow (2026-12-09)
+
+The same reading turned up something that is not a confirmation. Section
+11.1 gives each encrypted payload a fixed header and a ciphertext that is
+a whole number of 16-byte blocks: 3 bytes for CHAN-ENC, 4 for PAIR-ENC,
+35 for ANON-ENC. Of the 217 frames, 198 are of types that carry one.
+191 have such a length. 7 do not:
+
+| Type | Frame | Path (hops × hash size) | Payload | Payload mod 16 | Expected |
+|---|---|---|---|---|---|
+| GRP_TXT | 138 | 22 × 1 | 114 | 2 | 3 |
+| GRP_TXT | 149 | 33 × 1 | 114 | 2 | 3 |
+| GRP_TXT | 71 | 26 × 2 | 17 | 1 | 3 |
+| GRP_TXT | 54 | 15 × 1 | 37 | 5 | 3 |
+| GRP_TXT | 134 | 8 × 2 | 116 | 4 | 3 |
+| PATH | 46 | 5 × 3 | 29 | 13 | 4 |
+| REQ | 31 | 11 × 1 | 18 | 2 | 4 |
+
+What was checked about them, all from the bytes and the specification:
+
+- Each arrived with a good LoRa CRC, and each frame's length is exactly
+  header, path-length byte, path and payload as section 6 lays them out.
+  This implementation and Agent A's reference parser read the same
+  envelope from each. Neither looks inside the payload at that stage.
+- All seven are flood-routed, payload version 0, and seven different
+  payloads: none is a second copy of another.
+- The first payload byte of the five GRP_TXT frames (the channel hash,
+  if the layout is section 11.1's) takes four values, and none of them
+  appears on any of the 48 GRP_TXT frames of an allowed length, which
+  between them carry nine.
+- No other place in any of the five where a payload could start verifies
+  under the public channel's key.
+- Their paths are long: 11 to 52 bytes, where the median of the other 191
+  is 10. Seven is too few to make much of that.
+
+What this implementation does with them: `decode_chan_enc_envelope` and
+`decode_pair_enc_envelope` return `MalformedFrame`, so an application is
+told the frame is not one it can read, and the forwarders, which do not
+look inside an encrypted payload, would relay each as it arrived. Real
+relays evidently did the same, 5 to 33 times.
+
+The question for Agent A, which has not been sent: is there a form of
+GRP_TXT, PATH or REQ on the air whose payload is not a section 11.1
+header and whole blocks (another cipher mode, bytes outside the
+ciphertext, a layout the header's version bits do not announce), or a
+path field that is not `hop_count × hash_size` bytes long, which would
+put the payload somewhere else? Until it is answered nothing changes: an
+observation is not a specification, and seven frames that cannot be read
+are not a reason to guess at what would read them.
+
 ### Sources consulted outside Agent A's documents
 
 Recorded so the cleanroom claim can be checked.

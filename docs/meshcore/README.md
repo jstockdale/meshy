@@ -14,11 +14,12 @@ from meshy's root. To tell its frames from another side's, see
 - **Status**: 0.9.1, a pre-release for testing. All 55 conformance
   vectors pass on both backends. It reads the frames of a live MeshCore
   network as the reference parser does (216 of 216 that either accepts)
-  and verifies the signatures on that network's ADVERTs, and it has sent
-  one ADVERT there, which an SDR confirmed on the air. **It has not yet
-  exchanged a packet with a real MeshCore device**: nothing encrypted of
-  theirs has been decrypted, and nothing of ours is known to have been
-  received by one. 1.0.0 follows that.
+  verifies the signatures on that network's ADVERTs and decrypts group
+  messages on its public channel, and it has sent one ADVERT there, which
+  an SDR confirmed on the air. **It has not yet exchanged a packet with a
+  real MeshCore device**: nothing of ours is known to have been received
+  by one, and of theirs only public-channel messages have been decrypted.
+  1.0.0 follows that.
   See [STATUS.md](STATUS.md).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Linux builds (g++ 13, clang 18)
   are supported for development and testing.
@@ -59,14 +60,16 @@ make meshcore-check        # every configuration, then the reproducers
 or one configuration by hand:
 
 ```sh
-cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON \
-      -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL
+cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_KESTREL=OFF \
+      -DMESHY_BUILD_MESHCORE=ON -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 `MESHY_BUILD_TESTS=OFF` leaves out the Meshtastic-compatible side's vector
-runner, which `make test` runs.
+runner, which `make test` runs, and `MESHY_BUILD_KESTREL=OFF` the Kestrel
+side and its two tests, which `make kestrel-check` runs. What is left is
+this side's 31.
 
 The tests need Python 3 (standard library only) to generate their vector
 headers. Four optional checks run the spec author's Python reference and

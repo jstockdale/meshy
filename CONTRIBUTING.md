@@ -45,6 +45,26 @@ The files in `tests/meshcore/vectors/` that came from the specification's
 author are kept as received. Do not edit them, reformat them or add
 licence headers to them.
 
+### The Kestrel side is a different case
+
+Kestrel is specified in the open. Its RFCs and vector packs are at
+<https://github.com/kitchensinklabs/kestrel> under Apache-2.0 or MIT, and
+the Kestrel side is written to them. There is no wall: read them. Two
+rules do apply.
+
+- The six vector packs in `tests/kestrel/vectors/` are that project's
+  files, kept as received. Do not edit them. To take a newer one, replace
+  the whole file and update the hash recorded in that directory's README;
+  `tests/check_third_party.sh` fails otherwise.
+- Code from that repository is someone else's work under its own licence.
+  It does not come into meshy by being retyped or translated. Bringing any
+  in is vendoring: rule 4 above applies, it goes in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and it is discussed in
+  an issue first.
+
+A change to what the Kestrel side sends or accepts needs the RFC behind
+it, the same as on the other two sides.
+
 ## What we accept
 
 - Bug fixes for normative-compatibility regressions, with a new test
@@ -81,9 +101,16 @@ expected bytes typed by hand. Every rule and every check of a crypto
 result has an entry in `tests/meshcore/mutation_check.py` that removes it,
 and a test that fails when it is gone.
 
+The Kestrel side's test is `tests/kestrel/test_kestrel.cpp`, run with
+`make kestrel-check` on every crypto backend. It reads its expected values
+from the specification's packs. A security check you add gets an entry in
+`KESTREL_MUTATIONS` in `tests/mutation_check.py`, which `make
+kestrel-check` also runs.
+
 ## Style
 
-- C++17, header-only.
+- C++17. The Meshtastic-compatible side is header-only; the MeshCore and
+  Kestrel sides each have one compiled source file.
 - No exceptions in library code (callers may use them; the library
   must not throw).
 - No heap allocation in hot paths.

@@ -51,10 +51,31 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   security mutations (`mutation_check.py --backend kestrel`), and mode 11
   Kestrel decoder fuzzing in `tests/fuzz_rx.cpp`.
 - **Monocypher linkage note**: because `MESHY_BUILD_KESTREL` defaults to
-  `ON` with `MESHY_KESTREL_CRYPTO_BACKEND=MONOCYPHER`, default builds now
+  `AUTO`, which builds it, and its backend to Monocypher, default builds now
   compile Monocypher 4.0.3 (`src/monocypher/`) even when the MeshCore side
   uses OpenSSL. Pass `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or
   `-DMESHY_BUILD_KESTREL=OFF`) to build without Monocypher.
+- **The vector packs are third-party files, recorded as such.** The six in
+  `tests/kestrel/vectors/` are six of the specification's nine: the other
+  three cover routing and medium access, key envelopes and firmware
+  updates, and the companion link, which this side does not implement.
+  The directory's README gives the commit they were compared with and the
+  SHA-256 of each, `tests/check_third_party.sh` holds them to it, and
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) states their licence
+  (Apache-2.0 or MIT).
+- **`make kestrel-check`** (part of `make check`) runs every backend and
+  sanitizer configuration and then the eight Kestrel mutations, each of
+  which takes one security check out and must fail the test. CI job
+  `kestrel` does the same. The mutations existed before this and were not
+  run by `make` or by CI.
+- **On a device.** `tests/device/t3_s3_radio` compiles the Kestrel side
+  with Monocypher, runs 18 known-answer checks at start-up whose expected
+  values the build takes from the specification's packs (identities, a
+  beacon and its three forgeries, the Noise_IK handshake, three direct
+  messages across a ratchet step, the receipt, both group modes), and can
+  listen on the Kestrel default radio setting. 18 of 18 pass on an
+  ESP32-S3; see [docs/VALIDATION.md](docs/VALIDATION.md). No Kestrel
+  frame has been sent or received on the air.
 
 ### Added: MeshCore, and telling the protocols apart
 
@@ -108,14 +129,41 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
 - `tests/device/t_display_p4_meshcore`: a MeshCore frame sniffer for the
   T-Display-P4. Receive only; it has no transmit code.
 - `tests/device/t3_s3_radio`: one firmware for the LilyGO T3-S3 that
-  receives on a MeshCore or a Meshtastic setting and dispatches through
-  `meshy::identify`, with an off-network test transmitter behind one build
-  flag and, behind another, the means to send one real, signed ADVERT on a
-  network (`tests/device/tools/net_advert.py` checks it on the desktop
-  first). Its receive loop restarts an SX1262 that has gone deaf, which
-  this radio does every few seconds on a busy band. First run of either
-  side on an ESP32-S3; results in
+  receives on a MeshCore, a Meshtastic or a Kestrel setting and dispatches
+  through `meshy::identify`, with an off-network test transmitter behind
+  one build flag and, behind another, the means to send one real, signed
+  ADVERT on a network (`tests/device/tools/net_advert.py` checks it on the
+  desktop first). Its receive loop restarts an SX1262 that has gone deaf,
+  which this radio does whenever a node a few metres away transmits on
+  another frequency. First run of any side on an ESP32-S3; results in
   [docs/VALIDATION.md](docs/VALIDATION.md).
+- **Group messages on the public channel, checked on the device.** Both
+  firmwares try the public channel's key on every GRP_TXT frame they hear
+  and print a `# GRP_DEC` line with the status, the length and the
+  timestamp, never the text; `mc-inspect` has a `channel_public` command
+  that registers the same key. The key is the "public" fixture channel of
+  the specification author's synthetic pack: the firmwares take it from
+  the pack at build time, and a test holds `mc-inspect`'s copy to it. Read
+  with it, four group messages captured from a live network decrypt and
+  parse as the specification lays them out, the first encrypted traffic
+  from real devices this side has read
+  (`docs/meshcore/CORRECTIONS.md` has that, and seven frames from the same
+  capture whose length the specification does not allow).
+- The T3-S3 firmware returns to receive after a transmission through a
+  path of its own that keeps the watchdog's learned noise floor, raises
+  the radio's current limit before it transmits, runs the radio from its
+  DC-DC regulator, and restarts reception when the floor sits high and
+  steady. The sniffer has the same watchdog and regulator setting. Key
+  `g` on the T3-S3 switches the regulator while it runs, for comparing
+  the two, and key `x` logs every restart of the receiver with its time.
+  None of this has been run on the T-Display-P4.
+- **What makes an SX1262 go deaf, measured.** With that log and an SDR
+  timing the neighbours, the receiver's deaf events turn out to follow
+  transmissions from other nodes a few metres away on other frequencies:
+  24 of 25 from Kestrel nodes 3.65 MHz off, 24 of 24 from a Meshtastic
+  relay 2.6 MHz off arriving at -33 dBm, and the receiver stays deaf
+  after they end. Earlier notes called it a busy band.
+  [docs/VALIDATION.md](docs/VALIDATION.md) has the runs.
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 

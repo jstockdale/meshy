@@ -22,19 +22,36 @@ testing. BSD-3-Clause. GitHub: `jstockdale/meshy`.
   through a backend table: OpenSSL 3, mbedTLS 3.x, or none. It is a
   pre-release (its support level is in `MESHY_MESHCORE_VERSION_*`): every
   vector from the specification's author passes, it runs on an ESP32-S3,
-  and it reads a live network's frames as the reference parser does and
-  verifies the signatures on its ADVERTs. One ADVERT of ours has been sent
-  there; nothing has yet been exchanged with a real device. On mbedTLS its
-  Ed25519 is Monocypher's, vendored in `src/monocypher/`.
+  and it reads a live network's frames as the reference parser does,
+  verifies the signatures on its ADVERTs and decrypts group messages on
+  its public channel. One ADVERT of ours has been sent there; nothing has
+  yet been exchanged with a real device. On mbedTLS its Ed25519 is
+  Monocypher's, vendored in `src/monocypher/`.
+- **The Kestrel side** (`meshy::kestrel`, `include/meshy/kestrel/`)
+  implements Kestrel v1 from its RFCs 0001 to 0006: the 26-byte frame
+  header, deterministic CBOR payloads, signed identity beacons, Noise_IK
+  direct messages with a ratchet, two kinds of group channel, BLE piconet
+  framing and the gateway envelope. It has one compiled source file
+  (`src/kestrel_impl.cpp`) and a backend table of its own: Monocypher by
+  default, OpenSSL 3, or none. It is a pre-release (its support level is
+  in `MESHY_KESTREL_VERSION_*`): six of the specification's nine vector
+  packs pass on every backend. The other three are for parts it does not
+  implement: routing and medium access, key envelopes and firmware
+  updates, and the companion link. It runs on an ESP32-S3 and has
+  received and verified identity beacons from the air; it has sent
+  nothing, and no exchange with another Kestrel implementation is
+  recorded.
 - **The front door** (`<meshy/protocols.h>`): `meshy::identify` answers
   from the radio's sync word or from the bytes, and hands back the frame
   tagged with its protocol (`meshy::MeshtasticBytes`,
-  `meshy::MeshCoreBytes`). Each side's entry points take its own tag, so
-  the wrong decoder does not compile.
+  `meshy::MeshCoreBytes`, `meshy::KestrelBytes`). Each side's entry points
+  take its own tag, so the wrong decoder does not compile.
 
 `CHANGELOG.md` has what shipped, `ROADMAP.md` what's deferred,
 `STATUS.md` the design decisions, `docs/API.md` the public API. The
-MeshCore side keeps its own set under `docs/meshcore/`.
+MeshCore side keeps its own set under `docs/meshcore/`. The Kestrel side
+has none of its own yet: `README.md`, `docs/API.md` and
+`tests/kestrel/vectors/README.md` are what there is.
 
 ## The cleanroom rule
 
@@ -79,6 +96,21 @@ anything the user provides in the session. General-purpose crypto
 libraries are not protocol implementations and may be read; copying from
 one is a licensing question (see Style).
 
+**Kestrel is not behind a wall.** Its RFCs and vector packs are public at
+`https://github.com/kitchensinklabs/kestrel` under Apache-2.0 or MIT, and
+the Kestrel side is written to them. They may be read. Two things still
+hold. The six packs in `tests/kestrel/vectors/` are that project's files,
+kept as received: never edit them (`tests/check_third_party.sh` holds
+them to their hashes), and bring a new pack in whole. And code from that
+repository does not come into meshy by being retyped: copying any is
+vendoring, which is the user's decision and follows the rules under
+Style.
+
+**A new protocol gets its rule first.** Before work starts on another
+side, the user says what may be read for it, and that goes here: whether
+there is a wall, and what the licence of each source is. Do not assume
+the rule of an existing side carries over.
+
 `.claude/hooks/cleanroom-guard.sh` blocks the obvious ways of reaching
 either project's material (fetches, clones, installs, searches). It's a
 backstop, not the rule. If you need protocol information you don't
@@ -92,7 +124,7 @@ directories the user gives you.
 
 ```sh
 make test       # 429 conformance vectors; expect "429 passed, 0 failed, 0 skipped"
-make examples   # five demo programs in examples/build/
+make examples   # six demo programs in examples/build/
 make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
 make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default
 ```
@@ -111,8 +143,8 @@ a machine with no Python, which only the MeshCore tests need; skipped
 with a message where cmake is not installed), `make openssl-check` (the
 same vectors with OpenSSL in place of mbedtls, the two libraries compared
 with each other, and the mutations of the OpenSSL branches; skipped with
-a message where OpenSSL's headers are not installed) and `make
-meshcore-check`.
+a message where OpenSSL's headers are not installed), `make
+meshcore-check` and `make kestrel-check`.
 
 The MeshCore side has its own tests under `tests/meshcore/`, built with
 CMake:
@@ -130,6 +162,21 @@ tests/meshcore/reproducers/run.sh    # the defects fixed before 0.9.0, under ASa
 `docs/meshcore/STATUS.md`). On a machine without cmake or OpenSSL it says
 it was skipped; CI always runs it.
 
+The Kestrel side's tests are `tests/kestrel/`, also built with CMake:
+
+```sh
+make kestrel-check       # every configuration: Monocypher, no crypto, Monocypher + ASan/UBSan,
+                         # OpenSSL and OpenSSL + ASan/UBSan where its headers are, and with
+                         # CLANGXX=clang++ the same two libraries under clang; then the
+                         # Kestrel mutations (tests/mutation_check.py --backend kestrel)
+```
+
+Each configuration must end `100% tests passed`, and the script
+`kestrel build-matrix: ALL PASSED`. The test reads its expected values
+from the packs in `tests/kestrel/vectors/` and is told by CMake whether
+crypto is expected (`MESHY_KESTREL_TEST_EXPECT_CRYPTO`), so a backend that
+silently has none fails it instead of skipping.
+
 Desktop deps: `libmbedtls-dev` (2.28+ or 3.x) and `nlohmann-json3-dev`
 for the Meshtastic-compatible side; `cmake`, `libssl-dev` (OpenSSL 3) and
 Python 3 for the MeshCore side, with `python3-cryptography` and
@@ -137,8 +184,12 @@ Python 3 for the MeshCore side, with `python3-cryptography` and
 CMake builds everything: `cmake -S . -B build && cmake --build build &&
 ctest --test-dir build`. Options are `MESHY_BUILD_TESTS` (on),
 `MESHY_BUILD_EXAMPLES` (off), `MESHY_BUILD_MESHCORE` (`AUTO`: built when
-a crypto library for it is found) and `MESHY_MESHCORE_CRYPTO_BACKEND`
-(`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`). Under `AUTO` a machine without
+a crypto library for it is found), `MESHY_MESHCORE_CRYPTO_BACKEND`
+(`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`), `MESHY_BUILD_KESTREL` (`AUTO`:
+always built, because its default crypto is in the tree) and
+`MESHY_KESTREL_CRYPTO_BACKEND` (`AUTO`, `MONOCYPHER`, `OPENSSL`, `NULL`).
+A default build therefore compiles Monocypher; with all three backend
+options set to `OPENSSL` nothing but OpenSSL is linked. Under `AUTO` a machine without
 Python gets the MeshCore library and a warning that its tests were left
 out; under `ON` that is an error. Nothing but those tests may need Python
 in the default build: a fork that builds the Meshtastic-compatible side
@@ -150,7 +201,8 @@ of `tests/idf_smoke` for esp32p4 and esp32s3, ASan + UBSan, a libFuzzer
 run, a CMake install plus `find_package(meshy)` consumer, the default
 CMake build without Python (`tests/test_cmake_deps.sh`), everything in
 `make check` (the MeshCore matrix and its mutation check are the jobs
-`meshcore` and `meshcore-mutation`), runner strictness tests
+`meshcore` and `meshcore-mutation`, the Kestrel matrix and its mutations
+the job `kestrel`), runner strictness tests
 (`tests/test_runner.sh`), a docs
 sync check (`tests/check_docs.sh`: vector counts, versions, example
 lists, deprecated symbols covered in the migration guide), an
@@ -172,11 +224,14 @@ include/meshy/      public headers
                       config → packet → pb → crypto → channel → pki → radio
   protocol.h          Protocol, the sync words, TaggedBytes (no dependencies)
   identify.h          identify() and dispatch()
-  protocols.h         umbrella for a program that handles both protocols
+  protocols.h         umbrella for a program that handles several protocols
   meshtastic/         meshtastic.h: the global API again, as meshy::meshtastic aliases
   meshcore/           meshcore.h and detail/*.h: the MeshCore side
+  kestrel/            kestrel.h and detail/*.h: the Kestrel side
 src/                meshcore_impl.cpp, the MeshCore side's compiled part, and two files
-                    that compile Monocypher for the mbedTLS backend's Ed25519
+                    that compile Monocypher for the mbedTLS backend's Ed25519;
+                    kestrel_impl.cpp, the Kestrel side's, and two files that compile
+                    Monocypher again, in another namespace, for its default backend
 src/monocypher/     Monocypher 4.0.3, third-party, 2-clause BSD, kept exactly as
                     released: do not edit (its README has the hashes)
 tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
@@ -184,7 +239,10 @@ tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
                     device/ (tests that run on real hardware; see its README)
 tests/meshcore/     that side's tests, vector packs, generators, fuzzer, reproducers,
                     build-matrix.sh and mutation_check.py
-examples/           five minimal programs; examples/meshcore/ for that side alone
+tests/kestrel/      that side's test, build-matrix.sh, and vectors/: the specification's
+                    packs, third-party, kept as received
+examples/           six minimal programs; examples/meshcore/ and examples/kestrel/ for
+                    those sides alone
 tools/meshcore/     mc-inspect (frame decoder used for cross-checks) and
                     meshy-meshcore-sdr (receive-only SDR test instrument)
 scripts/            migrate_from_meshtastic_lite.sh (rename codemod)
@@ -193,7 +251,7 @@ docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy
 docs/VALIDATION.md  what has been run on a device and on the air, and the results
 docs/meshcore/      README, API, STATUS, ROADMAP, CHANGELOG, SECURITY, CONTRIBUTING and
                     CORRECTIONS (every ruling from the specification's author) for that side
-THIRD_PARTY_NOTICES.md  the licence of the one vendored library
+THIRD_PARTY_NOTICES.md  the licences of what is in the tree and not meshy's
 CMakeLists.txt      desktop build, install/export, and ESP-IDF component mode
 idf_component.yml   ESP Component Registry manifest
 .claude/            shared Claude Code settings, hook, slash commands
@@ -211,9 +269,14 @@ idf_component.yml   ESP Component Registry manifest
   `meshy::meshcore::detail`, macros `MESHY_MESHCORE_`, snake_case
   functions and `Status` return codes. It keeps that style; do not
   restyle either side to match the other.
+- The Kestrel side is `meshy::kestrel`, internals in
+  `meshy::kestrel::detail`, macros `MESHY_KESTREL_`, with the same
+  snake_case functions and `Status` codes as the MeshCore side and
+  CamelCase classes for things that hold state (`DmSession`,
+  `GroupChannel`, `KeyStore`).
 - `meshy::meshtastic` is a namespace of aliases for the global API, for
-  code that handles both protocols. New Meshtastic-side API still goes in
-  the global namespace first, with an alias added.
+  code that handles several protocols. New Meshtastic-side API still goes
+  in the global namespace first, with an alias added.
 - "Meshtastic" in prose names the protocol (nominative use). README
   carries the trademark disclaimer.
 - Versions: `VERSION` and the tags say what exists. In docs and comments,
@@ -254,6 +317,17 @@ can fail: every call into the backend table checks the result and returns
 holds each call site to that). A change to what the MeshCore side sends
 or accepts needs the specification behind it, and a line in
 `docs/meshcore/CORRECTIONS.md` saying which part.
+
+On the Kestrel side: the expected values live in the specification's
+packs and `tests/kestrel/test_kestrel.cpp` reads them from there, so a
+new behaviour that the packs cover needs no hex typed into the test. For
+a rule or a check you add, add an entry to `KESTREL_MUTATIONS` in
+`tests/mutation_check.py` that takes it out again, and run `make
+kestrel-check`. Session state is committed only after the frame it
+belongs to has been built or authenticated: a send that can still fail
+must not have moved a ratchet or a counter (the review of the first
+version found that, and the mutations hold it now). A change to what the
+Kestrel side sends or accepts needs the RFC behind it.
 
 Next up on the roadmap: implicit-ACK detection (needs an outbound
 queue, which full ReliableRouter will reuse) and RouteDiscovery decode
@@ -299,6 +373,12 @@ Known test gaps worth closing when you're nearby:
   only through its backend table (`meshcore/detail/crypto_backend.h`), so
   none of its public headers includes a crypto library's headers. New deps
   need a strong reason and a fallback.
+- The Kestrel side reaches its crypto the same way, through
+  `kestrel/detail/crypto_backend.h`: Monocypher (the default, and the only
+  one under ESP-IDF), OpenSSL 3, or none. BLAKE2s, HMAC and HKDF are its
+  own, in `kestrel/detail/blake2s.h`. Every call into the table has its
+  result checked, and a refused public key or an all-zero shared secret
+  is an error, not a value.
 - Dependencies and any vendored code must be BSD, MIT or Apache-2.0. No
   GPL or LGPL code, ever. Anything else, public-domain, CC0, ISC and zlib
   included, needs the user's explicit yes first.
@@ -336,9 +416,10 @@ Known test gaps worth closing when you're nearby:
   `tests/device/tools/net_advert.py`, which checks the frame on the
   desktop before it is sent; leave the board on its receive-only build
   afterwards.
-- An SX1262 left in continuous receive goes deaf on a busy band
-  (`tests/device/README.md`, "The receiver watchdog"). Before reading
-  anything into a quiet capture, look at the `# STAT` line's floor and
-  restart counts.
+- An SX1262 left in continuous receive goes deaf when another node
+  transmits a few metres away, megahertz off its channel, and stays deaf
+  (`tests/device/README.md`, "The receiver watchdog"). Other jobs' nodes
+  may be transmitting on the bench. Before reading anything into a quiet
+  capture, look at the `# STAT` line's floor and restart counts.
 - Nothing goes to the MeshCore specification's author except through the
   user.

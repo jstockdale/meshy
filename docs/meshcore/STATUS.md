@@ -15,13 +15,18 @@ specification matches the firmware in the field. A first piece of that
 now exists: 216 frames from a live network decode as the reference says
 they should, and the 17 ADVERTs among them carry signatures that verify,
 so the envelope and the ADVERT are what real devices send
-([../VALIDATION.md](../VALIDATION.md)). Nothing encrypted has been
-compared, and one ADVERT of ours was sent with no sign yet that a device
-received it. 0.9.0 exists so that can be tested;
-1.0.0 will be cut when it has been.
+([../VALIDATION.md](../VALIDATION.md)). Of the encrypted payloads, one has
+been compared: four group messages on the public channel, whose key is in
+the author's pack, verify, decrypt and parse as the specification says.
+Messages between two nodes and anonymous requests have not, for want of
+keys. Seven frames from the same network have a length the specification
+does not allow for their type and are refused; that is an open question
+for its author ([CORRECTIONS.md](CORRECTIONS.md)). One ADVERT of ours was
+sent with no sign yet that a device received it. 0.9.0 exists so that can
+be tested; 1.0.0 will be cut when it has been.
 
 ```
-$ cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
+$ cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_KESTREL=OFF -DMESHY_BUILD_MESHCORE=ON -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
 $ ctest --test-dir build
 100% tests passed, 0 tests failed out of 31
 ```

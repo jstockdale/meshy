@@ -15,8 +15,8 @@ compile.
 | Side | Speaks | State | LoRa sync word |
 |---|---|---|---|
 | Meshtastic-compatible | a subset of the Meshtastic® protocol, sufficient to participate as a CLIENT, CLIENT_MUTE, or ROUTER_LATE node | released; validated on a device and on the air | `0x2B` |
-| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, reads a live network's frames as the reference parser does and verifies the signatures on its ADVERTs; it has not yet exchanged a packet with a real device | `0x12` |
-| Kestrel | Kestrel v1 as its RFCs 0001 to 0006 specify it: the frame header, CBOR payloads, signed identity beacons, direct messages over a Noise handshake with a ratchet, two kinds of group channel, BLE piconet framing and the gateway envelope | pre-release; passes the six vector packs of the Kestrel specification on every crypto backend; this repository records no run on a device or on the air yet | `0x56` |
+| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, reads a live network's frames as the reference parser does, verifies the signatures on its ADVERTs and decrypts group messages on its public channel; it has not yet exchanged a packet with a real device | `0x12` |
+| Kestrel | Kestrel v1 as its RFCs 0001 to 0006 specify it: the frame header, CBOR payloads, signed identity beacons, direct messages over a Noise handshake with a ratchet, two kinds of group channel, BLE piconet framing and the gateway envelope | pre-release; passes six of the Kestrel specification's nine vector packs on every crypto backend, the other three being for parts it does not implement; runs on an ESP32-S3, where it has received and verified the identity beacons of three nodes; it has sent nothing on the air | `0x56` |
 
 ### Which header
 
@@ -290,13 +290,19 @@ from its RFCs:
 | BLE piconet (RFC-0006) | chunk framing and reassembly, and the discovery record |
 | Gateway envelope (RFC-0006) | the CBOR codec, with the rules that stop a message from outside claiming to be native |
 
-It is codecs and session state. When to relay and to whom, timers, and
-storage are the caller's, and two of those matter for security. Ephemeral
-and ratchet keys are passed in by the caller, who must draw them from
-`meshy::kestrel::random_bytes`: the example passes fixed bytes, and a real
-program must not. And a node must store its `epoch` and raise it after
-every restart before it starts `seq` again at 1, because the two together
-are what keeps a key from being used twice with one nonce.
+Three parts of Kestrel v1 are not here, and the specification's vector
+packs for them are not in the tree: routing and the medium-access rules of
+RFC-0004 (beyond the link probe), encrypted key envelopes and signed
+firmware updates, and the Noise_XX link to a companion app.
+
+What is here is codecs and session state. When to relay and to whom,
+timers, and storage are the caller's, and two of those matter for
+security. Ephemeral and ratchet keys are passed in by the caller, who
+must draw them from `meshy::kestrel::random_bytes`: the example passes
+fixed bytes, and a real program must not. And a node must store its
+`epoch` and raise it after every restart before it starts `seq` again at
+1, because the two together are what keeps a key from being used twice
+with one nonce.
 
 Start from [examples/kestrel/01_kestrel_session.cpp](examples/kestrel/01_kestrel_session.cpp):
 two identities, a beacon, a handshake, a direct message and its receipt.
@@ -387,14 +393,21 @@ exchanged traffic with other implementations in both directions. For the
 others:
 
 - **MeshCore**: every vector from the specification's author passes on
-  both crypto backends, and frames received from a live network decode as
-  the author's reference parser decodes them. Nothing has yet been
-  exchanged with a real device. The evidence and its limits are in
+  both crypto backends, frames received from a live network decode as
+  the author's reference parser decodes them, the signatures on its
+  ADVERTs verify, and group messages on its public channel decrypt.
+  Nothing has yet been exchanged with a real device. The evidence and its
+  limits are in
   [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md) and
   [docs/VALIDATION.md](docs/VALIDATION.md).
-- **Kestrel**: the six vector packs of the Kestrel specification pass byte
-  for byte on every backend. No exchange with another Kestrel
-  implementation, on a device or on the air, is recorded here yet.
+- **Kestrel**: six of the specification's nine vector packs pass byte for
+  byte on every backend, and the copies in the tree are identical to the
+  specification repository's. The other three cover parts this side does
+  not implement. On an ESP32-S3 it passes 18 known-answer checks drawn
+  from those packs, and it has received the identity beacons of three
+  nodes on the air and verified every one. It has sent nothing, and
+  nothing but beacons has been received; what is and is not shown by
+  that is in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 ## Upgrading
 

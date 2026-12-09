@@ -30,6 +30,16 @@ own `CHANGELOG.md` for the move.
 - 12 mutation entries for the code around Monocypher
   (`mutation_check.py --mbedtls`), all caught. `tests/check_third_party.sh`
   holds the vendored files to their released hashes.
+- `mc-inspect` has a `channel_public` command that registers the public
+  channel's key, and both device firmwares try that key on the group
+  messages they hear and report a status, a length and a timestamp
+  (`# GRP_DEC`), never the text. The key is the `public` fixture channel
+  of the specification author's synthetic pack: the firmwares take it
+  from the pack at build time and a test holds the tool's copy to it.
+  Nothing about it is in the library. With it, four group messages from
+  a live network's capture decrypt and parse as specified, the first
+  encrypted traffic from real devices this module has read
+  ([CORRECTIONS.md](CORRECTIONS.md)).
 
 ### Changed
 
