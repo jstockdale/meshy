@@ -660,9 +660,10 @@ Three things about how the library is built can reach you:
   `<meshtastic/...>`; a search for that old path now also finds this file's
   directory name. It is part of meshy: leave it alone.
 
-If your program should handle both networks, see "Two protocols" in the
-[README](../README.md#two-protocols). `processRx`, `buildRelay` and
-`meshParsePacket` each have a new overload taking a frame that
+If your program should handle more than one network, see "More than one
+protocol" in the [README](../README.md#more-than-one-protocol).
+`processRx`, `buildRelay` and `meshParsePacket` each have a new overload
+taking a frame that
 `meshy::identify` has tagged as Meshtastic; the untagged calls stay.
 
 ## Checklist for coding agents
