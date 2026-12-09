@@ -1,0 +1,1126 @@
+From 5f7897f9e4daed2f3d223f4903bc882105c6924f Mon Sep 17 00:00:00 2001
+From: meshcore-lite tools <tools@localhost>
+Date: Sun, 29 Nov 2026 22:43:02 -0800
+Subject: [PATCH] lora: narrow bandwidths, measured sync-symbol model,
+ estimator fixes (v0.7.17)
+
+Motivation: MeshCore networks mostly run LoRa at 62.5 kHz (SF7/SF8), which
+the native decoder refused (only 125/250/500 kHz).  Adding the bandwidths
+exposed several receiver problems that also affect the existing presets.
+Every change below was checked against the four real captures in
+tests/fixtures: payloads, CRC results, RSSI, SNR, CFO, sample offsets and
+decoder counters are byte-identical before and after, with one exception
+noted at the end.  The unit suite is unchanged (same 24 pre-existing,
+environment-specific failures) plus 53 new tests.
+
+1. Bandwidths.  lora_demod_new() accepts 15.625, 31.25 and 62.5 kHz in
+   addition to 125/250/500 (lora_bandwidth_supported()).  Everything past
+   the resampler works in bins and samples at the bandwidth rate, so the
+   only bandwidth-dependent arithmetic is the resampler step and the
+   bins-to-Hz CFO conversion.  The 7.8/10.4/20.8/41.7 kHz bandwidths are
+   not whole numbers of Hz; supporting them needs a fractional bandwidth
+   field (an integer approximation would mis-set the resampler step).
+   lora_native.LORA_BW and ldro_required (16 ms rule; SF10+ at 62.5 kHz)
+   cover the new values.  pcap_loratap writes bandwidth 0 ("unknown") for
+   bandwidths LoRaTap's 125 kHz steps cannot express, instead of 125 kHz.
+
+2. Second sync symbol.  Probing the fixtures on the preamble's symbol grid
+   shows the second network-ID symbol is time-aligned with the first but
+   carries (8*lo_nibble - 128) mod N, not 8*lo_nibble (SF7, SF9, SF11; 10
+   packets).  The old late read (N/4 below SF10, 128 above) cancelled that
+   at SF9-SF12 but made sync word 0x12 unmatchable at SF8.  The symbol is
+   now read aligned and matched against the measured and the nominal
+   value.  The recovered byte is reported in lora_decoded_t
+   (observed_sync_word, sync_symbol2_model), appended to the struct;
+   LORA_DEMOD_API_VERSION / lora_demod_api_version() = 2.  The Python
+   wrapper reads the new fields only when the loaded library reports
+   version 2 and refuses narrow bandwidths with a "make -B" hint otherwise.
+
+3. Ring-safe ingestion.  process_cf / feed_baseband wrote a whole call's
+   samples into the 32-symbol ring before pumping the state machine; at
+   SF7 a 16k-sample call overwrote the preamble history the sync stage
+   reads (0/10 frames decoded in loopback).  Input is now ingested in
+   slices of at most 4 symbols; output is identical whenever no overflow
+   would have occurred.
+
+4. SYNC_DOWN estimates.
+   - The refinement gate compared the downchirp peak against 0.4*N, i.e.
+     assumed a near-full-scale signal; a frame at -10 dBFS never refined,
+     so the reported CFO was STO+CFO (21 kHz for a 0 Hz frame at 62.5 kHz)
+     and symbols were read off by the STO.  The gate is now 0.4 x the
+     frame's own mean preamble peak.
+   - (uv, dv) fix (cfo, sto) only up to (cfo + N/2, sto - N/2); wrapping uv
+     and dv separately chose the wrong branch whenever cfo + sto crossed
+     N/2, so carrier offsets of ~20 bins failed for some arrival times.
+     The branch with |cfo| <= N/4 is taken: a deterministic +-BW/4 range.
+   - cfo_int is now round((uv+dv)/2 - cfo_frac) so the integer and the
+     Bernier fraction agree; the old truncated (uv+dv)/2 could differ by
+     one bin and shift every data symbol (~15 % of noiseless frames failed
+     at 10 kHz offset, 62.5 kHz SF7).  The rewind is the timing offset from
+     the sub-bin-interpolated preamble peak, rounded to a sample.
+   Loopback at 62.5 kHz: SF7 and SF8 decode 20/20 at every offset in
+   +-15 kHz, none at +-17.5 kHz.
+
+5. Symbol budget.  The decoder stopped collecting at 320 data symbols, so
+   every frame needing more could never decode: above 134 bytes at SF7 /
+   CR 4/8 and 154 bytes at SF8 / CR 4/8 (MeshCore frames reach 254 bytes).
+   LORA_MAX_DATA_SYMBOLS = 640 covers the worst case (255 bytes at SF7,
+   CR 4/8: 600 symbols).  A false header claiming a long payload now keeps
+   the decoder busy for up to 640 symbols instead of 320.
+
+Exception to byte-identity: in meshtastic_real_913_5mhz.cu8 the packet at
+sample 107010 fails CRC before and after (a collision); its reported CFO
+changes from +171 Hz to -318 Hz and its corrupted payload bytes differ.
+An independent measurement (16x zero-padded FFT of the preamble and
+downchirps) gives -313 Hz, and the capture's other packets sit at -317 to
+-320 Hz: the old value was one SF9 bin (488 Hz) off.
+
+Known limitation (unchanged): there is no fractional-timing correction.
+A frame whose chips fall ~0.5 sample off the decoder's sample grid can fail
+at any SNR (at 250 kHz from 1 MS/s, frames 0.4-0.6 sample off the grid).
+Callers can feed two decimation phases half a chip apart.
+
+Also: README build notes (make -B because aarch64 objects are committed;
+test_synth needs kiss_fft.c).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UTyw2s22ZGvQ9pvR1cYqYn
+---
+ rfcensus/decoders/_native/lora/README.md      |  27 +-
+ rfcensus/decoders/_native/lora/lora_codec.c   |   6 +-
+ rfcensus/decoders/_native/lora/lora_demod.c   | 276 +++++++++++++-----
+ rfcensus/decoders/_native/lora/lora_demod.h   |  35 ++-
+ .../decoders/_native/lora/lora_internal.h     |  12 +
+ rfcensus/decoders/lora_native.py              |  66 ++++-
+ rfcensus/utils/pcap_loratap.py                |   9 +-
+ tests/unit/_lora_tx.py                        | 129 ++++++++
+ tests/unit/test_v0717_narrowband.py           | 164 +++++++++++
+ 9 files changed, 643 insertions(+), 81 deletions(-)
+ create mode 100644 tests/unit/_lora_tx.py
+ create mode 100644 tests/unit/test_v0717_narrowband.py
+
+diff --git a/rfcensus/decoders/_native/lora/README.md b/rfcensus/decoders/_native/lora/README.md
+index e07ba1f..79d8ab2 100644
+--- a/rfcensus/decoders/_native/lora/README.md
++++ b/rfcensus/decoders/_native/lora/README.md
+@@ -89,12 +89,35 @@ Makefile            — builds liblora_demod.{a,so} + test binaries
+ 
+ ```bash
+ cd rfcensus/decoders/_native/lora
+-make                      # builds .a + .so
++make -B                   # builds .a + .so (-B: see note below)
+ make test_decode          # builds the cu8 file harness
+-cc -O2 -I. -o test_synth test_synth.c liblora_demod.a -lm
++cc -O2 -I. -o test_synth test_synth.c kiss_fft.c liblora_demod.a -lm
+ ./test_synth              # synthetic tests, exits 0 on pass
+ ```
+ 
++Note: the repository contains prebuilt aarch64 `.o` / `.a` files.  On any
++other architecture a plain `make` links them into the `.so` and fails with
++"Relocations in generic ELF (EM: 183)"; `make -B` (or `make clean && make`)
++rebuilds them for the host.  `test_synth` needs `kiss_fft.c` on its command
++line because the default FFT backend is pffft.
++
++### v0.7.17: narrow bandwidths and estimator fixes
++
++* Bandwidths 15.625, 31.25 and 62.5 kHz are accepted alongside 125/250/500
++  (`lora_bandwidth_supported()`; the 7.8/10.4/20.8/41.7 kHz bandwidths are
++  not whole numbers of Hz and are not supported by the integer config field).
++* The second sync symbol is read time-aligned and matched against both the
++  nominal value and the value real transmitters send (128 bins lower);
++  `lora_decoded_t` reports the recovered `observed_sync_word`
++  (`LORA_DEMOD_API_VERSION` 2, `lora_demod_api_version()`).
++* Input is ingested in slices of at most 4 symbols between state-machine
++  pumps (large chunks used to overwrite history the sync stage needed).
++* The STO/CFO refinement gate is relative to the frame's preamble level;
++  the integer CFO is chosen consistently with the Bernier fraction and the
++  carrier-offset range is a deterministic +-BW/4.
++* Known limitation: there is still no fractional-timing correction; a frame
++  whose chips fall ~0.5 sample off the decoder's grid can fail at any SNR.
++
+ Targets Pi 5 (`-mcpu=native` auto-detected on aarch64) and x86_64
+ (`-msse4.2`). Both produce identical output (modulo float ULP noise);
+ SF12/N=4096 FFT is the slowest path at ~50 µs per symbol on Pi 5.
+diff --git a/rfcensus/decoders/_native/lora/lora_codec.c b/rfcensus/decoders/_native/lora/lora_codec.c
+index 533e4ab..6afbe7f 100644
+--- a/rfcensus/decoders/_native/lora/lora_codec.c
++++ b/rfcensus/decoders/_native/lora/lora_codec.c
+@@ -442,9 +442,9 @@ int lora_decode_payload(const uint16_t *symbols, uint32_t n_symbols,
+      * header mode we also drop the bottom bits (which are zero on TX
+      * since the modulator can't represent them reliably at slow data
+      * rates). */
+-    uint16_t gray[512];   /* Max packet ≈ 270 syms at SF11/CR1; 512 is
+-                           * a safe ceiling without alloca. */
+-    if (n_symbols > 512) return -1;
++    uint16_t gray[LORA_MAX_DATA_SYMBOLS];   /* worst case 600 symbols: 255 B
++                                             * at SF7, CR 4/8 (lora_internal.h) */
++    if (n_symbols > LORA_MAX_DATA_SYMBOLS) return -1;
+     uint32_t N = 1u << sf;
+ 
+     /* v0.6.18 deep diagnostic: dump the header decode pipeline once
+diff --git a/rfcensus/decoders/_native/lora/lora_demod.c b/rfcensus/decoders/_native/lora/lora_demod.c
+index bc51d04..eae8155 100644
+--- a/rfcensus/decoders/_native/lora/lora_demod.c
++++ b/rfcensus/decoders/_native/lora/lora_demod.c
+@@ -85,6 +85,24 @@ void lora_ring_read(const struct lora_demod *d, uint64_t off, cf_t *dst) {
+     }
+ }
+ 
++int lora_demod_api_version(void) { return LORA_DEMOD_API_VERSION; }
++
++/* Bandwidths the decoder accepts.  Everything downstream of the resampler
++ * works in units of bins and samples at the bandwidth rate, so the only
++ * bandwidth-dependent arithmetic is the resampler step (sample_rate / bw,
++ * exact for these integer values) and the bins-to-Hz conversion of the
++ * reported CFO.  The non-integer standard bandwidths (7.8125, 10.417,
++ * 20.833, 41.667 kHz) are deliberately absent; see lora_demod.h. */
++int lora_bandwidth_supported(uint32_t bandwidth_hz) {
++    switch (bandwidth_hz) {
++    case LORA_BW_15_6: case LORA_BW_31_25: case LORA_BW_62_5:
++    case LORA_BW_125:  case LORA_BW_250:   case LORA_BW_500:
++        return 1;
++    default:
++        return 0;
++    }
++}
++
+ /* Round up to the next power of 2 (32-bit). */
+ static uint32_t next_pow2(uint32_t v) {
+     if (v <= 1) return 1;
+@@ -101,9 +119,7 @@ lora_demod_t *lora_demod_new(const lora_config_t *cfg,
+                              lora_decode_cb_t cb,
+                              void *userdata) {
+     if (!cfg || cfg->sf < LORA_MIN_SF || cfg->sf > LORA_MAX_SF) return NULL;
+-    if (cfg->bandwidth != LORA_BW_125 &&
+-        cfg->bandwidth != LORA_BW_250 &&
+-        cfg->bandwidth != LORA_BW_500) return NULL;
++    if (!lora_bandwidth_supported((uint32_t)cfg->bandwidth)) return NULL;
+     if (cfg->sample_rate_hz < cfg->bandwidth) {
+         /* Need at least 1 sample per BW period to recover the chirp. */
+         return NULL;
+@@ -183,7 +199,7 @@ lora_demod_t *lora_demod_new(const lora_config_t *cfg,
+     if (!d->ring) { lora_demod_free(d); return NULL; }
+ 
+     /* Symbol buffer: max packet at SF12 = ~140 symbols, round up. */
+-    d->demod_symbols = (uint16_t *)calloc(512, sizeof(uint16_t));
++    d->demod_symbols = (uint16_t *)calloc(LORA_MAX_DATA_SYMBOLS, sizeof(uint16_t));
+     if (!d->demod_symbols) { lora_demod_free(d); return NULL; }
+ 
+     d->state = LORA_STATE_DETECT;
+@@ -364,10 +380,45 @@ static void try_decode_packet(struct lora_demod *d) {
+         out.cfo_hz = ((float)d->cfo_int + d->cfo_frac)
+                    * (float)d->cfg.bandwidth / (float)d->N;
+         out.sample_offset = d->preamble_start;
++        out.observed_sync_word = d->observed_sync_word;
++        out.sync_symbol2_model = d->observed_sync_model;
+         d->cb(&out, d->userdata);
+     }
+ }
+ 
++/* v0.7.17: sub-bin position of the preamble's dechirped peak.
++ *
++ * Returns delta in [-0.5, 0.5]: the preamble tone sits at bin + delta.
++ * Parabolic fit to the peak magnitude and its two neighbours, summed over
++ * the 8 detect symbols.  SYNC_DOWN uses it to round the timing offset to
++ * the nearest sample (integer argmax bins alone leave it uncertain by up
++ * to half a sample). */
++static float preamble_peak_fraction(struct lora_demod *d, uint64_t pstart,
++                                    uint32_t bin) {
++    uint32_t N = d->N;
++    float m[3] = {0.0f, 0.0f, 0.0f};
++    cf_t buf[4096];
++    if (N > 4096) return 0.0f;
++    for (int i = 0; i < 8; i++) {
++        lora_ring_read(d, pstart + (uint64_t)i * N, buf);
++        lora_dechirp_mul((const float*)(const void*)buf,
++                         (const float*)(const void*)d->downchirp,
++                         (float*)(void*)d->fft_in, N);
++        lora_fft_forward(d->fft_ctx, d->fft_in, d->fft_out);
++        for (int k = 0; k < 3; k++) {
++            uint32_t b = (bin + N + (uint32_t)k - 1u) % N;
++            float r = d->fft_out[b].r, ii = d->fft_out[b].i;
++            m[k] += sqrtf(r * r + ii * ii);
++        }
++    }
++    float denom = m[0] - 2.0f * m[1] + m[2];
++    if (denom >= 0.0f) return 0.0f;          /* not a peak */
++    float delta = 0.5f * (m[0] - m[2]) / denom;
++    if (delta > 0.5f) delta = 0.5f;
++    if (delta < -0.5f) delta = -0.5f;
++    return delta;
++}
++
+ /* Advance the state machine using whatever's in the ring. Returns
+  * number of packets decoded during this pump. */
+ static int pump_state_machine(struct lora_demod *d) {
+@@ -473,6 +524,7 @@ static int pump_state_machine(struct lora_demod *d) {
+                             sum_mag += d->preamble_phase[pi];
+                         }
+                         float avg_mag = sum_mag / 8.0f;
++                        d->preamble_mag_avg = avg_mag;
+                         d->rssi_est = 20.0f * log10f(
+                             (avg_mag / (float)N) + 1e-30f);
+ 
+@@ -598,35 +650,25 @@ static int pump_state_machine(struct lora_demod *d) {
+ 
+             /* Got a non-preamble bin. Read the second sync symbol.
+              *
+-             * v0.6.16 empirical finding (SF9 only): the second sync
+-             * symbol does NOT start at cursor+N. Probing real Meshtastic
+-             * captures showed sym2 actually lives at cursor+N+128 —
+-             * there's a 128-sample gap between sync_word_1 end and
+-             * sync_word_2 start. The probe data was conclusive:
+-             * reading at cursor+N+0 gave bin (true_value - 128);
+-             * reading at cursor+N+128 gave bin = true_value exactly.
+-             * Pattern reproduced across 9 packets at SF9.
+-             *
+-             * v0.7.16 generalization: ORIGINAL code used cursor+N+N/4
+-             * which happens to equal cursor+N+128 ONLY at SF9 (where
+-             * N=512). For SF11 (N=2048) this gave cursor+N+512,
+-             * 384 samples LATE — sym2 bin landed at value+384 which
+-             * fails the nibble-rounding check. Real LongFast capture
+-             * at SF11 confirmed: sym2 actually starts at cursor+N+128
+-             * regardless of SF. Likely cause: a fixed hardware-clock
+-             * gap in the SX127x Tx path, unrelated to N.
+-             *
+-             * Conservative rollout: for SF<=9 (N<=512) preserve the
+-             * existing N/4 formula — it agrees with the constant 128
+-             * at SF9 and we have no field data at SF7/SF8 to motivate
+-             * a behavior change there. For SF>=10 (N>=1024) use the
+-             * verified constant 128. Matches both empirical findings
+-             * and only changes behavior in the SF range that was
+-             * never working before. */
+-            uint32_t sync_gap = (N <= 512) ? (N / 4) : 128;
+-            if (d->ring_w < d->read_cursor + 2 * N + sync_gap) return pkts;
++             * v0.7.17: the second network-ID symbol is read TIME-ALIGNED,
++             * at cursor+N.  Probing the four real captures shipped in
++             * tests/fixtures/ (SF7, SF9, SF11; 125 and 250 kHz; ten
++             * packets) on the preamble's own symbol grid shows that the
++             * symbol is not late: it starts exactly one symbol after the
++             * first, at full dechirp magnitude, but carries the value
++             * (8 * lo_nibble - 128) mod N instead of the nominal
++             * 8 * lo_nibble.  The earlier empirical read offsets (N/4 for
++             * N <= 512, 128 above) compensated for that value shift by
++             * reading late, which happens to cancel it at SF9..SF12 but
++             * not at SF8, where sync word 0x12 then failed to match
++             * (b2 = 8*lo + 192 mod 256).  Reading aligned and testing
++             * both the measured and the nominal value restores SF8,
++             * gives sym2 its full energy at every SF, and leaves the
++             * recovered sync byte unchanged for the Meshtastic captures.
++             */
++            if (d->ring_w < d->read_cursor + 2 * N) return pkts;
+             cf_t buf2[4096];
+-            lora_ring_read(d, d->read_cursor + N + sync_gap, buf2);
++            lora_ring_read(d, d->read_cursor + N, buf2);
+             float m2;
+             uint16_t b2 = lora_symbol_demod(d, buf2, &m2);
+ 
+@@ -662,11 +704,20 @@ static int pump_state_machine(struct lora_demod *d) {
+ 
+             /* Round each bin to the nearest nibble*8 position to
+              * derive what nibble it represents. With ±4 bin tolerance
+-             * we accept any bin within ±4 of a valid nibble*8 anchor. */
++             * we accept any bin within ±4 of a valid nibble*8 anchor.
++             * For sym2, try the measured (+128) interpretation first,
++             * then the nominal one; at SF7 (N = 128) they coincide. */
+             int nib1 = ((int)b1 + 4) / 8;  /* round to nearest /8 */
+-            int nib2 = ((int)b2 + 4) / 8;
+             int residual1 = (int)b1 - nib1 * 8;
+-            int residual2 = (int)b2 - nib2 * 8;
++            int b2_measured = ((int)b2 + 128) % (int)N;
++            int nib2 = (b2_measured + 4) / 8;
++            int residual2 = b2_measured - nib2 * 8;
++            uint8_t sym2_model = 1;
++            if (!(nib2 >= 0 && nib2 < 16 && abs(residual2) <= 4)) {
++                nib2 = ((int)b2 + 4) / 8;
++                residual2 = (int)b2 - nib2 * 8;
++                sym2_model = 0;
++            }
+             int observed_sync = ((nib1 & 0xF) << 4) | (nib2 & 0xF);
+             int observed_ok = (
+                 nib1 >= 0 && nib1 < 16 &&
+@@ -712,6 +763,7 @@ static int pump_state_machine(struct lora_demod *d) {
+                  * what to do with it (e.g. "0x2B → meshtastic public",
+                  * "0x12 → some other private network"). */
+                 d->observed_sync_word = (uint8_t)observed_sync;
++                d->observed_sync_model = sym2_model;
+                 d->state = LORA_STATE_SYNC_DOWN;
+                 /* v0.6.18: advance by 2N (NOT 2N + N/4). The +N/4
+                  * fix that v0.6.16 added was an empirical hack to
+@@ -722,10 +774,9 @@ static int pump_state_machine(struct lora_demod *d) {
+                  * up_val/down_val), the cursor gets rewound by sto
+                  * samples, restoring true alignment.
+                  *
+-                 * Keep the +N/4 in the SYM2 READ (above) because we
+-                 * haven't computed STO yet at that point — the +N/4
+-                 * read shift was empirically the right amount to
+-                 * make sym2's bin land at expected_lo.
++                 * (v0.7.17: the sym2 read above is now time-aligned
++                 * as well; the old late read compensated a value
++                 * shift of the symbol, not a timing gap.)
+                  *
+                  * Tracing: cursor at sync match = sym1_pos = T+16N+sto.
+                  * +2N → T+18N+sto = downchirp1_start + sto. SYNC_DOWN
+@@ -912,19 +963,82 @@ static int pump_state_machine(struct lora_demod *d) {
+              * place, refinement was almost never applied, defeating
+              * the whole point.
+              *
+-             * Sanity check is now ONLY on downchirp magnitude (must be
+-             * > 0.4 N). A weak downchirp means we're not aligned with
+-             * a real downchirp; refinement would be garbage.
++             * Sanity check is now ONLY on downchirp magnitude. A weak
++             * downchirp means we're not aligned with a real downchirp;
++             * refinement would be garbage.
++             *
++             * v0.7.17: "weak" is judged against this frame's own preamble
++             * (0.4 x the mean preamble peak), not against N.  The absolute
++             * 0.4 N threshold assumed a near-full-scale signal: a frame at
++             * amplitude 0.3 (-10 dBFS) never passed it, so cfo_int kept
++             * the uncorrected STO+CFO sum (reported as a CFO of up to
++             * BW/2) and DEMOD read every symbol off by the STO.  For the
++             * shipped captures (peaks ~1.0-1.1 N) the two thresholds
++             * differ by under 10 %, and their outputs are unchanged.
+              */
+-            if (down_mag > (float)N * 0.4f &&
+-                abs(sto_samples) <= (int)N / 2) {
+-                d->cfo_int = cfo_bins;
+-                /* sto positive means cursor is LATE → rewind by sto. */
+-                if (sto_samples > 0 &&
+-                    (uint64_t)sto_samples <= d->read_cursor) {
+-                    d->read_cursor -= (uint64_t)sto_samples;
+-                } else if (sto_samples < 0) {
+-                    d->read_cursor += (uint64_t)(-sto_samples);
++            /* v0.7.17: carrier and timing estimates for DEMOD.
++             *
++             * DEMOD rotates each symbol by cfo_frac (Bernier, above) and
++             * subtracts cfo_int, so a data upchirp of value s read with a
++             * residual timing error e lands on
++             *   s + (cfo - cfo_frac - cfo_int) + e.
++             * The carrier term must be exactly zero, so
++             *   cfo_int = round(cfo_est - cfo_frac),
++             * with cfo_est = (uv + dv) / 2 kept at half-bin resolution.
++             * The earlier code truncated (uv + dv) / 2 to an integer
++             * independently of cfo_frac; when the true offset's fraction
++             * was near a half bin the two disagreed by one bin and every
++             * data symbol moved by one (in loopback ~15 % of frames at a
++             * 10 kHz offset, 62.5 kHz SF7, failed with no noise at all).
++             * The rewind is the timing offset rounded to the nearest
++             * sample (see below); a residual of up to half a sample
++             * remains, which costs energy and, right at half a sample,
++             * can still flip symbol decisions.
++             *
++             * (uv, dv) determine (cfo, sto) only up to (cfo + N/2,
++             * sto - N/2).  Wrapping uv and dv separately picked the wrong
++             * member whenever cfo + sto crossed N/2, which depends on where
++             * the detect window landed (offsets of 20 bins already failed
++             * for some arrival times).  Take |cfo| <= N/4: a deterministic
++             * carrier-offset range of +-BW/4.  For every frame in the
++             * shipped captures the chosen member is the one the earlier
++             * code chose. */
++            float cfo_est = 0.5f * (float)(uv + dv);
++            float sto_est = 0.5f * (float)(uv - dv);
++            if (cfo_est > (float)N / 4.0f) {
++                cfo_est -= (float)N / 2.0f;
++                sto_est += (float)N / 2.0f;
++            } else if (cfo_est < -(float)N / 4.0f) {
++                cfo_est += (float)N / 2.0f;
++                sto_est -= (float)N / 2.0f;
++            }
++            if (sto_est > (float)N / 2.0f)   sto_est -= (float)N;
++            if (sto_est <= -(float)N / 2.0f) sto_est += (float)N;
++            int cfo_int_new = (int)lroundf(cfo_est - d->cfo_frac);
++            /* Timing: the preamble tone sits at cfo + sto exactly, so
++             * with the carrier now known to sub-bin precision, the
++             * interpolated preamble peak gives sto to well under a
++             * sample; sto_est (half-sample resolution) only picks the
++             * branch of the N/2 ambiguity. */
++            {
++                float x_up = (float)uv
++                    + preamble_peak_fraction(d, pstart, target_bin);
++                float sto_fine = x_up - ((float)cfo_int_new + d->cfo_frac);
++                float k = roundf((sto_est - sto_fine) / (float)N);
++                sto_est = sto_fine + k * (float)N;
++            }
++            int rewind = (int)lroundf(sto_est);
++            (void)cfo_bins;
++            (void)sto_samples;
++            if (down_mag > 0.4f * d->preamble_mag_avg &&
++                abs(rewind) <= (int)N / 2) {
++                d->cfo_int = cfo_int_new;
++                /* rewind positive means cursor is LATE → move back. */
++                if (rewind > 0 &&
++                    (uint64_t)rewind <= d->read_cursor) {
++                    d->read_cursor -= (uint64_t)rewind;
++                } else if (rewind < 0) {
++                    d->read_cursor += (uint64_t)(-rewind);
+                 }
+             }
+ 
+@@ -1030,17 +1144,17 @@ static int pump_state_machine(struct lora_demod *d) {
+                     d->last_bin = -1;
+                     break;
+                 }
+-                /* Clamp to our allocated buffer size (320) just in
++                /* Clamp to our allocated buffer size just in
+                  * case the header reports something exotic. We never
+                  * accept a value smaller than 8 (header size) either. */
+                 if (needed < 8) needed = 8;
+-                if (needed > 320) needed = 320;
++                if (needed > LORA_MAX_DATA_SYMBOLS) needed = LORA_MAX_DATA_SYMBOLS;
+                 d->symbols_needed = (uint32_t)needed;
+             }
+ 
+             uint32_t target = d->symbols_needed
+                               ? d->symbols_needed
+-                              : 320;
++                              : LORA_MAX_DATA_SYMBOLS;
+             if (d->symbols_collected >= target) {
+                 try_decode_packet(d);
+                 pkts++;
+@@ -1065,16 +1179,36 @@ static int pump_state_machine(struct lora_demod *d) {
+ 
+ /* ────────────────────────────────────────────────────────────────── */
+ 
++/* v0.7.17: ring-safe ingestion.  The state machine looks back up to
++ * ~26 symbols (preamble_start for the Bernier CFO estimate, after up to 8
++ * detect symbols, 16 slides and 2 sync symbols) while the ring holds 32
++ * symbols.  Writing a large chunk before pumping overwrote that history:
++ * at SF7 (ring = 4096 samples) a single 16k-sample call lost most packets.
++ * Ingest at most ring_size/8 (= 4 symbols) of bandwidth-rate samples
++ * between pumps.  When no overflow would have happened this is
++ * output-identical to one big ingest, because every state only advances
++ * once enough samples are present. */
++static size_t ring_safe_slice_out(const struct lora_demod *d) {
++    size_t s = (size_t)(d->ring_size / 8u);
++    return s ? s : 1;
++}
++
+ int lora_demod_process_cf(lora_demod_t *d, const float *iq, size_t n) {
+     if (!d || !iq) return 0;
+     d->stats.samples_processed += n;
+-    /* Initialize read_cursor on first ever call so it follows ring_w
+-     * from the start. */
+-    if (d->ring_w == 0 && d->read_cursor == 0) {
+-        /* nothing yet */
++    /* Input samples per slice: the resampler emits about one output per
++     * resamp_step inputs. */
++    size_t slice = (size_t)((double)ring_safe_slice_out(d) * d->resamp_step);
++    if (slice < 1) slice = 1;
++    int total = 0;
++    while (n > 0) {
++        size_t m = n > slice ? slice : n;
++        ingest_samples_cf(d, iq, m);
++        total += pump_state_machine(d);
++        iq += 2 * m;
++        n  -= m;
+     }
+-    ingest_samples_cf(d, iq, n);
+-    return pump_state_machine(d);
++    return total;
+ }
+ 
+ int lora_demod_process_cu8(lora_demod_t *d, const uint8_t *iq, size_t n) {
+@@ -1125,11 +1259,21 @@ int lora_demod_feed_baseband(lora_demod_t *d, const float *iq, size_t n) {
+     if (!d || !iq) return 0;
+     d->stats.samples_processed += n;
+     /* Write directly to the ring buffer. No mix, no resample —
+-     * caller has already done both. */
+-    for (size_t i = 0; i < n; i++) {
+-        cf_t s = iq[2*i] + iq[2*i + 1] * I;
+-        d->ring[d->ring_w & d->ring_mask] = s;
+-        d->ring_w++;
++     * caller has already done both.  Slice so the state machine is
++     * pumped before history it still needs is overwritten (see
++     * ring_safe_slice_out). */
++    const size_t slice = ring_safe_slice_out(d);
++    int total = 0;
++    while (n > 0) {
++        size_t m = n > slice ? slice : n;
++        for (size_t i = 0; i < m; i++) {
++            cf_t s = iq[2*i] + iq[2*i + 1] * I;
++            d->ring[d->ring_w & d->ring_mask] = s;
++            d->ring_w++;
++        }
++        total += pump_state_machine(d);
++        iq += 2 * m;
++        n  -= m;
+     }
+-    return pump_state_machine(d);
++    return total;
+ }
+diff --git a/rfcensus/decoders/_native/lora/lora_demod.h b/rfcensus/decoders/_native/lora/lora_demod.h
+index 2b22e97..8b64373 100644
+--- a/rfcensus/decoders/_native/lora/lora_demod.h
++++ b/rfcensus/decoders/_native/lora/lora_demod.h
+@@ -56,13 +56,33 @@ extern "C" {
+ #define LORA_MIN_SF 7
+ #define LORA_MAX_SF 12
+ 
+-/* LoRa bandwidth options (Hz). Meshtastic uses 125, 250, 500. */
++/* LoRa bandwidth options (Hz). Meshtastic uses 125, 250, 500.
++ *
++ * The narrower standard LoRa bandwidths that are a whole number of Hz are
++ * also accepted (62.5 kHz is what most MeshCore networks use).  The four
++ * standard bandwidths that are NOT whole numbers of Hz (7.8125, 10.417,
++ * 20.833 and 41.667 kHz) cannot be expressed in this integer field and are
++ * not supported: an integer approximation would make the resampler step
++ * wrong by up to 6e-5, a timing drift of tens of samples over a long SF12
++ * frame.  See lora_bandwidth_supported(). */
+ typedef enum {
++    LORA_BW_15_6 = 15625,
++    LORA_BW_31_25 = 31250,
++    LORA_BW_62_5 = 62500,
+     LORA_BW_125 = 125000,
+     LORA_BW_250 = 250000,
+     LORA_BW_500 = 500000,
+ } lora_bw_t;
+ 
++/* Version of this header's ABI.  2 = narrow bandwidths accepted,
++ * lora_decoded_t carries observed_sync_word / sync_symbol2_model, input is
++ * ingested in ring-safe slices.  Absent (symbol missing) = version 1. */
++#define LORA_DEMOD_API_VERSION 2
++int lora_demod_api_version(void);
++
++/* 1 if `bandwidth_hz` is a bandwidth lora_demod_new() accepts, else 0. */
++int lora_bandwidth_supported(uint32_t bandwidth_hz);
++
+ /* Coding rate (Hamming code). LoRa uses CR 1..4 → rate 4/5..4/8.
+  * Meshtastic always uses CR=5 (4/5 rate, the lightest FEC). */
+ typedef enum {
+@@ -114,7 +134,18 @@ typedef struct {
+     float    cfo_hz;            /* Carrier frequency offset estimate */
+     /* Stream position — useful for debugging + for relating decodes
+      * back to the IQ capture they came from. */
+-    uint64_t sample_offset;     /* Sample index of the start of the preamble */
++    uint64_t sample_offset;     /* Sample index of the start of the preamble,
++                                 * counted at the BANDWIDTH rate (after the
++                                 * decoder's resampler), not the input rate. */
++    /* API version 2 (appended so version-1 readers of the struct still
++     * see the fields above at the same offsets). */
++    uint8_t  observed_sync_word; /* Sync byte recovered from the two
++                                  * network-ID symbols (not gated on
++                                  * cfg.sync_word; see SYNC_NETID). */
++    uint8_t  sync_symbol2_model; /* How the 2nd sync symbol was read:
++                                  * 1 = 128 bins below nominal (what real
++                                  * transmitters send at SF9/SF11),
++                                  * 0 = nominal 8*nibble. */
+ } lora_decoded_t;
+ 
+ /* Packet decode callback. Called once per successful demod run. The
+diff --git a/rfcensus/decoders/_native/lora/lora_internal.h b/rfcensus/decoders/_native/lora/lora_internal.h
+index fa2769e..29bb6f2 100644
+--- a/rfcensus/decoders/_native/lora/lora_internal.h
++++ b/rfcensus/decoders/_native/lora/lora_internal.h
+@@ -128,6 +128,9 @@ struct lora_demod {
+                                          * Lets the consumer route packets by
+                                          * actual on-air sync (Meshtastic public
+                                          * 0x2B vs other private networks). */
++    uint8_t         observed_sync_model; /* 1 = second sync symbol was found
++                                         * 128 bins below nominal, 0 =
++                                         * nominal (see SYNC_NETID). */
+     /* CFO/STO refinement: collected across the 8 detect symbols so we
+      * can compute fractional CFO from phase progression. */
+     float           preamble_phase[8];
+@@ -160,6 +163,9 @@ struct lora_demod {
+     uint32_t        pkt_len;            /* From header */
+ 
+     /* ── Signal quality (per-frame) ───────────────────────────────── */
++    float           preamble_mag_avg;   /* mean dechirp peak magnitude of the
++                                         * 8 detect symbols; reference level
++                                         * for the SYNC_DOWN sanity check */
+     float           rssi_est;
+     float           snr_est;
+ 
+@@ -167,6 +173,12 @@ struct lora_demod {
+     lora_demod_stats_t stats;
+ };
+ 
++/* v0.7.17: most data symbols one packet can need.  The worst case is a
++ * 255-byte payload + CRC at SF7, CR 4/8 without LDRO:
++ * 8 + ceil(514 / 7) * 8 = 600.  The previous limit (320) silently dropped
++ * every frame longer than 134 bytes at SF7/CR4/8 or 154 bytes at SF8/CR4/8. */
++#define LORA_MAX_DATA_SYMBOLS 640
++
+ /* ─── Internal helpers (impls in lora_chirp.c / lora_codec.c) ────── */
+ 
+ /* Build the reference upchirp/downchirp for given (sf, bw, sample_rate). */
+diff --git a/rfcensus/decoders/lora_native.py b/rfcensus/decoders/lora_native.py
+index 8452df4..8dc69bb 100644
+--- a/rfcensus/decoders/lora_native.py
++++ b/rfcensus/decoders/lora_native.py
+@@ -47,12 +47,20 @@ from typing import Iterator, Optional
+ LORA_MAX_PAYLOAD = 255
+ 
+ # Bandwidth enum values (Hz). Match lora_bw_t in lora_demod.h.
++# 15.625 / 31.25 / 62.5 kHz need a native library built from v0.7.17 or
++# later (API version 2); LoraDecoder checks that before using them.
+ LORA_BW = {
++    15_625: 15_625,
++    31_250: 31_250,
++    62_500: 62_500,
+     125_000: 125_000,
+     250_000: 250_000,
+     500_000: 500_000,
+ }
+ 
++# Bandwidths a version-1 native library (before v0.7.17) accepts.
++LORA_BW_V1 = frozenset({125_000, 250_000, 500_000})
++
+ 
+ class _CConfig(ctypes.Structure):
+     """Mirror of ``lora_config_t``."""
+@@ -82,6 +90,15 @@ class _CDecoded(ctypes.Structure):
+     ]
+ 
+ 
++class _CDecodedV2(ctypes.Structure):
++    """Mirror of ``lora_decoded_t`` for native API version >= 2, which
++    appends the recovered sync byte and the second-sync-symbol model."""
++    _fields_ = _CDecoded._fields_ + [
++        ("observed_sync_word", ctypes.c_uint8),
++        ("sync_symbol2_model", ctypes.c_uint8),
++    ]
++
++
+ class _CStats(ctypes.Structure):
+     """Mirror of ``lora_demod_stats_t``."""
+     _fields_ = [
+@@ -99,9 +116,11 @@ class _CStats(ctypes.Structure):
+     ]
+ 
+ 
+-# Callback signature: void(const lora_decoded_t*, void*)
++# Callback signature: void(const lora_decoded_t*, void*).  The pointer is
++# received untyped and cast to the struct layout matching the loaded
++# library's API version.
+ _CALLBACK = ctypes.CFUNCTYPE(None,
+-                              ctypes.POINTER(_CDecoded),
++                              ctypes.c_void_p,
+                               ctypes.c_void_p)
+ 
+ 
+@@ -173,6 +192,13 @@ def _load_library() -> ctypes.CDLL:
+     # reaping a decoder that's mid-decode.
+     lib.lora_demod_is_idle.restype = ctypes.c_int
+     lib.lora_demod_is_idle.argtypes = [ctypes.c_void_p]
++    # v0.7.17: API version 2 (narrow bandwidths, observed sync word).
++    # A library built from older sources lacks the symbol; treat it as
++    # version 1 rather than failing, so a stale build still works for
++    # the bandwidths it supports.
++    if hasattr(lib, "lora_demod_api_version"):
++        lib.lora_demod_api_version.restype = ctypes.c_int
++        lib.lora_demod_api_version.argtypes = []
+     return lib
+ 
+ 
+@@ -186,13 +212,25 @@ def _lib_get() -> ctypes.CDLL:
+     return _lib
+ 
+ 
++def native_api_version() -> int:
++    """API version of the loaded liblora_demod: 1 for builds before
++    v0.7.17 (no ``lora_demod_api_version`` symbol), else the value it
++    reports.  Raises FileNotFoundError / OSError if the library cannot
++    be loaded at all."""
++    lib = _lib_get()
++    if not hasattr(lib, "lora_demod_api_version"):
++        return 1
++    return int(lib.lora_demod_api_version())
++
++
+ # ─────────────────────────────────────────────────────────────────────
+ # Public Python interface
+ # ─────────────────────────────────────────────────────────────────────
+ 
+ def ldro_required(sf: int, bandwidth_hz: int) -> bool:
+     """v0.7.16: per Semtech AN1200.13, LDRO must be enabled when
+-    symbol time (= 2^SF / BW) ≥ 16 ms. Catches:
++    symbol time (= 2^SF / BW) ≥ 16 ms. Applies to every bandwidth; at
++    62.5 kHz it switches on at SF10 (16.4 ms). Catches:
+       • LongSlow      (SF12 / 125 kHz, Tsym = 32.8 ms)
+       • LongModerate  (SF11 / 125 kHz, Tsym = 16.4 ms)
+       • SF12 / 250 kHz (Tsym = 16.4 ms) — Meshtastic doesn't use this
+@@ -217,7 +255,7 @@ class LoraConfig:
+     and create a new one.
+     """
+     sample_rate_hz: int             # IQ stream rate (Hz)
+-    bandwidth: int                  # 125_000 / 250_000 / 500_000
++    bandwidth: int                  # one of LORA_BW (15_625 .. 500_000)
+     sf: int                         # 7..12
+     sync_word: int = 0x2B           # 0x2B = Meshtastic, 0x12 = generic LoRa
+     has_crc_default: bool = True    # only used in implicit-header mode (unused for Meshtastic)
+@@ -236,7 +274,11 @@ class LoraPacket:
+     rssi_db: float
+     snr_db: float
+     cfo_hz: float
+-    sample_offset: int          # IQ-stream sample at start of preamble
++    sample_offset: int          # preamble start, in samples at the BANDWIDTH
++                                # rate (not the input sample rate)
++    # v0.7.17 (native API >= 2; None with an older library build):
++    observed_sync_word: Optional[int] = None   # recovered sync byte
++    sync_symbol2_model: Optional[int] = None   # 1 = 128 bins below nominal
+ 
+ 
+ @dataclass
+@@ -276,6 +318,14 @@ class LoraDecoder:
+             raise ValueError(f"SF {config.sf} out of range 7..12")
+ 
+         self._lib = _lib_get()
++        self._api_version = native_api_version()
++        if self._api_version < 2 and config.bandwidth not in LORA_BW_V1:
++            raise ValueError(
++                f"bandwidth {config.bandwidth} needs liblora_demod API "
++                f"version 2 (rfcensus v0.7.17+); the loaded library is "
++                f"version {self._api_version}. Rebuild it: "
++                f"cd {_NATIVE_DIR} && make -B")
++        self._struct = _CDecodedV2 if self._api_version >= 2 else _CDecoded
+         self._config = config
+         self._packets: deque[LoraPacket] = deque()
+ 
+@@ -470,7 +520,7 @@ class LoraDecoder:
+ 
+     def _on_packet(self, pkt_ptr, _userdata) -> None:
+         """C callback — copy out and queue."""
+-        p = pkt_ptr.contents
++        p = ctypes.cast(pkt_ptr, ctypes.POINTER(self._struct)).contents
+         # Defensive copy: the C side reuses the buffer after this returns.
+         self._packets.append(LoraPacket(
+             payload=bytes(p.payload[: p.payload_len]),
+@@ -482,4 +532,8 @@ class LoraDecoder:
+             snr_db=p.snr_db,
+             cfo_hz=p.cfo_hz,
+             sample_offset=p.sample_offset,
++            observed_sync_word=(p.observed_sync_word
++                                if self._api_version >= 2 else None),
++            sync_symbol2_model=(p.sync_symbol2_model
++                                if self._api_version >= 2 else None),
+         ))
+diff --git a/rfcensus/utils/pcap_loratap.py b/rfcensus/utils/pcap_loratap.py
+index 9f61e39..3c4bd01 100644
+--- a/rfcensus/utils/pcap_loratap.py
++++ b/rfcensus/utils/pcap_loratap.py
+@@ -56,9 +56,14 @@ def _bw_to_loratap(bandwidth_hz: int) -> int:
+     """Convert bandwidth in Hz to the LoRaTap "125 kHz steps" encoding.
+ 
+     LoRaTap stores BW as ``bandwidth_kHz / 125``: 125 kHz → 1, 250 kHz
+-    → 2, 500 kHz → 4. Values that don't divide evenly are clamped to
+-    the nearest standard rate."""
++    → 2, 500 kHz → 4. Values near a standard rate are rounded to it.
++
++    v0.7.17: bandwidths below 125 kHz (62.5, 31.25, 15.625 kHz -- used by
++    MeshCore networks) have no LoRaTap v0 encoding.  They are written as
++    0 ("unknown") instead of being silently reported as 125 kHz."""
+     bw_khz = bandwidth_hz // 1000
++    if bw_khz < 94:
++        return 0   # not representable in 125 kHz steps
+     # Round to nearest standard LoRa BW (125, 250, 500). The spec
+     # technically allows arbitrary multiples but no real radio uses
+     # anything else, and Wireshark assumes the standard set.
+diff --git a/tests/unit/_lora_tx.py b/tests/unit/_lora_tx.py
+new file mode 100644
+index 0000000..dc75f40
+--- /dev/null
++++ b/tests/unit/_lora_tx.py
+@@ -0,0 +1,129 @@
++"""Minimal LoRa transmitter for loopback tests of the native decoder.
++
++Test-only.  It is the exact inverse of the receive chain in
++rfcensus/decoders/_native/lora (whitening, CRC, explicit header, Hamming,
++interleaving, Gray mapping, LDRO), condensed from the meshcore-sdr
++modulator (meshcore-lite/tools/meshcore_sdr, BSD-3-Clause, same owner).
++
++The second sync symbol follows what real transmitters send (measured on
++the captures in tests/fixtures): 128 bins below 8 * lo_nibble.
++"""
++from __future__ import annotations
++
++import numpy as np
++
++
++def _pn9(n=255):
++    out, b = [], 0xFF
++    for _ in range(n):
++        out.append(b)
++        b = ((b << 1) & 0xFF) | (((b >> 7) ^ (b >> 5) ^ (b >> 4) ^ (b >> 3)) & 1)
++    return out
++
++
++_PN9 = _pn9()
++
++
++def _crc16(data):
++    crc = 0
++    for byte in data:
++        crc ^= byte << 8
++        for _ in range(8):
++            crc = (((crc << 1) ^ 0x1021) if crc & 0x8000 else (crc << 1)) & 0xFFFF
++    return crc
++
++
++def _bit(v, i):
++    return (v >> i) & 1
++
++
++def _header(length, cr):
++    a, b, c = (length >> 4) & 0xF, length & 0xF, (cr << 1) | 1
++    c4 = _bit(a, 3) ^ _bit(a, 2) ^ _bit(a, 1) ^ _bit(a, 0)
++    c3 = _bit(a, 3) ^ _bit(b, 3) ^ _bit(b, 2) ^ _bit(b, 1) ^ _bit(c, 0)
++    c2 = _bit(a, 2) ^ _bit(b, 3) ^ _bit(b, 0) ^ _bit(c, 3) ^ _bit(c, 1)
++    c1 = _bit(a, 1) ^ _bit(b, 2) ^ _bit(b, 0) ^ _bit(c, 2) ^ _bit(c, 1) ^ _bit(c, 0)
++    c0 = _bit(a, 0) ^ _bit(b, 1) ^ _bit(c, 3) ^ _bit(c, 2) ^ _bit(c, 1) ^ _bit(c, 0)
++    return [a, b, c, c4, (c3 << 3) | (c2 << 2) | (c1 << 1) | c0]
++
++
++def _hamming(n, cr):
++    d0, d1, d2, d3 = _bit(n, 3), _bit(n, 2), _bit(n, 1), _bit(n, 0)
++    cw = ((d3 << 7) | (d2 << 6) | (d1 << 5) | (d0 << 4) | ((d3 ^ d2 ^ d1) << 3)
++          | ((d2 ^ d1 ^ d0) << 2) | ((d3 ^ d2 ^ d0) << 1) | (d3 ^ d1 ^ d0))
++    return cw >> (4 - cr)
++
++
++def _interleave(cws, sf_app, cw_len):
++    out = []
++    for r in range(cw_len):
++        v = 0
++        for j in range(sf_app):
++            v |= _bit(cws[(r - j - 1) % sf_app], cw_len - 1 - r) << (sf_app - 1 - j)
++        out.append(v)
++    return out
++
++
++def _gray_decode(v):
++    s = 1
++    while s < 16:
++        v ^= v >> s
++        s <<= 1
++    return v
++
++
++def encode_symbols(payload: bytes, sf: int, cr: int, ldro: bool):
++    n = 1 << sf
++    crc = _crc16(payload[:-2]) ^ payload[-1] ^ (payload[-2] << 8)
++    body = bytes(b ^ _PN9[i] for i, b in enumerate(payload)) + bytes([crc & 0xFF, crc >> 8])
++    nib = []
++    for b in body:
++        nib += [b & 0xF, b >> 4]
++    first = _header(len(payload), cr) + nib[: sf - 7]
++    first += [0] * (sf - 2 - len(first))
++    syms = [((_gray_decode(g) << 2) + 1) % n
++            for g in _interleave([_hamming(x, 4) for x in first], sf - 2, 8)]
++    rest, sf_app = nib[sf - 7:], (sf - 2 if ldro else sf)
++    for i in range(0, len(rest), sf_app):
++        blk = rest[i:i + sf_app]
++        blk += [0] * (sf_app - len(blk))
++        for g in _interleave([_hamming(x, cr) for x in blk], sf_app, 4 + cr):
++            v = _gray_decode(g)
++            syms.append((((v << 2) + 1) if ldro else (v + 1)) % n)
++    return syms
++
++
++def _phase(kind, s, n, tau):
++    if kind == "down":
++        return -np.pi * (tau * tau / n - tau)
++    tw = n - s
++    a = 2 * np.pi * ((s * tau + tau * tau / 2) / n - tau / 2)
++    phw = 2 * np.pi * ((s * tw + tw * tw / 2) / n - tw / 2)
++    t2 = tau - tw
++    return np.where(tau < tw, a, phw + 2 * np.pi * (t2 * t2 / (2 * n) - t2 / 2))
++
++
++def frame(payload: bytes, sf: int, bw: int, cr: int, ldro: bool, fs: int,
++          sync_word: int = 0x12, cfo_hz: float = 0.0, lead_chips: float = 300.0,
++          amplitude: float = 0.5) -> np.ndarray:
++    """complex64 capture at ``fs``: silence, one frame, silence."""
++    n = 1 << sf
++    plan = [("up", 0, n)] * 16
++    plan += [("up", (8 * (sync_word >> 4)) % n, n),
++             ("up", (8 * (sync_word & 0xF) - 128) % n, n),
++             ("down", 0, n), ("down", 0, n), ("down", 0, n / 4)]
++    plan += [("up", v, n) for v in encode_symbols(payload, sf, cr, ldro)]
++    starts = np.concatenate([[lead_chips], lead_chips + np.cumsum([p[2] for p in plan])])
++    total = starts[-1] + 300
++    t = np.arange(int(total * fs / bw)) / fs
++    chips = t * bw
++    ph = np.zeros(len(t))
++    acc = 0.0
++    on = np.zeros(len(t), dtype=bool)
++    for i, (kind, s, length) in enumerate(plan):
++        m = (chips >= starts[i]) & (chips < starts[i + 1])
++        ph[m] = acc + _phase(kind, s, n, chips[m] - starts[i])
++        on |= m
++        acc += float(_phase(kind, s, n, np.array([length]))[0])
++    sig = amplitude * np.exp(1j * (ph + 2 * np.pi * cfo_hz * t)) * on
++    return sig.astype(np.complex64)
+diff --git a/tests/unit/test_v0717_narrowband.py b/tests/unit/test_v0717_narrowband.py
+new file mode 100644
+index 0000000..735eeec
+--- /dev/null
++++ b/tests/unit/test_v0717_narrowband.py
+@@ -0,0 +1,164 @@
++"""v0.7.17: narrow bandwidths, sync-symbol model, ring-safe ingestion and
++carrier-offset estimation in the native LoRa decoder.
++
++Loopback frames come from tests/unit/_lora_tx.py.  Frames are placed a
++non-half fraction of a sample off the decoder's grid (lead_chips=x.2):
++the decoder still has no fractional-timing correction, so a frame whose
++chip boundaries fall ~0.5 sample off its grid can fail at any SNR (a known
++limitation, not covered here).
++"""
++from __future__ import annotations
++
++import ctypes
++import json
++from pathlib import Path
++
++import numpy as np
++import pytest
++
++from rfcensus.decoders import lora_native as ln
++from rfcensus.utils.pcap_loratap import _bw_to_loratap
++
++from . import _lora_tx as tx
++
++FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
++
++
++def _decode_baseband(sig, sf, bw, ldro, chunk=None):
++    d = ln.LoraDecoder(ln.LoraConfig(sample_rate_hz=bw, bandwidth=bw, sf=sf,
++                                     sync_word=0x12, ldro=ldro))
++    if chunk is None:
++        d.feed_baseband(sig)
++    else:
++        for i in range(0, len(sig), chunk):
++            d.feed_baseband(sig[i:i + chunk])
++    return list(d.pop_packets())
++
++
++def _payload(n, seed):
++    return bytes(np.random.default_rng(seed).integers(0, 256, n, dtype=np.uint8))
++
++
++def test_native_api_version():
++    assert ln.native_api_version() == 2
++
++
++@pytest.mark.parametrize("bw,ok", [
++    (15_625, 1), (31_250, 1), (62_500, 1), (125_000, 1), (250_000, 1),
++    (500_000, 1), (100_000, 0), (7_812, 0), (41_666, 0), (0, 0)])
++def test_bandwidth_table(bw, ok):
++    lib = ln._lib_get()
++    lib.lora_bandwidth_supported.restype = ctypes.c_int
++    lib.lora_bandwidth_supported.argtypes = [ctypes.c_uint32]
++    assert lib.lora_bandwidth_supported(bw) == ok
++
++
++def test_unsupported_bandwidth_rejected_in_python():
++    with pytest.raises(ValueError):
++        ln.LoraDecoder(ln.LoraConfig(sample_rate_hz=1_000_000,
++                                     bandwidth=100_000, sf=7))
++
++
++def test_ldro_rule_at_62k5():
++    assert not ln.ldro_required(9, 62_500)
++    assert ln.ldro_required(10, 62_500)
++
++
++@pytest.mark.parametrize("sf", [7, 8, 9, 10, 11, 12])
++@pytest.mark.parametrize("cr", [1, 4])
++def test_62k5_loopback_all_sf(sf, cr):
++    bw = 62_500
++    ldro = ln.ldro_required(sf, bw)
++    pl = _payload(24, sf * 10 + cr)
++    sig = tx.frame(pl, sf, bw, cr, ldro, fs=bw, lead_chips=300.2)
++    pkts = _decode_baseband(sig, sf, bw, ldro, chunk=4096)
++    good = [p for p in pkts if p.crc_ok and p.payload == pl]
++    assert good, [(p.payload_len, p.crc_ok) for p in pkts]
++    assert good[0].observed_sync_word == 0x12
++    assert good[0].cr == cr
++
++
++def test_sf8_sync_0x12_through_internal_resampler():
++    # SF8 + sync 0x12 never matched with the old late read of sync symbol 2
++    # (bin 8*2 + 192 mod 256 rounds to nibble 26).
++    bw, fs, sf = 250_000, 1_000_000, 8
++    pl = _payload(30, 8)
++    sig = tx.frame(pl, sf, bw, 1, False, fs=fs, lead_chips=300.2)
++    d = ln.LoraDecoder(ln.LoraConfig(sample_rate_hz=fs, bandwidth=bw, sf=sf,
++                                     sync_word=0x12))
++    for i in range(0, len(sig), 4096):
++        d.feed_cf(sig[i:i + 4096])
++    good = [p for p in d.pop_packets() if p.crc_ok and p.payload == pl]
++    assert good and good[0].observed_sync_word == 0x12
++
++
++def test_large_single_chunk_sf7():
++    # One call holding the whole frame used to overwrite the history the
++    # sync stage still needed (ring = 32 symbols at SF7).
++    bw, sf = 125_000, 7
++    pl = _payload(30, 77)
++    sig = tx.frame(pl, sf, bw, 1, False, fs=bw, lead_chips=3000.2)
++    sig = np.concatenate([sig, np.zeros(20000, dtype=np.complex64)])
++    pkts = _decode_baseband(sig, sf, bw, False, chunk=None)
++    assert any(p.crc_ok and p.payload == pl for p in pkts)
++
++
++@pytest.mark.parametrize("frac", [0.1, 0.2, 0.3, 0.7, 0.8])
++@pytest.mark.parametrize("cfo", [-15_000.0, -10_000.0, 10_000.0, 15_000.0])
++def test_carrier_offset_up_to_quarter_bandwidth(frac, cfo):
++    bw, sf = 62_500, 7
++    pl = _payload(20, int(frac * 10))
++    for lead in (300, 337, 371):
++        sig = tx.frame(pl, sf, bw, 1, False, fs=bw, cfo_hz=cfo,
++                       lead_chips=lead + frac)
++        pkts = _decode_baseband(sig, sf, bw, False, chunk=4096)
++        good = [p for p in pkts if p.crc_ok and p.payload == pl]
++        assert good, (lead, frac, cfo)
++        assert abs(good[0].cfo_hz - cfo) < 150.0
++
++
++def test_cfo_reported_for_weak_signal():
++    # The STO/CFO refinement used to be gated on an absolute magnitude
++    # (0.4 N), so a frame at amplitude 0.05 reported STO as carrier offset.
++    bw, sf = 62_500, 8
++    pl = _payload(20, 5)
++    sig = tx.frame(pl, sf, bw, 1, False, fs=bw, cfo_hz=2_000.0,
++                   lead_chips=411.3, amplitude=0.05)
++    pkts = _decode_baseband(sig, sf, bw, False, chunk=4096)
++    good = [p for p in pkts if p.crc_ok and p.payload == pl]
++    assert good and abs(good[0].cfo_hz - 2_000.0) < 150.0
++
++
++def test_real_captures_report_meshtastic_sync_word():
++    cases = [("meshtastic_real_907mhz_longfast", 11, 250_000, 906_875_000),
++             ("meshtastic_real_918mhz_shortfast", 7, 250_000, 918_875_000)]
++    for name, sf, bw, slot in cases:
++        man = json.loads((FIXTURES / f"{name}.manifest.json").read_text())
++        d = ln.LoraDecoder(ln.LoraConfig(
++            sample_rate_hz=man["sample_rate"], bandwidth=bw, sf=sf,
++            ldro=ln.ldro_required(sf, bw),
++            mix_freq_hz=man["center_freq_hz"] - slot))
++        data = (FIXTURES / f"{name}.cu8").read_bytes()
++        for i in range(0, len(data), 65536):
++            d.feed_cu8(data[i:i + 65536])
++        pkts = [p for p in d.pop_packets() if p.crc_ok]
++        assert pkts and all(p.observed_sync_word == 0x2B for p in pkts)
++
++
++def test_loratap_bandwidth_encoding():
++    assert _bw_to_loratap(125_000) == 1
++    assert _bw_to_loratap(250_000) == 2
++    assert _bw_to_loratap(500_000) == 4
++    assert _bw_to_loratap(62_500) == 0
++    assert _bw_to_loratap(31_250) == 0
++
++
++@pytest.mark.parametrize("sf,cr,n", [(7, 4, 250), (8, 4, 250), (7, 1, 255)])
++def test_long_frames_beyond_old_320_symbol_cap(sf, cr, n):
++    # 250 B at SF7 CR4/8 needs 584 data symbols; the old limit of 320
++    # dropped everything above 134 B there.
++    bw = 62_500
++    pl = _payload(n, n + sf)
++    sig = tx.frame(pl, sf, bw, cr, False, fs=bw, lead_chips=300.2)
++    pkts = _decode_baseband(sig, sf, bw, False, chunk=4096)
++    assert any(p.crc_ok and p.payload == pl for p in pkts)
+-- 
+2.43.0
+

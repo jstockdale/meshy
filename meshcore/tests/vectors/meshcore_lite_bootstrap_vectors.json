@@ -1,0 +1,217 @@
+{
+  "format_version": "meshcore-lite-bootstrap-vectors-v1.0",
+  "generated_at": "2026-05-03T23:03:29+00:00",
+  "scope": "Deterministic crypto-primitive vectors. No hardware involvement. Hand-crafted to unblock meshcore-lite stages 2-3 (crypto primitives and \u00a73 composite) before live-air captures arrive.",
+  "spec_reference": "meshcore_protocol_spec.md v1.0 (with v1.1 corrections pending). Sections relevant: \u00a73 (crypto primitives), \u00a74 (identity), \u00a711.1 (PAIR-ENC), \u00a712 (channel keying).",
+  "vectors": [
+    {
+      "kind": "constant",
+      "label": "section_marker_sha256",
+      "note": "SHA-256 of fixed inputs. Standard NIST-published vectors plus a few specific to meshcore-lite use."
+    },
+    {
+      "kind": "hash",
+      "label": "sha256_empty",
+      "input_hex": "",
+      "output_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "kind": "hash",
+      "label": "sha256_abc",
+      "input_hex": "616263",
+      "output_hex": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "kind": "hash",
+      "label": "sha256_meshcore_lite",
+      "input_hex": "6d657368636f72652d6c697465207465737420766563746f72207631",
+      "output_hex": "3891c896cd68f1abb2ab12b710e5450f6190b5f3b5c49c34f07e1e14ece32215"
+    },
+    {
+      "kind": "constant",
+      "label": "section_marker_hmac",
+      "note": "HMAC-SHA-256 truncated to first 2 bytes. This is the MAC primitive."
+    },
+    {
+      "kind": "hmac_truncated",
+      "label": "hmac_2byte_empty",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "input_hex": "",
+      "full_hmac_hex": "462476a897ddfdbd40d1420e08a5bcfeeb25c3e2ade6a0a9083b327b9ef9fca1",
+      "truncated_2byte_hex": "4624"
+    },
+    {
+      "kind": "hmac_truncated",
+      "label": "hmac_2byte_one_byte",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "input_hex": "41",
+      "full_hmac_hex": "7a5617f94ab611bab897a2b70c846bec9450abc351af2d99d0241c7d4a103d41",
+      "truncated_2byte_hex": "7a56"
+    },
+    {
+      "kind": "hmac_truncated",
+      "label": "hmac_2byte_block_aligned",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "input_hex": "4142434445464748494a4b4c4d4e4f50",
+      "full_hmac_hex": "5ea875f53c19a05fc3ea297c342a455f6a0b95ed21dae67e3531ec3c111b03a7",
+      "truncated_2byte_hex": "5ea8"
+    },
+    {
+      "kind": "hmac_truncated",
+      "label": "hmac_2byte_long",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "input_hex": "6d657368636f72652d6c697465207465737420766563746f72207631",
+      "full_hmac_hex": "68bce89bdbf7f9da17f855474e82edbc3aa684e530ba8a066f1ec550a05d4915",
+      "truncated_2byte_hex": "68bc"
+    },
+    {
+      "kind": "constant",
+      "label": "section_marker_aes128",
+      "note": "AES-128-ECB single-block. FIPS-197 Appendix C.1 vector first; then meshcore-specific."
+    },
+    {
+      "kind": "aes128_ecb_block",
+      "label": "aes128_ecb_fips197_c1",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "plaintext_hex": "00112233445566778899aabbccddeeff",
+      "ciphertext_hex": "69c4e0d86a7b0430d8cdb78070b4c55a"
+    },
+    {
+      "kind": "aes128_ecb_block",
+      "label": "aes128_ecb_meshcore_test_key",
+      "key_hex": "0102030405060708090a0b0c0d0e0f10",
+      "plaintext_hex": "68656c6c6f2c206d657368636f726521",
+      "ciphertext_hex": "479c21198cc9ea7333515cd4acf06bf6"
+    },
+    {
+      "kind": "constant",
+      "label": "section_marker_encrypt_then_mac",
+      "note": "The \u00a73 composite: AES-128-ECB block-by-block with zero-pad on final partial block, then HMAC-SHA-256 over ciphertext truncated to 2 bytes. Wire format: [mac(2)] [ciphertext(N)]. Key K is 32 bytes; aes_key = K[:16], mac_key = K (full 32). If plaintext_len is exactly a multiple of 16, NO extra padding block is added."
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_empty",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "",
+      "plaintext_len": 0,
+      "mac_hex": "4624",
+      "ciphertext_hex": "",
+      "ciphertext_len": 0
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_1byte",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "41",
+      "plaintext_len": 1,
+      "mac_hex": "c6d1",
+      "ciphertext_hex": "207863d56b74c956e0211ab7067da9d2",
+      "ciphertext_len": 16
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_15bytes",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "4142434445464748494a4b4c4d4e4f",
+      "plaintext_len": 15,
+      "mac_hex": "17c8",
+      "ciphertext_hex": "0f5b88870cdb6c4abbe6684c4e40a3d9",
+      "ciphertext_len": 16
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_16bytes_aligned",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "4142434445464748494a4b4c4d4e4f50",
+      "plaintext_len": 16,
+      "mac_hex": "d767",
+      "ciphertext_hex": "2d05f5be5761250c25d6c1540baef4bb",
+      "ciphertext_len": 16
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_17bytes",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "4142434445464748494a4b4c4d4e4f5051",
+      "plaintext_len": 17,
+      "mac_hex": "050a",
+      "ciphertext_hex": "2d05f5be5761250c25d6c1540baef4bb37f796f30e00f36df178f0f03a09f5eb",
+      "ciphertext_len": 32
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_32bytes_aligned",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "plaintext_len": 32,
+      "mac_hex": "e874",
+      "ciphertext_hex": "2d05f5be5761250c25d6c1540baef4bb6238d84eb3fb6e20ed9d44adff486018",
+      "ciphertext_len": 32
+    },
+    {
+      "kind": "encrypt_then_mac",
+      "label": "etm_hello_meshcore",
+      "key_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "plaintext_hex": "68656c6c6f2c206d657368636f726521",
+      "plaintext_len": 16,
+      "mac_hex": "dc38",
+      "ciphertext_hex": "479c21198cc9ea7333515cd4acf06bf6",
+      "ciphertext_len": 16
+    },
+    {
+      "kind": "constant",
+      "label": "section_marker_ed25519",
+      "note": "Ed25519 sign+verify. RFC 8032 \u00a77.1 TEST 1 (empty message) and TEST 3 (message='\\xaf\\x82'). Plus tampering check: same sig, last byte of message flipped, verify must fail."
+    },
+    {
+      "kind": "ed25519_sign_verify",
+      "label": "ed25519_rfc8032_test1_empty",
+      "seed_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "pubkey_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "message_hex": "",
+      "signature_hex": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+      "verify_clean": true
+    },
+    {
+      "kind": "ed25519_sign_verify",
+      "label": "ed25519_rfc8032_test3_af82",
+      "seed_hex": "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+      "pubkey_hex": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "message_hex": "af82",
+      "signature_hex": "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+      "verify_clean": true
+    },
+    {
+      "kind": "ed25519_verify_negative",
+      "label": "ed25519_rfc8032_test3_tampered",
+      "pubkey_hex": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "message_hex": "af83",
+      "signature_hex": "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+      "verify_clean": false
+    },
+    {
+      "kind": "constant",
+      "label": "section_marker_x25519",
+      "note": "X25519 raw. RFC 7748 \u00a76.1 example: Alice's private key + Bob's public key -> shared secret. Then the meshcore-specific Ed25519->Curve25519 transposition test: derive an Ed25519 keypair, transpose pub+priv to Curve25519, perform X25519, verify both endpoints arrive at the same shared secret. This is the load-bearing primitive for ANON_REQ and all PAIR-ENC traffic."
+    },
+    {
+      "kind": "x25519_raw",
+      "label": "x25519_rfc7748_alice_to_bob",
+      "scalar_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "u_coord_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+      "shared_hex": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    },
+    {
+      "kind": "ecdh_via_ed25519_transposition",
+      "label": "ecdh_seed_aa_to_seed_bb",
+      "note": "This is THE meshcore-lite ECDH path: identities are Ed25519, but ECDH happens on the corresponding Curve25519 keys via the standard transposition (see libsodium crypto_sign_ed25519_pk_to_curve25519 / crypto_sign_ed25519_sk_to_curve25519). Implementations not using this transposition will not interop.",
+      "seed_a_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "seed_b_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pubkey_a_ed25519_hex": "e734ea6c2b6257de72355e472aa05a4c487e6b463c029ed306df2f01b5636b58",
+      "pubkey_b_ed25519_hex": "7d59c5623dd40a74aa4d5a32ac645d3b3f95daeae4c22be25476dd6a486f7382",
+      "pubkey_a_curve25519_hex": "552291f02c9317519633021302d0f7ba39b1cf32310e23ee7aa6a4312ae4a027",
+      "pubkey_b_curve25519_hex": "88b7d0feb1dbdc9cdefa2a814503ee2bbe5468e17a3d0068e4f823bf2f94d142",
+      "shared_secret_hex": "dc10065ba65914f0acc1a52964511ac3a72b659449140e3a82d0574f62dc423d"
+    }
+  ]
+}
