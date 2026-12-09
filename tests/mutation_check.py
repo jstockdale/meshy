@@ -402,11 +402,15 @@ MUTATIONS = [
     ("ID basis not set from the sync word", "identify.h",
      "    out.basis_    = (out.protocol_ == Protocol::Unknown) ? Basis::None : Basis::SyncWord;\n", ""),
     ("ID structure names Meshtastic whenever it fits, even if MeshCore fits too", "identify.h",
-     "    if (out.fits_meshtastic_ != out.fits_meshcore_) {",
-     "    if (out.fits_meshtastic_ || out.fits_meshcore_) {"),
+     "    if (count == 1) {",
+     "    if (count >= 1) {"),
     ("ID structure names the wrong protocol", "identify.h",
-     "out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic : Protocol::MeshCore;",
-     "out.protocol_ = out.fits_meshtastic_ ? Protocol::MeshCore : Protocol::Meshtastic;"),
+     "        out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic\n"
+     "                      : out.fits_meshcore_   ? Protocol::MeshCore\n"
+     "                      :                        Protocol::Kestrel;",
+     "        out.protocol_ = out.fits_meshtastic_ ? Protocol::MeshCore\n"
+     "                      : out.fits_meshcore_   ? Protocol::Meshtastic\n"
+     "                      :                        Protocol::Kestrel;"),
     ("ID nothing ever fits MeshCore", "identify.h",
      "    out.fits_meshcore_   = detail::fitsMeshCore(raw, len);",
      "    out.fits_meshcore_   = false;"),
@@ -414,11 +418,12 @@ MUTATIONS = [
      "    out.fits_meshtastic_ = detail::fitsMeshtastic(raw, len);",
      "    out.fits_meshtastic_ = true;"),
     ("ID ambiguous() true whenever both fit, sync word or not", "identify.h",
-     "        return basis_ == Basis::None && fits_meshtastic_ && fits_meshcore_;",
-     "        return fits_meshtastic_ && fits_meshcore_;"),
+     "        return basis_ == Basis::None && count > 1;",
+     "        return count > 1;"),
     ("ID well_formed() ignores the bytes", "identify.h",
      "        return protocol_ == Protocol::Meshtastic ? fits_meshtastic_\n"
      "             : protocol_ == Protocol::MeshCore   ? fits_meshcore_\n"
+     "             : protocol_ == Protocol::Kestrel    ? fits_kestrel_\n"
      "             :                                     false;",
      "        return protocol_ != Protocol::Unknown;"),
     ("ID MeshCore view handed out for a Meshtastic frame", "identify.h",
@@ -428,8 +433,14 @@ MUTATIONS = [
      "        return protocol_ == Protocol::Meshtastic ? &meshtastic_ : nullptr;",
      "        return (protocol_ == Protocol::Meshtastic && fits_meshtastic_) ? &meshtastic_ : nullptr;"),
     ("ID dispatch sends MeshCore frames to the unknown handler", "identify.h",
-     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n        on_meshcore(*c);\n",
-     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n        (void)c; on_unknown(frame);\n"),
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n"
+     "        on_meshcore(*c);\n"
+     "    } else {\n"
+     "        on_unknown(frame);\n",
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n"
+     "        (void)c; on_unknown(frame);\n"
+     "    } else {\n"
+     "        on_unknown(frame);\n"),
     # No entry for the sync word constants themselves: a static_assert on
     # each side (meshy_packet.h, meshcore/detail/radio.h) stops the build if
     # either differs from that protocol's own constant.
