@@ -40,8 +40,8 @@ for other work, so its new sniffer firmware was built and not run.
 | T3-S3 transmitting MeshCore frames off-network, SDR receiving: 921.000 MHz, 62.5 kHz, SF7, -9 dBm, two runs of 32 frames | every frame transmitted (64 of 64 `tx_done`, no radio errors); the SDR detected all 64 and decoded 62 byte for byte, 31 in each run, a different frame lost in each, so each of the 32 was received intact at least once; meshy's decoder and the reference parser agree on all 62 |
 | The three frames built on the T3-S3 | a channel message and a direct message decrypt on the desktop under the test keys to the text that was sent; the acknowledgement for the direct message, built after the board decrypted it with the other test identity, matches |
 | T3-S3 on the live Meshtastic channel after those tests: 913.125 MHz, 250 kHz, SF9, 237 s | 34 frames with good CRC, 1 CRC error; 30 decrypted, all 30 on the public channel, 4 on other channels; device and desktop agree on all 34 (0 `MESH` lines differ); 19 relay frames identical byte for byte; 10 duplicates flagged of 10 expected; no relay decision breaks the rule; `processRx` median 521 us |
-| Listening on the US MeshCore setting, 910.525 MHz 62.5 kHz SF7 | T3-S3: **3 frames** in about 42 minutes of listening over five runs, each with a good CRC under sync word 0x12, RSSI about -91 dBm, SNR -4 to -5.5 dB. SDR: nothing in 300 s twice and 1,800 s once; signals that weak are below what it decodes. |
-| Those 3 frames, decoded on the board and on the desktop | one ANON_REQ and two GRP_TXT, all flood-routed, with 9, 11 and 12 hops of 3-, 2- and 3-byte path hashes; every length consistent with the frame's; meshy's decoder and the reference parser agree on all three. None decrypts: no keys for those channels or that destination. |
+| Listening on the US MeshCore setting, 910.525 MHz 62.5 kHz SF7 | T3-S3: **4 frames** in about 59 minutes of listening over six runs, each with a good CRC under sync word 0x12, RSSI -91 to -95 dBm, SNR -3.75 to -5.5 dB; one more arrived with a failed CRC and was not used. SDR: nothing in 300 s twice and 1,800 s once; signals that weak are below what it decodes. |
+| Those 4 frames, decoded on the board and on the desktop | one ANON_REQ, one REQ and two GRP_TXT, all flood-routed, with 9, 10, 11 and 12 hops of 3-, 1-, 2- and 3-byte path hashes; every length consistent with the frame's; meshy's decoder and the reference parser agree on all four. None decrypts: no keys for those channels or those destinations. |
 | Other MeshCore settings, SDR only: 915.000 MHz 250 kHz SF10 (180 s); 927.875 and 907.875 MHz SF7, 923.125 and 920.250 MHz SF8, all 62.5 kHz (120 s each) | no preamble on any |
 | ESP-IDF v5.4.1 builds | esp32p4: the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the T3-S3 firmware, receive-only and with its test transmitter. No warnings. |
 
@@ -97,20 +97,20 @@ What the SDR tool got wrong, at an SNR of 17 to 22 dB:
 
 After the transmit test the board, back on its receive-only build, listened
 on the setting public listings give for MeshCore in the United States. It
-received three frames, each with a good LoRa CRC under sync word 0x12, at
-about -91 dBm and an SNR of -4 to -5.5 dB, which is near the limit for SF7.
-The SDR, listening at the same time for one of them, detected nothing:
+received four frames, each with a good LoRa CRC under sync word 0x12, at
+-91 to -95 dBm and an SNR of -3.75 to -5.5 dB, which is near the limit for
+SF7. The SDR, listening at the same time for one of them, detected nothing:
 signals that weak are below what it decodes from where it stood.
 
 These are the first frames from another implementation that this code has
 seen. What they show is narrow and worth having: the envelope of the
 specification's section 6 (header byte, path-length byte with its hash-size
-code, path, payload) describes what a real network sends, including 2- and
-3-byte path hashes and paths of up to 12 hops, and meshy's decoder and the
-specification author's reference parser read them identically. What they
-do not show is anything about payloads: none of the three could be
-decrypted, so no channel hash, MAC, plaintext layout or signature from a
-real device has been checked.
+code, path, payload) describes what a real network sends, with path hashes
+of all three sizes (1, 2 and 3 bytes) and paths of up to 12 hops, and
+meshy's decoder and the specification author's reference parser read them
+identically. What they do not show is anything about payloads: none of the
+four could be decrypted, so no channel hash, MAC, plaintext layout or
+signature from a real device has been checked.
 
 Two things limit what the listening figures mean. The first is not
 understood; the second is, and is the host's doing:
@@ -118,18 +118,19 @@ understood; the second is, and is the host's doing:
 - The board's instantaneous RSSI reads -77 dBm continuously on this
   frequency, against -93 dBm at 921 MHz on the same board and -85 to
   -88 dBm on the Meshtastic channel. Something raises the floor near
-  910.5 MHz here, at this place or on this board. The three frames came
+  910.5 MHz here, at this place or on this board. The four frames came
   through it; weaker ones will not have.
 - Captures longer than a few minutes were cut short by the host, not the
   board: the kernel log shows the machine's USB hub chain disconnecting
-  and re-enumerating three times that evening, which ends the capture and
-  power-cycles the board (it then starts again on its test frequency).
-  Listening time above is counted only up to each cut. `capture.py` does
-  not yet reconnect after such a drop.
+  and re-enumerating four times that evening while a capture was running,
+  which ends the capture and power-cycles the board (it then starts again
+  on its test frequency). The sixth run, meant to be 30 minutes, was cut
+  the same way after 17. Listening time above is counted only up to each
+  cut. `capture.py` does not yet reconnect after such a drop.
 
 ### What these checks do not show
 
-- **Nothing has been exchanged with a real MeshCore device.** Three of a
+- **Nothing has been exchanged with a real MeshCore device.** Four of a
   live network's frames were decoded as far as the envelope. No payload of
   theirs has been decrypted, and no frame of ours has been decoded by
   another implementation: both ends of the transmit test are meshy's work

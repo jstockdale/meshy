@@ -12,7 +12,7 @@ optional for it.
 
 Receive real traffic and compare this library's decoding with the Python
 reference. A start has been made: a T3-S3 running
-`tests/device/t3_s3_radio` has received three frames from a live network
+`tests/device/t3_s3_radio` has received four frames from a live network
 and both decoders agree on them ([../VALIDATION.md](../VALIDATION.md)).
 That is the envelope only. What is needed is volume, and frames whose
 keys we hold, so that payloads are compared too: a stock device set to

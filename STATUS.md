@@ -689,7 +689,7 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
   2.28.
 - **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
   refuses to compile on 2.x.
-- **Nothing has been exchanged with a real MeshCore device.** Three frames
+- **Nothing has been exchanged with a real MeshCore device.** Four frames
   from a live network were received and their envelopes decoded, in
   agreement with the reference parser; none could be decrypted, for want
   of keys. The frames meshy sends have so far been received only by

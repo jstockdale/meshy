@@ -245,15 +245,15 @@ What was done, and where it departs from the ruling's sketch:
 
 ### First frames from a live network (2026-12-08)
 
-Three frames were received on 910.525 MHz, 62.5 kHz, SF7 by a LilyGO T3-S3
-running `tests/device/t3_s3_radio`: one ANON_REQ and two GRP_TXT, all
-flood-routed, with 9, 11 and 12 hops of 3-, 2- and 3-byte path hashes.
-This implementation and Agent A's reference parser decode all three the
-same way and neither reports anything malformed. None could be decrypted
-(no keys for those channels or that destination), so nothing beyond the
-envelope of section 6 has been compared with a real device yet. No change
-to the specification or the code follows from them. The frames are kept
-outside the repository.
+Four frames were received on 910.525 MHz, 62.5 kHz, SF7 by a LilyGO T3-S3
+running `tests/device/t3_s3_radio`: one ANON_REQ, one REQ and two GRP_TXT,
+all flood-routed, with 9, 10, 11 and 12 hops of 3-, 1-, 2- and 3-byte path
+hashes. This implementation and Agent A's reference parser decode all four
+the same way and neither reports anything malformed. None could be
+decrypted (no keys for those channels or those destinations), so nothing
+beyond the envelope of section 6 has been compared with a real device
+yet. No change to the specification or the code follows from them. The
+frames are kept outside the repository.
 
 ### Sources consulted outside Agent A's documents
 

@@ -12,7 +12,7 @@ from meshy's root. To tell its frames from the other side's, see
 > it is used here only to say which protocol this module implements.
 
 - **Status**: 0.9.1, a pre-release for testing. All 55 conformance
-  vectors pass on both backends. It has decoded the envelopes of three
+  vectors pass on both backends. It has decoded the envelopes of four
   frames from a live MeshCore network, in agreement with the reference
   parser, and has transmitted its own frames to an SDR. **It has not yet
   exchanged a packet with a real MeshCore device**: nothing of theirs has
