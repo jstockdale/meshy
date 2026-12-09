@@ -2,10 +2,10 @@
 
 A C++17 codec for the MeshCore mesh-radio protocol: frames, identities,
 encryption, every payload type, and the routing decisions a node makes on
-receive. It is one of the two protocol sides of
+receive. It is one of the protocol sides of
 [meshy](../../README.md), lives in `include/meshy/meshcore/`, and is built
-from meshy's root. To tell its frames from the other side's, see
-[Two protocols](../../README.md#two-protocols).
+from meshy's root. To tell its frames from another side's, see
+[More than one protocol](../../README.md#more-than-one-protocol).
 
 > **Not affiliated with, endorsed by, or sponsored by the MeshCore
 > project.** "MeshCore" is the name of that project and of its protocol;
