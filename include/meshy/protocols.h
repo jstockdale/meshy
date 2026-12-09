@@ -44,6 +44,7 @@
 #include "protocol.h"
 #include "meshtastic/meshtastic.h"
 #include "meshcore/meshcore.h"
+#include "kestrel/kestrel.h"
 #include "identify.h"
 
 #endif // MESHY_PROTOCOLS_H

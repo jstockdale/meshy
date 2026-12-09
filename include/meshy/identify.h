@@ -57,6 +57,7 @@
 #include "protocol.h"
 #include "meshy_packet.h"               // meshParsePacket
 #include "meshcore/detail/radio.h"      // meshy::meshcore::decode_frame, plain and tagged
+#include "kestrel/detail/radio.h"       // meshy::kestrel::decode_frame, plain and tagged
 
 #include <cstddef>
 #include <cstdint>
@@ -96,11 +97,15 @@ public:
     // whatever protocol() says.
     constexpr bool fits_meshtastic() const noexcept { return fits_meshtastic_; }
     constexpr bool fits_meshcore()   const noexcept { return fits_meshcore_; }
+    constexpr bool fits_kestrel()    const noexcept { return fits_kestrel_; }
 
-    // True when the bytes satisfy both protocols and nothing else decided
-    // between them.
+    // True when the bytes satisfy more than one protocol and nothing else
+    // decided between them.
     constexpr bool ambiguous() const noexcept {
-        return basis_ == Basis::None && fits_meshtastic_ && fits_meshcore_;
+        const int count = (fits_meshtastic_ ? 1 : 0) +
+                          (fits_meshcore_   ? 1 : 0) +
+                          (fits_kestrel_    ? 1 : 0);
+        return basis_ == Basis::None && count > 1;
     }
 
     // True when the frame parser of protocol() accepts the bytes. With a
@@ -110,6 +115,7 @@ public:
     constexpr bool well_formed() const noexcept {
         return protocol_ == Protocol::Meshtastic ? fits_meshtastic_
              : protocol_ == Protocol::MeshCore   ? fits_meshcore_
+             : protocol_ == Protocol::Kestrel    ? fits_kestrel_
              :                                     false;
     }
 
@@ -122,6 +128,9 @@ public:
     }
     constexpr const MeshCoreBytes* meshcore() const noexcept {
         return protocol_ == Protocol::MeshCore ? &meshcore_ : nullptr;
+    }
+    constexpr const KestrelBytes* kestrel() const noexcept {
+        return protocol_ == Protocol::Kestrel ? &kestrel_ : nullptr;
     }
 
     // The bytes that were looked at.
@@ -136,10 +145,12 @@ private:
     Basis               basis_    = Basis::None;
     bool                fits_meshtastic_ = false;
     bool                fits_meshcore_   = false;
+    bool                fits_kestrel_    = false;
     const std::uint8_t* data_ = nullptr;
     std::size_t         size_ = 0;
     MeshtasticBytes     meshtastic_;
     MeshCoreBytes       meshcore_;
+    KestrelBytes        kestrel_;
 };
 
 namespace detail {
@@ -158,6 +169,12 @@ inline bool fitsMeshCore(const std::uint8_t* raw, std::size_t len) noexcept {
     return meshcore::decode_frame(meshcore::const_byte_span{ raw, len }, scratch) == meshcore::Status::Ok;
 }
 
+inline bool fitsKestrel(const std::uint8_t* raw, std::size_t len) noexcept {
+    if (raw == nullptr) return false;
+    kestrel::Frame scratch;
+    return kestrel::decode_frame(kestrel::const_byte_span{ raw, len }, scratch) == kestrel::Status::Ok;
+}
+
 } // namespace detail
 
 // Identify a frame from its bytes alone. See "How sure the answer is" at
@@ -169,10 +186,17 @@ inline Identified identify(const std::uint8_t* raw, std::size_t len) noexcept {
     out.size_ = len;
     out.meshtastic_ = MeshtasticBytes::assume(raw, len);
     out.meshcore_   = MeshCoreBytes::assume(raw, len);
+    out.kestrel_    = KestrelBytes::assume(raw, len);
     out.fits_meshtastic_ = detail::fitsMeshtastic(raw, len);
     out.fits_meshcore_   = detail::fitsMeshCore(raw, len);
-    if (out.fits_meshtastic_ != out.fits_meshcore_) {
-        out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic : Protocol::MeshCore;
+    out.fits_kestrel_    = detail::fitsKestrel(raw, len);
+    const int count = (out.fits_meshtastic_ ? 1 : 0) +
+                      (out.fits_meshcore_   ? 1 : 0) +
+                      (out.fits_kestrel_    ? 1 : 0);
+    if (count == 1) {
+        out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic
+                      : out.fits_meshcore_   ? Protocol::MeshCore
+                      :                        Protocol::Kestrel;
         out.basis_    = Basis::Structure;
     }
     return out;
@@ -205,6 +229,24 @@ inline void dispatch(const Identified& frame,
         on_meshtastic(*m);
     } else if (const MeshCoreBytes* c = frame.meshcore()) {
         on_meshcore(*c);
+    } else {
+        on_unknown(frame);
+    }
+}
+
+// Four-handler overload that also dispatches Kestrel v1 frames.
+template <class OnMeshtastic, class OnMeshCore, class OnKestrel, class OnUnknown>
+inline void dispatch(const Identified& frame,
+                     OnMeshtastic&& on_meshtastic,
+                     OnMeshCore&&   on_meshcore,
+                     OnKestrel&&    on_kestrel,
+                     OnUnknown&&    on_unknown) {
+    if (const MeshtasticBytes* m = frame.meshtastic()) {
+        on_meshtastic(*m);
+    } else if (const MeshCoreBytes* c = frame.meshcore()) {
+        on_meshcore(*c);
+    } else if (const KestrelBytes* k = frame.kestrel()) {
+        on_kestrel(*k);
     } else {
         on_unknown(frame);
     }

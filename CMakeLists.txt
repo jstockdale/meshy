@@ -22,12 +22,22 @@
 
 if(ESP_PLATFORM)
     if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/meshcore_impl.cpp")
-        idf_component_register(SRCS "src/meshcore_impl.cpp"
-                                    "src/meshcore_monocypher.cpp"
-                                    "src/meshcore_ed25519_monocypher.cpp"
+        set(_meshy_idf_srcs
+            "src/meshcore_impl.cpp"
+            "src/meshcore_monocypher.cpp"
+            "src/meshcore_ed25519_monocypher.cpp")
+        set(_meshy_idf_defs MESHY_MESHCORE_CRYPTO_USE_MBEDTLS)
+        if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/kestrel_impl.cpp")
+            list(APPEND _meshy_idf_srcs
+                "src/kestrel_impl.cpp"
+                "src/kestrel_monocypher_core.cpp"
+                "src/kestrel_monocypher.cpp")
+            list(APPEND _meshy_idf_defs MESHY_KESTREL_CRYPTO_USE_MONOCYPHER)
+        endif()
+        idf_component_register(SRCS ${_meshy_idf_srcs}
                                INCLUDE_DIRS "include"
                                REQUIRES mbedtls)
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_MESHCORE_CRYPTO_USE_MBEDTLS)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE ${_meshy_idf_defs})
         target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
     else()
         idf_component_register(INCLUDE_DIRS "include"
@@ -251,6 +261,90 @@ if(_meshy_meshcore_build)
 endif()
 
 # -----------------------------------------------------------------------------
+# meshy::kestrel — Kestrel v1 (RFC-0001..RFC-0006)
+#
+# Defaults to the vendored Monocypher 4.0.3 backend (zero external crypto
+# dependencies, identical on desktop and ESP-IDF). Also supports OPENSSL
+# (OpenSSL 3) and NULL (fail-closed codec-only mode).
+# -----------------------------------------------------------------------------
+
+set(MESHY_BUILD_KESTREL "AUTO" CACHE STRING "Build the Kestrel v1 library target: AUTO, ON or OFF")
+set_property(CACHE MESHY_BUILD_KESTREL PROPERTY STRINGS AUTO ON OFF)
+set(MESHY_KESTREL_CRYPTO_BACKEND "AUTO" CACHE STRING "Kestrel crypto backend: AUTO, MONOCYPHER, OPENSSL or NULL")
+set_property(CACHE MESHY_KESTREL_CRYPTO_BACKEND PROPERTY STRINGS AUTO MONOCYPHER OPENSSL NULL)
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/meshy/kestrel/detail/common.h" _meshy_kestrel_version_lines
+     REGEX "^#define MESHY_KESTREL_VERSION_(MAJOR|MINOR|PATCH) ")
+foreach(_part MAJOR MINOR PATCH)
+    string(REGEX MATCH "MESHY_KESTREL_VERSION_${_part} ([0-9]+)" _m "${_meshy_kestrel_version_lines}")
+    if(NOT _m)
+        message(FATAL_ERROR "MESHY_KESTREL_VERSION_${_part} not found in include/meshy/kestrel/detail/common.h")
+    endif()
+    set(MESHY_KESTREL_VERSION_${_part} "${CMAKE_MATCH_1}")
+endforeach()
+set(MESHY_KESTREL_VERSION_STRING
+    "${MESHY_KESTREL_VERSION_MAJOR}.${MESHY_KESTREL_VERSION_MINOR}.${MESHY_KESTREL_VERSION_PATCH}")
+
+set(_meshy_kestrel_build OFF)
+if(NOT MESHY_BUILD_KESTREL STREQUAL "OFF")
+    set(_meshy_kestrel_backend "${MESHY_KESTREL_CRYPTO_BACKEND}")
+    if(_meshy_kestrel_backend STREQUAL "AUTO")
+        set(_meshy_kestrel_backend "MONOCYPHER")
+    endif()
+    if(NOT _meshy_kestrel_backend MATCHES "^(MONOCYPHER|OPENSSL|NULL)$")
+        message(FATAL_ERROR
+            "MESHY_KESTREL_CRYPTO_BACKEND must be AUTO, MONOCYPHER, OPENSSL or NULL "
+            "(got '${MESHY_KESTREL_CRYPTO_BACKEND}')")
+    endif()
+    set(_meshy_kestrel_build ON)
+endif()
+
+if(_meshy_kestrel_build)
+    set(MESHY_KESTREL_CRYPTO_BACKEND "${_meshy_kestrel_backend}" CACHE STRING
+        "Kestrel crypto backend: AUTO, MONOCYPHER, OPENSSL or NULL" FORCE)
+    set(_meshy_kestrel_backend_define MESHY_KESTREL_CRYPTO_USE_${_meshy_kestrel_backend})
+    message(STATUS "meshy: Kestrel ${MESHY_KESTREL_VERSION_STRING}, crypto backend = ${_meshy_kestrel_backend}")
+
+    add_library(meshy_kestrel_warnings INTERFACE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(meshy_kestrel_warnings INTERFACE
+            -Wall -Wextra -Wpedantic
+            -Wshadow -Wconversion -Wsign-conversion
+            -Wnon-virtual-dtor -Wold-style-cast
+            -Wcast-align -Wunused -Woverloaded-virtual
+            -Wdouble-promotion -Wformat=2)
+    elseif(MSVC)
+        target_compile_options(meshy_kestrel_warnings INTERFACE /W4)
+    endif()
+
+    add_library(meshy_kestrel_headers INTERFACE)
+    add_library(meshy::kestrel_headers ALIAS meshy_kestrel_headers)
+    target_include_directories(meshy_kestrel_headers INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>)
+    target_compile_features(meshy_kestrel_headers INTERFACE cxx_std_17)
+
+    add_library(meshy_kestrel_impl STATIC src/kestrel_impl.cpp)
+    add_library(meshy::kestrel ALIAS meshy_kestrel_impl)
+    set_target_properties(meshy_kestrel_impl PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    target_link_libraries(meshy_kestrel_impl
+        PUBLIC  meshy_kestrel_headers
+        PRIVATE $<BUILD_INTERFACE:meshy_kestrel_warnings>)
+    target_compile_definitions(meshy_kestrel_impl PRIVATE ${_meshy_kestrel_backend_define})
+
+    if(_meshy_kestrel_backend STREQUAL "MONOCYPHER")
+        target_include_directories(meshy_kestrel_impl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_sources(meshy_kestrel_impl PRIVATE
+            src/kestrel_monocypher_core.cpp
+            src/kestrel_monocypher.cpp)
+    elseif(_meshy_kestrel_backend STREQUAL "OPENSSL")
+        find_package(OpenSSL 3.0 REQUIRED)
+        target_link_libraries(meshy_kestrel_impl PUBLIC OpenSSL::Crypto)
+    endif()
+endif()
+
+# -----------------------------------------------------------------------------
 # Tests and examples (built only when meshy is the top-level project)
 # -----------------------------------------------------------------------------
 
@@ -276,7 +370,7 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
 
     if(MESHY_BUILD_EXAMPLES)
         foreach(ex 01_decode_frame 02_build_text_broadcast 03_session_round_trip 04_relay
-                   05_two_protocols)
+                   05_two_protocols 06_three_protocols)
             add_executable(${ex} examples/${ex}.cpp)
             target_link_libraries(${ex} PRIVATE meshy)
         endforeach()
@@ -318,6 +412,20 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         endif()
         if(MESHY_MESHCORE_BUILD_TOOLS)
             add_subdirectory(tools/meshcore)
+        endif()
+    endif()
+
+    if(_meshy_kestrel_build)
+        option(MESHY_KESTREL_BUILD_TESTS    "Build the Kestrel v1 tests"    ON)
+        option(MESHY_KESTREL_BUILD_EXAMPLES "Build the Kestrel v1 examples" ON)
+        if(MESHY_KESTREL_BUILD_TESTS)
+            include(CTest)
+            if(BUILD_TESTING)
+                add_subdirectory(tests/kestrel)
+            endif()
+        endif()
+        if(MESHY_KESTREL_BUILD_EXAMPLES)
+            add_subdirectory(examples/kestrel)
         endif()
     endif()
 endif()

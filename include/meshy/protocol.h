@@ -39,6 +39,7 @@ enum class Protocol : std::uint8_t {
     Unknown    = 0,
     Meshtastic = 1,
     MeshCore   = 2,
+    Kestrel    = 3,
 };
 
 constexpr const char* to_string(Protocol p) noexcept {
@@ -46,6 +47,7 @@ constexpr const char* to_string(Protocol p) noexcept {
         case Protocol::Unknown:    return "Unknown";
         case Protocol::Meshtastic: return "Meshtastic";
         case Protocol::MeshCore:   return "MeshCore";
+        case Protocol::Kestrel:    return "Kestrel";
     }
     return "Unknown";
 }
@@ -64,11 +66,13 @@ constexpr const char* to_string(Protocol p) noexcept {
 
 inline constexpr std::uint8_t kSyncWordMeshtastic = 0x2B;
 inline constexpr std::uint8_t kSyncWordMeshCore   = 0x12;
+inline constexpr std::uint8_t kSyncWordKestrel    = 0x56;
 
 // The protocol whose networks use `sync_word`, or Protocol::Unknown.
 constexpr Protocol protocol_for_sync_word(std::uint8_t sync_word) noexcept {
     return sync_word == kSyncWordMeshtastic ? Protocol::Meshtastic
          : sync_word == kSyncWordMeshCore   ? Protocol::MeshCore
+         : sync_word == kSyncWordKestrel    ? Protocol::Kestrel
          :                                    Protocol::Unknown;
 }
 
@@ -79,6 +83,7 @@ constexpr bool sync_word_for(Protocol protocol, std::uint8_t* out) noexcept {
     switch (protocol) {
         case Protocol::Meshtastic: *out = kSyncWordMeshtastic; return true;
         case Protocol::MeshCore:   *out = kSyncWordMeshCore;   return true;
+        case Protocol::Kestrel:    *out = kSyncWordKestrel;    return true;
         case Protocol::Unknown:    break;
     }
     return false;
@@ -133,6 +138,7 @@ private:
 
 using MeshtasticBytes = TaggedBytes<Protocol::Meshtastic>;
 using MeshCoreBytes   = TaggedBytes<Protocol::MeshCore>;
+using KestrelBytes    = TaggedBytes<Protocol::Kestrel>;
 
 } // namespace meshy
 
