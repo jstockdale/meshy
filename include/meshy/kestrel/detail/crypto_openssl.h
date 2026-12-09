@@ -42,12 +42,16 @@ inline bool ed25519_sign(const std::uint8_t  seed[32],
                          const std::uint8_t* msg,
                          std::size_t         msg_len,
                          std::uint8_t        sig[64]) noexcept {
+    if (seed == nullptr || sig == nullptr || (msg == nullptr && msg_len > 0u) ||
+        msg_len > 0x7FFFFFFFu) {
+        return fail(sig, 64);
+    }
     EVP_PKEY* pkey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, seed, 32);
     if (pkey == nullptr) return fail(sig, 64);
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     std::size_t sig_len = 64;
     const std::uint8_t empty = 0;
-    const std::uint8_t* m = (msg != nullptr) ? msg : &empty;
+    const std::uint8_t* m = (msg_len > 0u) ? msg : &empty;
     bool ok = ctx != nullptr;
     ok = ok && EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, pkey) == 1;
     ok = ok && EVP_DigestSign(ctx, sig, &sig_len, m, msg_len) == 1 && sig_len == 64;
@@ -60,6 +64,11 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
                            const std::uint8_t  sig[64],
                            const std::uint8_t* msg,
                            std::size_t         msg_len) noexcept {
+    if (pubkey == nullptr || sig == nullptr || (msg == nullptr && msg_len > 0u) ||
+        msg_len > 0x7FFFFFFFu) {
+        ERR_clear_error();
+        return false;
+    }
     EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, pubkey, 32);
     if (pkey == nullptr) {
         ERR_clear_error();
@@ -67,7 +76,7 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
     }
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     const std::uint8_t empty = 0;
-    const std::uint8_t* m = (msg != nullptr) ? msg : &empty;
+    const std::uint8_t* m = (msg_len > 0u) ? msg : &empty;
     bool ok = ctx != nullptr;
     ok = ok && EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, pkey) == 1;
     ok = ok && EVP_DigestVerify(ctx, sig, 64, m, msg_len) == 1;
@@ -111,30 +120,39 @@ inline bool aead_encrypt(const std::uint8_t  key[32],
                          std::size_t         pt_len,
                          std::uint8_t*       ct_out,
                          std::uint8_t        tag_out[16]) noexcept {
+    // Reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
+    if (key == nullptr || nonce == nullptr || tag_out == nullptr ||
+        (aad == nullptr && aad_len > 0u) ||
+        (pt == nullptr && pt_len > 0u) ||
+        (ct_out == nullptr && pt_len > 0u) ||
+        aad_len > 0x7FFFFFFFu || pt_len > 0x7FFFFFFFu) {
+        if (ct_out != nullptr && pt_len > 0u && pt_len <= 0x7FFFFFFFu) {
+            OPENSSL_cleanse(ct_out, pt_len);
+        }
+        return fail(tag_out, 16);
+    }
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
     int outl = 0, finl = 0;
-    const std::uint8_t empty = 0;
+    std::uint8_t dummy_out = 0;
     bool ok = ctx != nullptr;
     ok = ok && EVP_EncryptInit_ex(ctx, EVP_chacha20_poly1305(), nullptr, nullptr, nullptr) == 1;
     ok = ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, nullptr) == 1;
     ok = ok && EVP_EncryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1;
-    if (ok && aad_len > 0) {
+    if (ok && aad_len > 0u) {
         int aad_out = 0;
-        ok = EVP_EncryptUpdate(ctx, nullptr, &aad_out,
-                               (aad != nullptr) ? aad : &empty,
+        ok = EVP_EncryptUpdate(ctx, nullptr, &aad_out, aad,
                                static_cast<int>(aad_len)) == 1;
     }
-    if (ok && pt_len > 0) {
-        ok = EVP_EncryptUpdate(ctx, ct_out, &outl,
-                               (pt != nullptr) ? pt : &empty,
+    if (ok && pt_len > 0u) {
+        ok = EVP_EncryptUpdate(ctx, ct_out, &outl, pt,
                                static_cast<int>(pt_len)) == 1 &&
              static_cast<std::size_t>(outl) == pt_len;
     }
-    ok = ok && EVP_EncryptFinal_ex(ctx, (ct_out != nullptr ? ct_out + outl : nullptr), &finl) == 1 && finl == 0;
+    ok = ok && EVP_EncryptFinal_ex(ctx, (ct_out != nullptr ? ct_out + outl : &dummy_out), &finl) == 1 && finl == 0;
     ok = ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag_out) == 1;
     EVP_CIPHER_CTX_free(ctx);
     if (!ok) {
-        if (ct_out != nullptr && pt_len > 0) OPENSSL_cleanse(ct_out, pt_len);
+        if (ct_out != nullptr && pt_len > 0u) OPENSSL_cleanse(ct_out, pt_len);
         return fail(tag_out, 16);
     }
     return true;
@@ -148,29 +166,35 @@ inline bool aead_decrypt(const std::uint8_t  key[32],
                          std::size_t         ct_len,
                          const std::uint8_t  tag[16],
                          std::uint8_t*       pt_out) noexcept {
+    // Reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
+    if (key == nullptr || nonce == nullptr || tag == nullptr ||
+        (aad == nullptr && aad_len > 0u) ||
+        (ct == nullptr && ct_len > 0u) ||
+        (pt_out == nullptr && ct_len > 0u) ||
+        aad_len > 0x7FFFFFFFu || ct_len > 0x7FFFFFFFu) {
+        return fail(pt_out, (ct_len <= 0x7FFFFFFFu) ? ct_len : 0u);
+    }
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
     int outl = 0, finl = 0;
-    const std::uint8_t empty = 0;
+    std::uint8_t dummy_out = 0;
     std::uint8_t tag_copy[16];
     std::memcpy(tag_copy, tag, 16);
     bool ok = ctx != nullptr;
     ok = ok && EVP_DecryptInit_ex(ctx, EVP_chacha20_poly1305(), nullptr, nullptr, nullptr) == 1;
     ok = ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, nullptr) == 1;
     ok = ok && EVP_DecryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1;
-    if (ok && aad_len > 0) {
+    if (ok && aad_len > 0u) {
         int aad_out = 0;
-        ok = EVP_DecryptUpdate(ctx, nullptr, &aad_out,
-                               (aad != nullptr) ? aad : &empty,
+        ok = EVP_DecryptUpdate(ctx, nullptr, &aad_out, aad,
                                static_cast<int>(aad_len)) == 1;
     }
-    if (ok && ct_len > 0) {
-        ok = EVP_DecryptUpdate(ctx, pt_out, &outl,
-                               (ct != nullptr) ? ct : &empty,
+    if (ok && ct_len > 0u) {
+        ok = EVP_DecryptUpdate(ctx, pt_out, &outl, ct,
                                static_cast<int>(ct_len)) == 1 &&
              static_cast<std::size_t>(outl) == ct_len;
     }
     ok = ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, tag_copy) == 1;
-    ok = ok && EVP_DecryptFinal_ex(ctx, (pt_out != nullptr ? pt_out + outl : nullptr), &finl) == 1 && finl == 0;
+    ok = ok && EVP_DecryptFinal_ex(ctx, (pt_out != nullptr ? pt_out + outl : &dummy_out), &finl) == 1 && finl == 0;
     EVP_CIPHER_CTX_free(ctx);
     OPENSSL_cleanse(tag_copy, sizeof tag_copy);
     if (!ok) {
@@ -180,8 +204,8 @@ inline bool aead_decrypt(const std::uint8_t  key[32],
 }
 
 inline bool random_secure(std::uint8_t* out, std::size_t n) noexcept {
-    if (n == 0) return true;
-    if (out == nullptr) return false;
+    if (n == 0u) return true;
+    if (out == nullptr || n > 0x7FFFFFFFu) return false;
     if (RAND_bytes(out, static_cast<int>(n)) != 1) {
         return fail(out, n);
     }

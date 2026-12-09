@@ -518,7 +518,7 @@ OPENSSL_MUTATIONS = [
 # ---- Kestrel v1 security & protocol mutations (--backend kestrel) ----------
 KESTREL_MUTATIONS = [
     ("KS-01 small-order Ed25519 pubkey check bypassed", "kestrel/detail/crypto_backend.h",
-     "    if (is_small_order_ed25519_pubkey(pubkey)) {\n        return Status::InvalidSignature;\n    }\n",
+     "    if (!is_canonical_ed25519_y(pubkey) || is_small_order_ed25519_pubkey(pubkey) ||\n        !is_canonical_ed25519_y(sig) || is_small_order_ed25519_pubkey(sig)) {\n        return Status::InvalidSignature;\n    }\n",
      ""),
     ("KS-02 gateway allows NativeKestrelVerified on InboundFromExternal", "kestrel/detail/gateway.h",
      "         env.dir == GatewayDir::InboundFromExternal ||\n",
@@ -539,8 +539,49 @@ KESTREL_MUTATIONS = [
      "        const int  max_attempts  = (peer_stepping && has_prev_dh_) ? 2 : 1;",
      "        const int  max_attempts  = 1;"),
     ("KS-08 lost DH-carrying frame repeat disabled", "kestrel/detail/noise_ik.h",
-     "            const bool repeat_dh =\n                (!dh_send_acked_ && dh_gen_send_ != 0u) &&",
-     "            const bool repeat_dh =\n                false && (!dh_send_acked_ && dh_gen_send_ != 0u) &&"),
+     "            const bool repeat_dh =\n                (!dh_send_acked_ && has_stepped_dh_) &&",
+     "            const bool repeat_dh =\n                false && (!dh_send_acked_ && has_stepped_dh_) &&"),
+    ("KS-09 ACK replay window commit removed", "kestrel/detail/noise_ik.h",
+     "        commit_ack_replay(parsed.header.epoch, parsed.header.seq);\n",
+     ""),
+    ("KS-10 link-probe freshness check bypassed", "kestrel/detail/beacon.h",
+     "    if (!fresher) {\n        return Status::ReplayOrMissingKey;\n    }\n",
+     ""),
+    ("KS-11 handshake write_msg1 phase guard removed", "kestrel/detail/noise_ik.h",
+     "        if (!initialized_ || !initiator_ || phase_ != Phase::Ready) {\n",
+     "        if (!initialized_ || !initiator_) {\n"),
+    ("KS-12 handshake read_msg2 candidate-state isolation removed", "kestrel/detail/noise_ik.h",
+     "        // Stage into a candidate SymmetricState so forged Msg2 packets cannot corrupt\n"
+     "        // the in-flight handshake state for the genuine peer's Msg2.\n"
+     "        detail::SymmetricState cand_ss = ss_;\n",
+     "        // Stage into a candidate SymmetricState so forged Msg2 packets cannot corrupt\n"
+     "        // the in-flight handshake state for the genuine peer's Msg2.\n"
+     "        detail::SymmetricState& cand_ss = ss_;\n"),
+    ("KS-13 send-step 0xFFFF exhaustion guard bypassed", "kestrel/detail/noise_ik.h",
+     "            if (cand_send_step == 0xFFFFu) {\n                zero_cands();\n                return Status::InvalidHandshakeState;\n            }\n",
+     ""),
+    ("KS-14 canonical Ed25519 y check bypassed in KeyStore", "kestrel/detail/beacon.h",
+     "        if (!is_canonical_ed25519_y(ed_pub) || is_small_order_ed25519_pubkey(ed_pub)) {\n",
+     "        if (is_small_order_ed25519_pubkey(ed_pub)) {\n"),
+    ("KS-15 gateway envelope enum range check removed", "kestrel/detail/gateway.h",
+     "    if (dir_u8 > 2u || kind_u8 > 3u) {\n        return Status::GatewayInvalidField;\n    }\n",
+     ""),
+    ("KS-16 group forbidden admin/SKD port check bypassed", "kestrel/detail/group.h",
+     "    if (port == kAppPortAdmin ||\n"
+     "        port == kAppPortSenderKeyDist ||\n"
+     "        port == kAppPortGatewayControl) {\n"
+     "        return Status::DmOnlyPortForbidden;\n"
+     "    }\n",
+     ""),
+    ("KS-17 build_relay VIA_BRIDGE consent check removed", "kestrel/detail/wire.h",
+     "    if ((add_transit_flags & kTransitViaBridge) != 0u && !hdr.ok_to_bridge) {\n        return Status::InvalidFieldCombination;\n    }\n",
+     ""),
+    ("KS-18 BLE START chunk min header length check removed", "kestrel/detail/piconet.h",
+     "            if (val < kHeaderLen || val > kMaxBleFrameLen || payload.size > val ||",
+     "            if (val == 0u || val > kMaxBleFrameLen || payload.size > val ||"),
+    ("KS-19 NoiseCipherState UINT64_MAX nonce exhaustion guard bypassed", "kestrel/detail/noise_ik.h",
+     "        if (n_ == 0xFFFFFFFFFFFFFFFFull) {\n            return Status::InvalidHandshakeState;\n        }\n        std::uint8_t nonce[12] = {};\n        write_le64(nonce + 4, n_);\n        const Status st = aead_encrypt_detached",
+     "        std::uint8_t nonce[12] = {};\n        write_le64(nonce + 4, n_);\n        const Status st = aead_encrypt_detached"),
 ]
 
 BACKENDS = {

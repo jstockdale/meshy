@@ -34,7 +34,8 @@ endif()
 
 idf_component_register(SRCS "main.cpp"
                        INCLUDE_DIRS "."
-                       REQUIRES meshy driver esp_timer)
+                       REQUIRES meshy driver esp_timer
+                       PRIV_REQUIRES bootloader_support)
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_BINARY_DIR}/generated")

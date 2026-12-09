@@ -83,6 +83,7 @@ struct GatewayEnvelope {
 
 inline Status validate_net_tag(const std::uint8_t* b, std::size_t n) noexcept {
     if (b == nullptr || n == 0u || n > kMaxNetTagLen) return Status::GatewayInvalidNetTag;
+    // RFC-0006 §4.3: 1..16 printable ASCII bytes (0x21..=0x7E).
     for (std::size_t i = 0; i < n; ++i) {
         if (b[i] < 0x21u || b[i] > 0x7Eu) return Status::GatewayInvalidNetTag;
     }
@@ -100,6 +101,16 @@ inline Status validate_origin_label(const std::uint8_t* b, std::size_t n) noexce
 }
 
 inline Status validate_gateway_envelope(const GatewayEnvelope& env) noexcept {
+    // Validate enum ranges explicitly before switching or encoding.
+    const std::uint8_t dir_u8  = static_cast<std::uint8_t>(env.dir);
+    const std::uint8_t tier_u8 = static_cast<std::uint8_t>(env.trust_tier);
+    const std::uint8_t kind_u8 = static_cast<std::uint8_t>(env.payload_kind);
+    if (dir_u8 > 2u || kind_u8 > 3u) {
+        return Status::GatewayInvalidField;
+    }
+    if (tier_u8 > 3u) {
+        return Status::GatewayInvalidTrustTier;
+    }
     // Axiom G1: External and cross-network envelopes can never claim NativeKestrelVerified,
     // and InboundFromExternal envelopes must originate from an external network family (1..=255).
     if ((env.src_net_family != net_family::kKestrel ||

@@ -122,7 +122,13 @@ bool writeReg(uint16_t addr, const uint8_t* data, size_t n) {
     std::memcpy(t + 3, data, n);
     return xfer(t, nullptr, 3 + n);
 }
-float rssiInst() { uint8_t t[3] = {0x15, 0, 0}, r[3] = {0}; xfer(t, r, 3); return -0.5f * r[2]; }
+bool readRssiInst(float* out) {
+    uint8_t t[3] = {0x15, 0, 0}, r[3] = {0};
+    if (!xfer(t, r, 3)) return false;
+    *out = -0.5f * r[2];
+    return true;
+}
+float rssiInst() { float v = -200.0f; readRssiInst(&v); return v; }
 #if MESHY_DEVICE_ALLOW_TX
 bool writeBuffer(const uint8_t* data, size_t n) {
     size_t done = 0;
@@ -295,7 +301,7 @@ int radioTransmit(const MeshRadioConfig& c, const uint8_t* frame, size_t len, in
     while (quiet < 30 && nowMs() - t0 < 8000) {
         uint16_t irq = getIrq();
         if (irq & (0x0002 | 0x0020 | 0x0040)) return -1;        // a frame just arrived; let the main loop read it first
-        last = rssiInst();
+        if (!readRssiInst(&last)) { quiet = 0; sleepMs(10); continue; }
         if (last > peak) peak = last;
         bool busy = last > floor_dbm + 4.0f;
         if (irq & (0x0004 | 0x0010)) { busy = true; ++preambles; clearIrq(0x0004 | 0x0010); }
@@ -307,7 +313,7 @@ int radioTransmit(const MeshRadioConfig& c, const uint8_t* frame, size_t len, in
 
     cmd({0x80, 0x00});                                                   // standby
     cmd({0x8C, (uint8_t)(c.preamble_length >> 8), (uint8_t)c.preamble_length, 0x00, (uint8_t)len, 0x01, 0x00});
-    writeBuffer(frame, len);
+    if (!writeBuffer(frame, len)) return 0;
     uint8_t q = 0; readReg(0x0889, &q, 1); q |= 0x04; writeReg(0x0889, &q, 1);   // datasheet: set for any LoRa BW other than 500 kHz
     cmd({0x95, 0x04, 0x07, 0x00, 0x01});                                 // SetPaConfig: SX1262, up to +22 dBm
     cmd({0x8E, (uint8_t)dbm, 0x04});                                     // SetTxParams: power, 200 us ramp
@@ -378,8 +384,16 @@ extern "C" void app_main(void) {
 #endif
 
     // Noise floor for listen-before-talk.
-    float floor_dbm = 0;
-    { float sum = 0; for (int i = 0; i < 100; ++i) { sum += rssiInst(); sleepMs(5); } floor_dbm = sum / 100; }
+    float floor_dbm = -110.0f;
+    {
+        float sum = 0; int got = 0;
+        for (int i = 0; i < 100; ++i) {
+            float r = 0.0f;
+            if (readRssiInst(&r)) { sum += r; ++got; }
+            sleepMs(5);
+        }
+        if (got > 0) floor_dbm = sum / got;
+    }
     std::printf("NOISE startup floor %.1f dBm\n", (double)floor_dbm);
 
     struct Sent { uint32_t id; uint32_t t_ms; uint8_t frame[MESH_MAX_PAYLOAD]; size_t len; int echoes; };
@@ -409,24 +423,32 @@ extern "C" void app_main(void) {
 #endif
         } else if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
-            for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
-            std::printf("NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm\n", (double)lo, (double)(sum / 50), (double)hi);
+            int got = 0;
+            for (int i = 0; i < 50; ++i) {
+                float r = 0.0f;
+                if (readRssiInst(&r)) { if (r < lo) lo = r; if (r > hi) hi = r; sum += r; ++got; }
+                sleepMs(2);
+            }
+            std::printf("NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm n=%d\n",
+                        (double)lo, got ? (double)(sum / got) : -200.0, (double)hi, got);
         }
 
         uint16_t irq = getIrq();
         if (irq & (0x0002 | 0x0020 | 0x0040)) {
             ++seq;
             uint8_t t[4] = {0x13, 0, 0, 0}, r[4] = {0};
-            xfer(t, r, 4);
+            bool spi_ok = xfer(t, r, 4);
             uint8_t len = r[2], start = r[3];
             uint8_t pt[5] = {0x14, 0, 0, 0, 0}, pr[5] = {0};
-            xfer(pt, pr, 5);
+            spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
             bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (!hdr_bad) readBuffer(start, g_frame, len);
+            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
             clearIrq(irq);
             uint32_t t_ms = nowMs();
-            if (hdr_bad || crc_bad) {
+            if (!spi_ok) {
+                std::printf("SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
+            } else if (hdr_bad || crc_bad) {
                 if (hdr_bad) ++hdr_err; else ++crc_err;
                 std::printf("ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
                             hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
