@@ -1,0 +1,652 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// Two-protocol radio test firmware for the LilyGO T3-S3 (ESP32-S3 + SX1262).
+// It tunes the radio to a MeshCore or a Meshtastic setting, chosen from the
+// console, and hands every received frame to the side of meshy that
+// meshy::identify names from the radio's sync word. This is a test tool, not
+// part of the library: meshy has no radio driver.
+//
+// Receive only by default. The firmware can put the radio into transmit only
+// when built with -DMESHY_DEVICE_ALLOW_TX=1, and then only:
+//
+//   * on the one tuning marked for it, a frequency that is not a MeshCore
+//     network's (key 1), where no node listens;
+//   * at kTestTxDbm, the radio's lowest power;
+//   * when a key is pressed, once per key press;
+//   * the frames below: the specification author's synthetic frames, byte
+//     for byte (key v), and a few frames this code builds with the same
+//     pack's test identities and test channel key (key b).
+//
+// Those are frames for made-up nodes with published test keys. They are
+// never sent on a tuning a real network uses: the transmit routine refuses.
+// Auto-ACKs and relay frames meshy builds on the Meshtastic side are counted
+// and discarded, never sent.
+//
+// Console output:
+//
+//   MeshCore tunings   one JSON line per good frame (raw_frame_hex, RSSI,
+//                      SNR, settings), readable by
+//                      `meshy-meshcore-sdr decode-hex --file`, and a "# MC"
+//                      line with what the frame decoder made of it
+//   Meshtastic tunings "RX" and "MESH" lines in the format of
+//                      ../t_display_p4_radio, so tools/replay and
+//                      tools/analyze.py work on a capture
+//   everything else    lines beginning "# "
+//
+// A capture of a live network holds other people's traffic. Never commit one.
+//
+// Board wiring is from LilyGO's hardware page for the T3-S3 with SX1262
+// (LilyGo-LoRa-Series, docs/en/t3_s3_sx1262/t3_s3_sx1262_hw.md, which gives
+// the same pins for V1.2 and V1.3): radio SCK=5 MISO=3 MOSI=6 CS=7 RESET=8
+// BUSY=34 DIO1=33. That page says nothing about the oscillator or the RF
+// switch, so the firmware finds out: it starts the crystal oscillator and,
+// if the radio reports that it did not start, powers a TCXO from DIO3; and
+// it lets DIO2 drive the RF switch, which is how SX1262 modules without
+// separate switch pins are wired. Both are printed at start-up.
+//
+// Radio commands, parameter codes and register addresses are from the
+// Semtech SX1261/2 data sheet, Rev. 1.2 (June 2019).
+
+#ifndef MESHY_DEVICE_ALLOW_TX
+#define MESHY_DEVICE_ALLOW_TX 0
+#endif
+
+#include <meshy/protocols.h>
+
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#if MESHY_DEVICE_ALLOW_TX
+#include "test_frames.inc"
+#endif
+
+namespace {
+
+namespace mc = meshy::meshcore;
+
+// ---------------- Tunings ----------------
+struct Tuning {
+    char            key;
+    const char*     name;
+    meshy::Protocol protocol;
+    uint32_t        freq_hz;
+    uint32_t        bw_hz;
+    uint8_t         sf;
+    uint8_t         cr;             // 5..8 for 4/5..4/8; used for transmit only
+    uint16_t        preamble;
+    uint8_t         sync_word;
+    bool            test_tx;        // the test transmitter may be used here
+};
+
+// MeshCore: the fixed parts are the specification's section 5. Key 1 is a
+// frequency chosen to be nobody's: it is not in any listing of MeshCore
+// network settings, so test frames sent there are heard by no node. Keys 2
+// and 3 are a community listing's US setting and the specification's
+// default, for listening.
+//
+// Meshtastic: the US default channels of two presets, filled in at start-up
+// from MeshSession::radioConfig().
+Tuning g_tunings[] = {
+    { '1', "mc-offnet-921",   meshy::Protocol::MeshCore,   921000000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, true  },
+    { '2', "mc-us-ca",        meshy::Protocol::MeshCore,   910525000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, false },
+    { '3', "mc-spec-default", meshy::Protocol::MeshCore,   mc::kDefaultFrequencyHz, mc::kDefaultBandwidthHz, mc::kDefaultSpreadingFactor,
+                                                           mc::kDefaultCodingRate, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, false },
+    { 'm', "mt-mediumfast",   meshy::Protocol::Meshtastic, 0, 0, 0, 0, 0, 0, false },
+    { 'l', "mt-longfast",     meshy::Protocol::Meshtastic, 0, 0, 0, 0, 0, 0, false },
+};
+constexpr int kTuningCount = sizeof(g_tunings) / sizeof(g_tunings[0]);
+
+constexpr gpio_num_t kSclk = GPIO_NUM_5, kMiso = GPIO_NUM_3, kMosi = GPIO_NUM_6;
+constexpr gpio_num_t kCs = GPIO_NUM_7, kReset = GPIO_NUM_8, kBusy = GPIO_NUM_34;
+
+spi_device_handle_t g_spi = nullptr;
+
+uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+void sleepMs(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
+
+// ---------------- SX1262 ----------------
+bool waitBusy(uint32_t timeout_ms = 200) {
+    uint32_t t0 = nowMs();
+    while (gpio_get_level(kBusy)) {
+        if (nowMs() - t0 > timeout_ms) return false;
+        esp_rom_delay_us(50);
+    }
+    return true;
+}
+
+// One SPI transaction of up to 48 bytes; rx may be null.
+bool xfer(const uint8_t* tx, uint8_t* rx, size_t n) {
+    if (n > 48 || !waitBusy()) return false;
+    uint8_t txb[48] = {0}, rxb[48] = {0};
+    std::memcpy(txb, tx, n);
+    spi_transaction_t t = {};
+    t.length = 8 * n;
+    t.tx_buffer = txb;
+    t.rx_buffer = rxb;
+    if (spi_device_polling_transmit(g_spi, &t) != ESP_OK) return false;
+    if (rx) std::memcpy(rx, rxb, n);
+    return true;
+}
+bool cmd(std::initializer_list<uint8_t> bytes) {
+    uint8_t b[48]; size_t n = 0;
+    for (uint8_t x : bytes) b[n++] = x;
+    return xfer(b, nullptr, n);
+}
+uint8_t getStatus() { uint8_t t[2] = {0xC0, 0}, r[2] = {0}; xfer(t, r, 2); return r[1]; }
+uint16_t getErrors() { uint8_t t[4] = {0x17, 0, 0, 0}, r[4] = {0}; xfer(t, r, 4); return (uint16_t)((r[2] << 8) | r[3]); }
+uint16_t getIrq() { uint8_t t[4] = {0x12, 0, 0, 0}, r[4] = {0}; xfer(t, r, 4); return (uint16_t)((r[2] << 8) | r[3]); }
+void clearIrq(uint16_t m) { cmd({0x02, (uint8_t)(m >> 8), (uint8_t)m}); }
+bool readReg(uint16_t addr, uint8_t* out, size_t n) {
+    uint8_t t[48] = {0x1D, (uint8_t)(addr >> 8), (uint8_t)addr, 0}, r[48] = {0};
+    if (n > 40 || !xfer(t, r, 4 + n)) return false;
+    std::memcpy(out, r + 4, n);
+    return true;
+}
+bool writeReg(uint16_t addr, const uint8_t* data, size_t n) {
+    uint8_t t[48] = {0x0D, (uint8_t)(addr >> 8), (uint8_t)addr};
+    if (n > 40) return false;
+    std::memcpy(t + 3, data, n);
+    return xfer(t, nullptr, 3 + n);
+}
+float rssiInst() { uint8_t t[3] = {0x15, 0, 0}, r[3] = {0}; xfer(t, r, 3); return -0.5f * r[2]; }
+bool readBuffer(uint8_t offset, uint8_t* out, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        size_t chunk = (n - done > 40) ? 40 : (n - done);
+        uint8_t t[48] = {0x1E, (uint8_t)(offset + done), 0}, r[48] = {0};
+        if (!xfer(t, r, 3 + chunk)) return false;
+        std::memcpy(out + done, r + 3, chunk);
+        done += chunk;
+    }
+    return true;
+}
+#if MESHY_DEVICE_ALLOW_TX
+bool writeBuffer(const uint8_t* data, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        size_t chunk = (n - done > 40) ? 40 : (n - done);
+        uint8_t t[48] = {0x0E, (uint8_t)done};
+        std::memcpy(t + 2, data + done, chunk);
+        if (!xfer(t, nullptr, 2 + chunk)) return false;
+        done += chunk;
+    }
+    return true;
+}
+#endif
+
+struct RadioState { bool tcxo = false; char version[17] = {0}; };
+RadioState g_radio;
+
+bool boardInit() {
+    gpio_config_t in = {};
+    in.pin_bit_mask = 1ULL << kBusy; in.mode = GPIO_MODE_INPUT;
+    gpio_config(&in);
+    gpio_config_t out = {};
+    out.pin_bit_mask = 1ULL << kReset; out.mode = GPIO_MODE_OUTPUT;
+    gpio_config(&out);
+    gpio_set_level(kReset, 0);                          // hold the radio in reset
+    sleepMs(5);
+    gpio_set_level(kReset, 1);
+    sleepMs(20);
+
+    spi_bus_config_t sb = {};
+    sb.mosi_io_num = kMosi; sb.miso_io_num = kMiso; sb.sclk_io_num = kSclk; sb.quadwp_io_num = -1; sb.quadhd_io_num = -1;
+    if (spi_bus_initialize(SPI2_HOST, &sb, SPI_DMA_DISABLED) != ESP_OK) { std::printf("# BOARD spi bus init failed\n"); return false; }
+    spi_device_interface_config_t sd = {};
+    sd.mode = 0; sd.clock_speed_hz = 2 * 1000 * 1000; sd.spics_io_num = kCs; sd.queue_size = 1;
+    if (spi_bus_add_device(SPI2_HOST, &sd, &g_spi) != ESP_OK) { std::printf("# BOARD spi device add failed\n"); return false; }
+    std::printf("# BOARD busy pin after reset: %d (0 = radio ready)\n", gpio_get_level(kBusy));
+    return true;
+}
+
+bool radioInit() {
+    if (!waitBusy(500)) { std::printf("# RADIO busy stuck high after reset\n"); return false; }
+    cmd({0x80, 0x00});                                  // SetStandby(STDBY_RC)
+    uint8_t st = getStatus();
+    readReg(0x0320, reinterpret_cast<uint8_t*>(g_radio.version), 16);
+    for (int i = 0; i < 16; ++i) if (g_radio.version[i] < 32 || g_radio.version[i] > 126) g_radio.version[i] = (g_radio.version[i] == 0) ? ' ' : '?';
+    std::printf("# RADIO status=0x%02x (mode %u) version='%s' errors_at_boot=0x%04x\n", st, (st >> 4) & 7, g_radio.version, getErrors());
+    if (std::strncmp(g_radio.version, "SX126", 5) != 0) { std::printf("# RADIO this does not look like an SX126x\n"); return false; }
+
+    // Oscillator: try plain crystal first. If the XOSC does not start, the module has a TCXO fed from DIO3.
+    cmd({0x07, 0x00, 0x00});                            // ClearDeviceErrors
+    cmd({0x80, 0x01});                                  // SetStandby(STDBY_XOSC)
+    sleepMs(10);
+    uint16_t errors_xosc = getErrors();
+    std::printf("# RADIO errors after STDBY_XOSC without TCXO control: 0x%04x%s\n", errors_xosc, (errors_xosc & 0x0020) ? " (XOSC_START_ERR)" : "");
+    if (errors_xosc & 0x0020) {
+        g_radio.tcxo = true;
+        cmd({0x80, 0x00});
+        cmd({0x07, 0x00, 0x00});
+        cmd({0x97, 0x02, 0x00, 0x01, 0x40});            // SetDIO3AsTcxoCtrl(1.8 V, 320 * 15.625 us = 5 ms)
+        cmd({0x80, 0x01});
+        sleepMs(10);
+        std::printf("# RADIO errors after STDBY_XOSC with DIO3 TCXO 1.8 V: 0x%04x\n", getErrors());
+    }
+    cmd({0x80, 0x00});
+    cmd({0x9D, 0x01});                                  // SetDIO2AsRfSwitchCtrl(enable)
+    cmd({0x89, 0x7F});                                  // Calibrate(all)
+    waitBusy(500);
+    cmd({0x8A, 0x01});                                  // SetPacketType(LoRa)
+    cmd({0x8F, 0x00, 0x00});                            // SetBufferBaseAddress(tx 0, rx 0)
+    const uint8_t boosted = 0x96;                       // register table: Rx Gain 0x08AC, 0x96 = boosted
+    writeReg(0x08AC, &boosted, 1);
+    uint16_t errors_final = getErrors();
+    std::printf("# RADIO oscillator: %s; RF switch on DIO2; errors after calibration: 0x%04x\n", g_radio.tcxo ? "TCXO on DIO3" : "crystal", errors_final);
+    return true;
+}
+
+// Data sheet Table 13-48, LoRa ModParam2. A bandwidth not listed is refused.
+bool bandwidthCode(uint32_t bw_hz, uint8_t* code) {
+    switch (bw_hz) {
+        case  62500u: *code = 0x03; return true;
+        case 125000u: *code = 0x04; return true;
+        case 250000u: *code = 0x05; return true;
+        case 500000u: *code = 0x06; return true;
+        default:      return false;
+    }
+}
+
+// Program the modem and start continuous receive.
+bool radioListen(const Tuning& t) {
+    uint8_t bw = 0;
+    if (!bandwidthCode(t.bw_hz, &bw)) { std::printf("# RADIO bandwidth %" PRIu32 " Hz is not supported; not retuned\n", t.bw_hz); return false; }
+    if (t.freq_hz < 902000000u || t.freq_hz > 928000000u) { std::printf("# RADIO %" PRIu32 " Hz is outside 902-928 MHz; not retuned\n", t.freq_hz); return false; }
+    if (t.sf < 5 || t.sf > 12 || t.cr < 5 || t.cr > 8) { std::printf("# RADIO spreading factor or coding rate out of range; not retuned\n"); return false; }
+
+    cmd({0x80, 0x00});                                  // standby
+    cmd({0x98, 0xE1, 0xE9});                            // CalibrateImage(902..928 MHz), data sheet 9.2.1
+    waitBusy(500);
+    uint32_t frf = (uint32_t)(((uint64_t)t.freq_hz << 25) / 32000000ULL);
+    cmd({0x86, (uint8_t)(frf >> 24), (uint8_t)(frf >> 16), (uint8_t)(frf >> 8), (uint8_t)frf});
+    // Low data rate optimisation when the symbol lasts 16.38 ms or more (data sheet 13.4.5.2).
+    uint32_t symbol_us = (uint32_t)(((uint64_t)1000000u << t.sf) / t.bw_hz);
+    uint8_t ldro = (symbol_us >= 16380u) ? 1 : 0;
+    cmd({0x8B, t.sf, bw, (uint8_t)(t.cr - 4), ldro});                                       // SetModulationParams
+    cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, 0xFF, 0x01, 0x00});    // explicit header, max len, CRC on, standard IQ
+    // One-byte LoRa sync word 0xXY maps to the register pair 0xX4 0xY4.
+    uint8_t sw[2] = { (uint8_t)((t.sync_word & 0xF0) | 0x04), (uint8_t)(((t.sync_word & 0x0F) << 4) | 0x04) };
+    writeReg(0x0740, sw, 2);
+    uint8_t iq = 0; readReg(0x0736, &iq, 1); iq |= 0x04; writeReg(0x0736, &iq, 1);         // section 15.4: bit 2 set for standard IQ
+    const uint16_t mask = 0x0002 | 0x0020 | 0x0040;     // RxDone | HeaderErr | CrcErr
+    const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid for listen-before-talk
+    cmd({0x08, (uint8_t)(status_mask >> 8), (uint8_t)status_mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
+    clearIrq(0xFFFF);
+    cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
+    sleepMs(5);
+    uint8_t back[2] = {0}; readReg(0x0740, back, 2);
+    uint8_t st = getStatus();
+    bool sync_ok = back[0] == sw[0] && back[1] == sw[1];
+    std::printf("# RADIO tuned '%s' (%s) %" PRIu32 " Hz (frf=0x%08" PRIx32 ") bw=%" PRIu32 " Hz (code 0x%02x) sf=%u cr=4/%u symbol=%" PRIu32 " us ldro=%u preamble=%u "
+                "sync=0x%02x->reg %02x%02x readback %02x%02x (%s); status=0x%02x (mode %u, 5 = RX) errors=0x%04x\n",
+                t.name, meshy::to_string(t.protocol), t.freq_hz, frf, t.bw_hz, bw, t.sf, t.cr, symbol_us, ldro, t.preamble, t.sync_word,
+                sw[0], sw[1], back[0], back[1], sync_ok ? "ok" : "MISMATCH", st, (st >> 4) & 7, getErrors());
+    return ((st >> 4) & 7) == 5 && sync_ok;
+}
+
+void printHex(const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) std::printf("%02x", p[i]); }
+
+#if MESHY_DEVICE_ALLOW_TX
+// The only power the test transmitter uses: the SX1262's minimum.
+constexpr int8_t kTestTxDbm = -9;
+
+// Transmit one frame on tuning `t`, then return to continuous receive there.
+// Returns 1 if sent, 0 if the radio timed out, -1 if a frame was arriving
+// (try again), -2 if refused.
+int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
+    // The rule this firmware exists to keep: test frames go out only on the
+    // tuning set aside for them.
+    if (!t.test_tx || t.protocol != meshy::Protocol::MeshCore || t.freq_hz != 921000000u) {
+        std::printf("# TX refused: the test transmitter works only on the off-network tuning (key 1), not on '%s'\n", t.name);
+        return -2;
+    }
+    if (frame == nullptr || len < 2 || len > 255) { std::printf("# TX refused: bad length %u\n", (unsigned)len); return -2; }
+
+    // Listen before talk: 300 ms with no preamble or header seen.
+    uint32_t t0 = nowMs();
+    int quiet = 0;
+    clearIrq(0x0004 | 0x0010);
+    while (quiet < 30 && nowMs() - t0 < 5000) {
+        uint16_t irq = getIrq();
+        if (irq & (0x0002 | 0x0020 | 0x0040)) return -1;
+        bool busy = (irq & (0x0004 | 0x0010)) != 0;
+        if (busy) clearIrq(0x0004 | 0x0010);
+        quiet = busy ? 0 : quiet + 1;
+        sleepMs(10);
+    }
+
+    cmd({0x80, 0x00});                                                   // standby
+    cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, (uint8_t)len, 0x01, 0x00});
+    writeBuffer(frame, len);
+    // Data sheet 15.1: bit 2 of 0x0889 set for any LoRa bandwidth other than 500 kHz.
+    uint8_t q = 0; readReg(0x0889, &q, 1);
+    q = (t.bw_hz == 500000u) ? (uint8_t)(q & ~0x04) : (uint8_t)(q | 0x04);
+    writeReg(0x0889, &q, 1);
+    cmd({0x95, 0x04, 0x07, 0x00, 0x01});                                 // SetPaConfig: SX1262
+    cmd({0x8E, (uint8_t)kTestTxDbm, 0x04});                              // SetTxParams: power, 200 us ramp
+    uint8_t clamp = 0; readReg(0x08D8, &clamp, 1); clamp |= 0x1E; writeReg(0x08D8, &clamp, 1);   // data sheet 15.2: TX clamp
+    const uint16_t mask = 0x0001 | 0x0200;                               // TxDone | Timeout
+    cmd({0x08, (uint8_t)(mask >> 8), (uint8_t)mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
+    clearIrq(0xFFFF);
+    int64_t u0 = esp_timer_get_time();
+    cmd({0x83, 0x02, 0xEE, 0x00});                                       // SetTx, timeout 3 s
+    uint16_t irq = 0;
+    while (((irq = getIrq()) & mask) == 0 && esp_timer_get_time() - u0 < 4000000) sleepMs(1);
+    int64_t u1 = esp_timer_get_time();
+    uint16_t errs = getErrors();
+    clearIrq(0xFFFF);
+    std::printf("# TXDONE irq=0x%04x %s on_air_ms=%" PRId64 " power_dbm=%d errors=0x%04x\n", irq,
+                (irq & 0x0001) ? "tx_done" : "TIMEOUT", (u1 - u0) / 1000, kTestTxDbm, errs);
+    radioListen(t);
+    return (irq & 0x0001) ? 1 : 0;
+}
+
+// Send one test frame, retrying while the channel is busy, and print it.
+bool sendTestFrame(const Tuning& t, const char* label, const uint8_t* frame, size_t len) {
+    int r = -1;
+    for (int attempt = 0; attempt < 5 && r == -1; ++attempt) r = radioTransmit(t, frame, len);
+    std::printf("# TX label=%s len=%u sent=%d hex=", label, (unsigned)len, r);
+    printHex(frame, len);
+    std::printf("\n");
+    return r == 1;
+}
+
+void sendVectorFrames(const Tuning& t) {
+    int sent = 0;
+    for (size_t i = 0; i < kVectorFrameCount; ++i) {
+        if (sendTestFrame(t, kVectorFrames[i].label, kVectorFrames[i].bytes, kVectorFrames[i].len)) ++sent;
+        sleepMs(1200);
+    }
+    std::printf("# TXSET vectors sent=%d of %u\n", sent, (unsigned)kVectorFrameCount);
+}
+
+// Frames built here, on the device, by meshy's MeshCore side, with the
+// pack's test identities and test channel key.
+void sendBuiltFrames(const Tuning& t) {
+    int built = 0, sent = 0;
+    uint8_t air[mc::kMaxFrameSize];
+    size_t  air_len = 0;
+    const uint32_t ts = 1765238400u;                    // a fixed time, so a run can be compared with the next
+
+    // 1. A channel text message on the test channel.
+    {
+        const char text[] = "meshy-t3s3: channel test";
+        mc::TxtMsgPlaintext msg;
+        msg.timestamp = ts;
+        msg.txt_type  = static_cast<uint8_t>(mc::TxtType::Plain);
+        msg.body      = mc::const_byte_span{ reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1 };
+        uint8_t pt[mc::kTxtMsgMaxPlaintext], payload[mc::kMaxPacketPayload], secret[32], hash = 0;
+        size_t  pt_len = 0, payload_len = 0;
+        mc::const_byte_span psk{ kTestChannelPsk, sizeof(kTestChannelPsk) };
+        mc::Frame f;
+        f.route_type   = static_cast<uint8_t>(mc::RouteType::Flood);
+        f.payload_type = static_cast<uint8_t>(mc::PayloadType::GrpTxt);
+        bool ok = mc::encode_txt_msg_plaintext(msg, mc::byte_span{ pt, sizeof(pt) }, &pt_len) == mc::Status::Ok
+               && mc::channel_secret_from_psk(psk, secret) == mc::Status::Ok
+               && mc::channel_hash_from_psk(psk, hash) == mc::Status::Ok
+               && mc::chan_enc_encrypt(secret, hash, mc::const_byte_span{ pt, pt_len }, mc::byte_span{ payload, sizeof(payload) }, &payload_len) == mc::Status::Ok;
+        f.payload = mc::const_byte_span{ payload, payload_len };
+        ok = ok && mc::encode_frame(f, mc::byte_span{ air, sizeof(air) }, &air_len) == mc::Status::Ok;
+        std::printf("# BUILD grp_txt_test_channel %s\n", ok ? "ok" : "FAILED");
+        if (ok) { ++built; if (sendTestFrame(t, "built_grp_txt_test_channel", air, air_len)) ++sent; sleepMs(1200); }
+    }
+
+    // 2. A direct text message from test identity alice to test identity
+    //    bob, and 3. the acknowledgement bob would send for it.
+    {
+        const char text[] = "hello bob, from a T3-S3";
+        mc::TxtMsgPlaintext msg;
+        msg.timestamp = ts + 1;
+        msg.txt_type  = static_cast<uint8_t>(mc::TxtType::Plain);
+        msg.body      = mc::const_byte_span{ reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1 };
+        uint8_t pt[mc::kTxtMsgMaxPlaintext], payload[mc::kMaxPacketPayload];
+        size_t  pt_len = 0, payload_len = 0;
+        mc::Frame f;
+        f.route_type   = static_cast<uint8_t>(mc::RouteType::Flood);
+        f.payload_type = static_cast<uint8_t>(mc::PayloadType::TxtMsg);
+        bool ok = mc::encode_txt_msg_plaintext(msg, mc::byte_span{ pt, sizeof(pt) }, &pt_len) == mc::Status::Ok
+               && mc::pair_enc_encrypt(kTestAliceSeed, kTestBobPub, mc::identity_hash(kTestBobPub), mc::identity_hash(kTestAlicePub),
+                                       mc::const_byte_span{ pt, pt_len }, mc::byte_span{ payload, sizeof(payload) }, &payload_len) == mc::Status::Ok;
+        f.payload = mc::const_byte_span{ payload, payload_len };
+        ok = ok && mc::encode_frame(f, mc::byte_span{ air, sizeof(air) }, &air_len) == mc::Status::Ok;
+        std::printf("# BUILD txt_msg_alice_to_bob %s\n", ok ? "ok" : "FAILED");
+        if (ok) { ++built; if (sendTestFrame(t, "built_txt_msg_alice_to_bob", air, air_len)) ++sent; sleepMs(1200); }
+
+        // Bob's side: open it with bob's seed, and acknowledge what was read.
+        uint8_t opened[mc::kMaxPacketPayload], crc[4], ack[mc::kAckPayloadMaxBytes];
+        size_t  opened_len = 0, ack_len = 0;
+        mc::TxtMsgPlaintext got;
+        mc::Frame a;
+        a.route_type   = static_cast<uint8_t>(mc::RouteType::Flood);
+        a.payload_type = static_cast<uint8_t>(mc::PayloadType::Ack);
+        bool ok2 = ok
+                && mc::pair_enc_decrypt(kTestBobSeed, kTestAlicePub, mc::const_byte_span{ payload, payload_len },
+                                        mc::byte_span{ opened, sizeof(opened) }, &opened_len) == mc::Status::Ok
+                && mc::decode_txt_msg_plaintext(mc::const_byte_span{ opened, opened_len }, got) == mc::Status::Ok
+                && got.body.size == sizeof(text) - 1 && std::memcmp(got.body.data, text, sizeof(text) - 1) == 0
+                && mc::compute_ack_crc_txt_plain(got.timestamp, got.flags, got.body, kTestAlicePub, crc) == mc::Status::Ok
+                && mc::build_ack_payload(crc, mc::byte_span{ ack, sizeof(ack) }, &ack_len) == mc::Status::Ok;
+        a.payload = mc::const_byte_span{ ack, ack_len };
+        ok2 = ok2 && mc::encode_frame(a, mc::byte_span{ air, sizeof(air) }, &air_len) == mc::Status::Ok;
+        std::printf("# BUILD ack_for_that_message %s (decrypted on the device with the other identity: %s)\n", ok2 ? "ok" : "FAILED", ok2 ? "yes" : "no");
+        if (ok2) { ++built; if (sendTestFrame(t, "built_ack_bob_to_alice", air, air_len)) ++sent; sleepMs(1200); }
+    }
+    std::printf("# TXSET built frames built=%d sent=%d\n", built, sent);
+}
+#endif // MESHY_DEVICE_ALLOW_TX
+
+const char* routeName(uint8_t rt) {
+    switch (static_cast<mc::RouteType>(rt)) {
+        case mc::RouteType::TransportFlood:  return "transport_flood";
+        case mc::RouteType::Flood:           return "flood";
+        case mc::RouteType::Direct:          return "direct";
+        case mc::RouteType::TransportDirect: return "transport_direct";
+    }
+    return "?";
+}
+
+// Known-answer checks of the MeshCore side's crypto backend on this device.
+bool sameBytes(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcmp(a, b, n) == 0; }
+void knownAnswers() {
+    const mc::detail::CryptoBackend* be = mc::detail::current_backend();
+    int pass = 0, fail = 0;
+    auto check = [&](const char* what, bool ok) { ok ? ++pass : ++fail; std::printf("# KAT %-34s %s\n", what, ok ? "ok" : "FAIL"); };
+    static const uint8_t sha_abc[32] = { 0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+                                         0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad };
+    uint8_t d[32] = {0};
+    bool ok = be->sha256(reinterpret_cast<const uint8_t*>("abc"), 3, d);
+    check("SHA-256 (FIPS 180-4, abc)", ok && sameBytes(d, sha_abc, 32));
+    static const uint8_t hmac_tc1[32] = { 0xb0,0x34,0x4c,0x61,0xd8,0xdb,0x38,0x53,0x5c,0xa8,0xaf,0xce,0xaf,0x0b,0xf1,0x2b,
+                                          0x88,0x1d,0xc2,0x00,0xc9,0x83,0x3d,0xa7,0x26,0xe9,0x37,0x6c,0x2e,0x32,0xcf,0xf7 };
+    uint8_t hkey[20]; std::memset(hkey, 0x0b, sizeof hkey);
+    ok = be->hmac_sha256(hkey, sizeof hkey, reinterpret_cast<const uint8_t*>("Hi There"), 8, d);
+    check("HMAC-SHA-256 (RFC 4231 case 1)", ok && sameBytes(d, hmac_tc1, 32));
+    static const uint8_t aes_pt[16] = { 0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff };
+    static const uint8_t aes_ct[16] = { 0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a };
+    uint8_t akey[16]; for (int i = 0; i < 16; ++i) akey[i] = (uint8_t)i;
+    uint8_t blk[16] = {0};
+    ok = be->aes128_ecb_encrypt(akey, aes_pt, blk);
+    check("AES-128 encrypt (FIPS 197 C.1)", ok && sameBytes(blk, aes_ct, 16));
+    ok = be->aes128_ecb_decrypt(akey, aes_ct, blk);
+    check("AES-128 decrypt (FIPS 197 C.1)", ok && sameBytes(blk, aes_pt, 16));
+    uint8_t r1[16] = {0}, r2[16] = {0};
+    ok = be->random_secure(r1, sizeof r1) && be->random_secure(r2, sizeof r2);
+    check("random source answers, twice differently", ok && !sameBytes(r1, r2, 16));
+    std::printf("# KAT %-34s %s\n", "Ed25519 in this backend", mc::ed25519_available() ? "yes" : "no");
+    std::printf("# KAT summary: %d ok, %d failed\n", pass, fail);
+}
+
+MeshSession  g_session;
+MeshRxResult g_rx;
+uint8_t      g_frame[256];
+
+// Fill in a Meshtastic tuning from a session set to that preset's default channel.
+void fillMeshtasticTuning(Tuning& t, MeshModemPreset preset, uint32_t node) {
+    MeshSession s;
+    s.init(REGION_US, preset, ROLE_CLIENT, node);
+    s.channels.addDefaultChannel();
+    MeshRadioConfig c = s.radioConfig();
+    t.freq_hz   = (uint32_t)((double)c.frequency_mhz * 1e6 + 0.5);
+    t.bw_hz     = (uint32_t)((double)c.bandwidth_khz * 1000.0 + 0.5);
+    t.sf        = c.spreading_factor;
+    t.cr        = c.coding_rate;
+    t.preamble  = c.preamble_length;
+    t.sync_word = c.sync_word;
+}
+
+void startMeshtasticSession(const Tuning& t, uint32_t node) {
+    MeshModemPreset preset = (t.key == 'l') ? MODEM_LONG_FAST : MODEM_MEDIUM_FAST;
+    g_session.init(REGION_US, preset, ROLE_CLIENT, node);
+    g_session.channels.addDefaultChannel();
+    g_session.pki.generate();
+    std::printf("# MESHY session node=%08" PRIx32 " preset=%s channel0 hash=0x%02x tx_ready=%d\n", node, meshPresetName(preset),
+                g_session.channels.channels[0].hash, g_session.txReady());
+}
+
+} // namespace
+
+extern "C" void app_main(void) {
+    sleepMs(1500);      // let the USB console attach before the first lines
+#if MESHY_DEVICE_ALLOW_TX
+    std::printf("\n# === meshy T3-S3 radio test, with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm) ===\n", kTestTxDbm);
+#else
+    std::printf("\n# === meshy T3-S3 radio test (receive only: this build cannot transmit) ===\n");
+#endif
+    std::printf("# meshy MeshCore support %d.%d.%d; Meshtastic sync word 0x%02x, MeshCore sync word 0x%02x\n",
+                MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
+                meshy::kSyncWordMeshtastic, meshy::kSyncWordMeshCore);
+    knownAnswers();
+
+    uint8_t mac[6] = {0};
+    esp_efuse_mac_get_default(mac);
+    uint32_t node = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5];
+    for (int i = 0; i < kTuningCount; ++i) {
+        if (g_tunings[i].key == 'm') fillMeshtasticTuning(g_tunings[i], MODEM_MEDIUM_FAST, node);
+        if (g_tunings[i].key == 'l') fillMeshtasticTuning(g_tunings[i], MODEM_LONG_FAST, node);
+    }
+
+    if (!boardInit() || !radioInit()) { std::printf("# TEST init failed\n# === TEST ABORT ===\n"); return; }
+
+    const Tuning* tuning = &g_tunings[0];
+    if (!radioListen(*tuning)) { std::printf("# TEST radio did not enter RX\n# === TEST ABORT ===\n"); return; }
+    std::printf("# TEST ready. keys:");
+    for (int i = 0; i < kTuningCount; ++i) std::printf(" %c=%s", g_tunings[i].key, g_tunings[i].name);
+#if MESHY_DEVICE_ALLOW_TX
+    std::printf(", n noise floor, v send the vector frames, b send the built frames\n");
+#else
+    std::printf(", n noise floor\n");
+#endif
+
+    uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, mc_ok = 0, mc_bad = 0, mt_parsed = 0, mt_dec = 0, last_stat = nowMs();
+    for (;;) {
+        int ch = std::fgetc(stdin);
+        if (ch == 'n') {
+            float lo = 0, hi = -200, sum = 0;
+            for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
+            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm\n", (double)lo, (double)(sum / 50), (double)hi);
+#if MESHY_DEVICE_ALLOW_TX
+        } else if (ch == 'v') {
+            sendVectorFrames(*tuning);
+        } else if (ch == 'b') {
+            sendBuiltFrames(*tuning);
+#endif
+        } else if (ch > 0) {
+            for (int i = 0; i < kTuningCount; ++i) {
+                if (ch != g_tunings[i].key) continue;
+                if (radioListen(g_tunings[i])) {
+                    tuning = &g_tunings[i];
+                    if (tuning->protocol == meshy::Protocol::Meshtastic) startMeshtasticSession(*tuning, node);
+                } else {
+                    radioListen(*tuning);
+                }
+            }
+        }
+
+        uint16_t irq = getIrq();
+        if (irq & (0x0002 | 0x0020 | 0x0040)) {
+            ++seq;
+            uint8_t t[4] = {0x13, 0, 0, 0}, r[4] = {0};         // GetRxBufferStatus
+            xfer(t, r, 4);
+            uint8_t len = r[2], start = r[3];
+            uint8_t pt[5] = {0x14, 0, 0, 0, 0}, pr[5] = {0};    // GetPacketStatus
+            xfer(pt, pr, 5);
+            float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
+            bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
+            if (!hdr_bad) readBuffer(start, g_frame, len);
+            clearIrq(irq);
+            uint32_t t_ms = nowMs();
+            if (hdr_bad || crc_bad) {
+                if (hdr_bad) ++hdr_err; else ++crc_err;
+                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
+                            hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
+            } else {
+                ++ok_frames;
+                // The radio's sync word says which network this frame is from.
+                meshy::Identified id = meshy::identify(g_frame, len, tuning->sync_word);
+                meshy::dispatch(id,
+                    [&](meshy::MeshtasticBytes bytes) {
+                        std::printf("RX n=%" PRIu32 " t=%" PRIu32 " len=%u rssi=%.1f snr=%.2f hex=", seq, t_ms, len, (double)rssi, (double)snr);
+                        printHex(g_frame, len);
+                        std::printf("\n");
+                        int64_t u0 = esp_timer_get_time();
+                        bool parsed = g_session.processRx(bytes, rssi, snr, &g_rx);
+                        int64_t u1 = esp_timer_get_time();
+                        size_t ack_len = g_session.pendingAckLen();      // counted, never sent
+                        g_session.clearPendingAck();
+                        static uint8_t relay[MESH_MAX_PAYLOAD];
+                        size_t relay_len = (parsed && g_rx.should_rebroadcast) ? g_session.buildRelay(relay, bytes) : 0;   // built, never sent
+                        if (parsed) ++mt_parsed;
+                        if (parsed && g_rx.decrypted) ++mt_dec;
+                        const MeshRxPacket& p = g_rx.packet;
+                        std::printf("MESH n=%" PRIu32 " parsed=%d to=%08" PRIx32 " from=%08" PRIx32 " id=%08" PRIx32
+                                    " hl=%u hs=%u wa=%d mq=%d ch=%02x nh=%02x rn=%02x dup=%d own=%d relay=%d relay_len=%u dec=%d pki=%d chidx=%d port=%u plen=%u bitfield=%" PRIu32
+                                    " req=%08" PRIx32 " ack_len=%u keymis=%d us=%" PRId64 "\n",
+                                    seq, parsed, p.to, p.from, p.id, p.hop_limit, p.hop_start, p.want_ack, p.via_mqtt, p.channel_hash,
+                                    p.next_hop, p.relay_node, g_rx.is_duplicate, g_rx.is_own_echo, g_rx.should_rebroadcast, (unsigned)relay_len, g_rx.decrypted, g_rx.is_pki,
+                                    g_rx.channel_idx, (unsigned)g_rx.data.portnum, (unsigned)g_rx.data.payload_len, g_rx.data.bitfield,
+                                    g_rx.data.request_id, (unsigned)ack_len, g_rx.key_mismatch, u1 - u0);
+                    },
+                    [&](meshy::MeshCoreBytes bytes) {
+                        std::printf("{\"n\":%" PRIu32 ",\"t_ms\":%" PRIu32 ",\"len\":%u,\"rssi_dbm\":%.1f,\"snr_db\":%.2f,\"tuning\":\"%s\",\"freq_hz\":%" PRIu32
+                                    ",\"bw_hz\":%" PRIu32 ",\"sf\":%u,\"raw_frame_hex\":\"", seq, t_ms, len, (double)rssi, (double)snr, tuning->name,
+                                    tuning->freq_hz, tuning->bw_hz, tuning->sf);
+                        printHex(g_frame, len);
+                        std::printf("\"}\n");
+                        mc::Frame f;
+                        mc::Status s = mc::decode_frame(bytes, f);
+                        if (s != mc::Status::Ok) {
+                            ++mc_bad;
+                            std::printf("# MC n=%" PRIu32 " not a MeshCore frame: %s\n", seq, mc::to_string(s));
+                            return;
+                        }
+                        ++mc_ok;
+                        uint8_t h[8] = {0};
+                        mc::Status hs = mc::packet_hash(f, h);
+                        std::printf("# MC n=%" PRIu32 " route=%s type=0x%02x path_byte=0x%02x path_len=%u payload_len=%u hash=", seq, routeName(f.route_type),
+                                    f.payload_type, f.path_length_byte, (unsigned)f.path.size, (unsigned)f.payload.size);
+                        if (hs == mc::Status::Ok) printHex(h, 8); else std::printf("(%s)", mc::to_string(hs));
+                        std::printf("\n");
+                    },
+                    [&](const meshy::Identified&) {
+                        std::printf("# RX n=%" PRIu32 " not identified (sync word 0x%02x)\n", seq, tuning->sync_word);
+                    });
+            }
+        }
+        if (nowMs() - last_stat >= 30000) {
+            last_stat = nowMs();
+            std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
+                        " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus());
+        }
+        sleepMs(2);
+    }
+}

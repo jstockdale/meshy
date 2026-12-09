@@ -622,10 +622,26 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
     retried) has nothing to test there and passes without checking
     anything, as it already did in a build with no mbedtls.
 
+14. **Test frames for made-up nodes are transmitted only where no network
+    listens.** The T3-S3 firmware's transmitter sends the specification
+    author's synthetic frames and frames built with that pack's test keys.
+    Those name identities that do not exist, and some are flood-routed, so
+    a repeater that heard them would pass them on. The transmit routine
+    therefore works on one tuning only, a frequency that is in no listing
+    of MeshCore settings, at the radio's lowest power, and refuses
+    everywhere else. What goes onto a real network is a separate decision,
+    with real frames.
+15. **One T3-S3 firmware serves both protocols.** A radio hears one sync
+    word at a time, so the firmware retunes on a key and passes that
+    tuning's sync word to `meshy::identify`. It is the front door's first
+    use on hardware, and it meant the Meshtastic-compatible side could be
+    checked on the same board straight after the MeshCore tests.
+
 ### What was run
 
 | | Result |
 |---|---|
+| LilyGO T3-S3 (ESP32-S3, SX1262), first run of either side on that chip | MeshCore side: backend known-answer checks 5 of 5 on the device; 32 frames transmitted off-network and received byte for byte by an SDR, with the decoders agreeing on every one. Meshtastic-compatible side: 34 live frames, device and desktop agree on all of them. Details in [docs/VALIDATION.md](docs/VALIDATION.md). |
 | The Meshtastic-compatible side on OpenSSL 3.5 | 425 of 425 vectors with gcc and clang and under ASan + UBSan; fuzz corpus replay clean; 12 header checks; 13 of 13 mutations of the OpenSSL branches caught; against mbedtls 3.6, 2,859 generated cases and 400 CCM round trips in each direction with no disagreement; CMake build, install and `find_package` consumer with `MESHY_CRYPTO_BACKEND=OPENSSL` |
 | `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
 | MeshCore matrix | OpenSSL, OpenSSL + ASan + UBSan, no crypto, clang, mbedTLS 3.6: 0 warnings, 0 failures on each |
@@ -646,8 +662,10 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
   made.
 - **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
   refuses to compile on 2.x.
-- **No MeshCore frame from a real device has been decoded.** Nothing was
-  heard on the settings tried; see the validation notes.
+- **No MeshCore frame from another implementation has been decoded**, and
+  none of ours has been decoded by one. Nothing was heard on the settings
+  tried, on an SDR or on the T3-S3; see the validation notes. The frames
+  meshy sends have so far been received only by meshy's own tools.
 
 ## Version labels in the docs (2026-12-01)
 

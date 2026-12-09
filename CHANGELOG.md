@@ -69,6 +69,11 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
 - `examples/05_two_protocols.cpp`.
 - `tests/device/t_display_p4_meshcore`: a MeshCore frame sniffer for the
   T-Display-P4. Receive only; it has no transmit code.
+- `tests/device/t3_s3_radio`: one firmware for the LilyGO T3-S3 that
+  receives on a MeshCore or a Meshtastic setting and dispatches through
+  `meshy::identify`, with an off-network test transmitter behind a build
+  flag. First run of either side on an ESP32-S3; results in
+  [docs/VALIDATION.md](docs/VALIDATION.md).
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 

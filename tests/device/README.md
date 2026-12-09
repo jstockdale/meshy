@@ -2,7 +2,7 @@
 
 Tests that run on real hardware. `make test` and CI prove the library on a
 desktop and prove it compiles for the target; these prove it works on the
-target and against a live mesh. CI builds every project here for esp32p4
+target and against a live mesh. CI builds every project here for its target
 (job `device-tests-build`) but cannot run them. Running them is a manual
 step, and [docs/VALIDATION.md](../../docs/VALIDATION.md) records the results
 of the last run.
@@ -134,6 +134,56 @@ hash, and what `meshy::identify` would have said from the bytes alone. The
 
 Nothing is decrypted on the device. The frames it prints are still other
 people's traffic: the rule above applies.
+
+## `t3_s3_radio/`: both protocols on a LilyGO T3-S3
+
+For the LilyGO T3-S3 (ESP32-S3 with an SX1262, V1.2 or V1.3). One firmware
+that tunes the radio to a MeshCore or a Meshtastic setting, chosen from the
+console, and hands each received frame to the side of meshy that
+`meshy::identify` names from the radio's sync word.
+
+```sh
+cd tests/device/t3_s3_radio
+idf.py set-target esp32s3
+idf.py -p PORT flash
+KEYS="6:m" python ../tools/capture.py PORT capture.log 240      # the Meshtastic channel
+KEYS="6:2" python ../tools/capture.py PORT capture.log 300      # a MeshCore setting
+```
+
+The console is the board's own USB port. Keys: `1` a MeshCore test
+frequency that is no network's (921.000 MHz, 62.5 kHz, SF7), `2` the US
+MeshCore setting from community listings, `3` the specification's default,
+`m` and `l` the US MediumFast and LongFast default channels of a Meshtastic
+network, `n` the noise floor. On a MeshCore tuning the output is the
+sniffer's (a JSON line per frame, `#` lines otherwise); on a Meshtastic
+tuning it is the `RX` and `MESH` lines of `t_display_p4_radio`, so `replay`
+and `analyze.py` work on a capture as described above. At start-up it prints
+the same `# KAT` known-answer lines as the sniffer and what it found out
+about the radio module (TCXO or crystal).
+
+### Off-network transmit test
+
+```sh
+idf.py -DMESHY_DEVICE_ALLOW_TX=1 build flash
+meshy-meshcore-sdr listen --rtl-sdr --frequency 921000000 --bandwidth 62.5k --sf 7 --gain 20 \
+    --keys fixture-keys.json --record tx.cu8 --jsonl tx.jsonl          # on the desktop, first
+KEYS="20:v,100:b" python ../tools/capture.py PORT tx.log 135
+```
+
+With that flag, and only on tuning `1`, the key `v` sends the specification
+author's 29 synthetic frames byte for byte and `b` sends three frames the
+firmware builds itself with the same pack's test identities and test
+channel key: a channel message, a direct message, and the acknowledgement
+for it (which it first decrypts with the other test identity). Each frame
+goes out once, at -9 dBm, the SX1262's minimum. On any other tuning the
+transmit routine refuses: frames for made-up nodes do not belong on a
+frequency a real network uses. An SDR on the desktop is the receiver; the
+frames it decodes are compared with the `# TX ... hex=` lines of the board's
+log. `fixture-keys.json` holds the pack's published test keys in the format
+of `tools/meshcore/README.md`, section 8.3.
+
+This transmits. Only use it where you are allowed to, and flash the default
+build again afterwards so the board is left unable to transmit.
 
 ## `common/meshy/`
 

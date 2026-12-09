@@ -11,90 +11,106 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are four entries, newest first: the [SDR receive check of
-2026-12-08](#sdr-receive-check-2026-12-08), which is the first for the
-MeshCore side and involved no board, the [run after the security
+There are four entries, newest first: the [SDR and T3-S3 checks of
+2026-12-08](#sdr-and-t3-s3-checks-2026-12-08), which are the first for the
+MeshCore side and the first on an ESP32-S3, the [run after the security
 review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
 
-## SDR receive check, 2026-12-08
+## SDR and T3-S3 checks, 2026-12-08
 
-The first time anything on the MeshCore side met a real radio. It was a
-receive-only check on the desktop with an RTL-SDR dongle and the SDR
-instrument in `tools/meshcore`. Nothing was transmitted and no board took
-part: the T-Display-P4 was in use for other work, so the new sniffer
-firmware (`tests/device/t_display_p4_meshcore`) and the MeshCore side
-itself were built for it and not run on it.
+The first time the MeshCore side met real radios, and the first run of
+either side on an ESP32-S3. Two instruments: an RTL-SDR dongle with the SDR
+tool in `tools/meshcore`, receive only, and a LilyGO T3-S3 (ESP32-S3 with an
+SX1262) running `tests/device/t3_s3_radio`. The T-Display-P4 took no part:
+it was in use for other work, so its new sniffer firmware was built and not
+run.
 
 ### Summary
 
 | Check | Result |
 |---|---|
-| The instrument with no radio | `doctor` clean; loopback self-test 6 of 6 configurations; its test suite 78 passed, 3 skipped; the specification author's 29 synthetic frames all decode and agree with the reference |
-| The receiver on a channel known to be busy: 913.125 MHz, 250 kHz, SF9, 180 s | 9 frames, every one with a good LoRa CRC and sync word 0x2B, coding rate 4/5, SNR 14.3 to 21.6 dB, carrier offset 0.45 ppm |
-| Those 9 frames through meshy on the desktop | 9 of 9 identified as Meshtastic from the sync word and well formed; 9 of 9 identified as Meshtastic from the bytes alone, none ambiguous; 9 parsed, 8 decrypted with the default channel key (4 telemetry, 2 position, 2 node info) |
-| The same 9 frames offered to the MeshCore decoders | rejected by meshy's decoder and by the reference parser alike, 9 of 9 |
-| MeshCore settings, sync word 0x12: 910.525 MHz 62.5 kHz SF7 for 300 s; 915.000 MHz 250 kHz SF10 for 180 s; 927.875 and 907.875 MHz 62.5 kHz SF7 for 120 s each | no preamble detected on any |
-| 923.125 and 920.250 MHz, 62.5 kHz SF8, 120 s each | no preamble detected on either |
-| ESP-IDF v5.4.1 builds for esp32p4, not run | the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer: all build, no warnings |
+| The SDR tool with no radio | `doctor` clean; loopback self-test 6 of 6 configurations; its test suite 78 passed, 3 skipped; the specification author's 29 synthetic frames all decode and agree with the reference |
+| SDR on a channel known to be busy: 913.125 MHz, 250 kHz, SF9, 180 s | 9 frames, every one with a good LoRa CRC and sync word 0x2B, coding rate 4/5, SNR 14.3 to 21.6 dB, carrier offset 0.45 ppm |
+| Those 9 frames through meshy on the desktop | 9 of 9 identified as Meshtastic from the sync word and well formed; 9 of 9 identified as Meshtastic from the bytes alone, none ambiguous; 8 decrypted with the default channel key (4 telemetry, 2 position, 2 node info), the ninth being on another channel |
+| The same 9 frames offered to the MeshCore decoders | rejected by meshy's decoder and by the reference parser alike |
+| T3-S3 start-up | known-answer checks of the MeshCore side's mbedTLS backend 5 of 5 (SHA-256, HMAC-SHA-256, AES-128 both ways, random source); no Ed25519, as expected; radio answers, TCXO found on DIO3, no device errors after calibration; sync-word registers read back as written on every tune |
+| T3-S3 transmitting MeshCore frames off-network, SDR receiving: 921.000 MHz, 62.5 kHz, SF7, -9 dBm, two runs of 32 frames | every frame transmitted (64 of 64 `tx_done`, no radio errors); the SDR detected all 64 and decoded 62 byte for byte, 31 in each run, a different frame lost in each, so each of the 32 was received intact at least once; meshy's decoder and the reference parser agree on all 62 |
+| The three frames built on the T3-S3 | a channel message and a direct message decrypt on the desktop under the test keys to the text that was sent; the acknowledgement for the direct message, built after the board decrypted it with the other test identity, matches |
+| T3-S3 on the live Meshtastic channel after those tests: 913.125 MHz, 250 kHz, SF9, 237 s | 34 frames with good CRC, 1 CRC error; 30 decrypted, all 30 on the public channel, 4 on other channels; device and desktop agree on all 34 (0 `MESH` lines differ); 19 relay frames identical byte for byte; 10 duplicates flagged of 10 expected; no relay decision breaks the rule; `processRx` median 521 us |
+| Listening for MeshCore networks: 910.525 MHz 62.5 kHz SF7 (SDR 300 s twice, T3-S3 285 s); 915.000 MHz 250 kHz SF10 (SDR 180 s); 927.875 and 907.875 MHz SF7, 923.125 and 920.250 MHz SF8, all 62.5 kHz (SDR 120 s each) | no preamble on the SDR and no frame on the T3-S3, on any |
+| ESP-IDF v5.4.1 builds | esp32p4: the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the T3-S3 firmware, receive-only and with its test transmitter. No warnings. |
 
 ### Setup
 
 | | |
 |---|---|
-| Receiver | RTL-SDR Blog V4 (RTL2832U, USB 0bda:2838), tuner gain 40 dB, 1 MS/s, no frequency correction applied |
-| Host | arm64 Linux, the machine the earlier entries used |
+| SDR | RTL-SDR Blog V4 (RTL2832U, USB 0bda:2838), 1 MS/s, tuner gain 40 dB for listening and 20 dB for the transmit test, no frequency correction applied |
 | Demodulator | rfcensus at its v0.7.16 commit with the narrow-bandwidth patch in `tools/meshcore/rfcensus-patches`, rebuilt from source |
-| Decoders | `mc-inspect` built from this tree with the OpenSSL backend, cross-checked by the instrument against the specification author's Python reference |
-| meshy | `main` plus the two-protocol work, 425 of 425 vectors |
+| Decoders on the desktop | `mc-inspect` built from this tree with the OpenSSL backend, cross-checked by the tool against the specification author's Python reference |
+| Board | LilyGO T3-S3, ESP32-S3 revision v0.2 with 4 MB flash, SX1262 module with a TCXO; pins from LilyGO's hardware page for the board |
+| Firmware | `tests/device/t3_s3_radio`, ESP-IDF v5.4.1, mbedTLS backend for the MeshCore side; the transmit test used the build with `MESHY_DEVICE_ALLOW_TX=1` and the board was reflashed receive-only afterwards |
+| Host | arm64 Linux, the machine the earlier entries used |
+| meshy | the two-protocol branch, 425 of 425 vectors, MeshCore support 0.9.1 |
 
-### What it shows
+### The transmit test
 
-The instrument works on a dongle on this machine. Until now it had only
-decoded signals made by a modulator written from the same description of
-LoRa as its demodulator, which shows the two agree with each other and no
-more. Here an RTL-SDR, the patched demodulator and the instrument's
-channel filter produced bytes from live transmissions by other people's
-radios, and a different piece of software, meshy's Meshtastic-compatible
-side, decrypted eight of the nine with the public channel key into
-well-formed messages of the kinds that network carries (the ninth was a
-broadcast on another channel, by its channel hash, whose key this node
-does not have). A receiver that corrupted
-frames would not have got a good LoRa CRC on nine of nine, and one that
-misread the sync word would not have reported 0x2B on each.
+The T3-S3 sent, on a frequency that is no MeshCore network's and at the
+radio's lowest power, the 29 frames of the specification author's synthetic
+pack, byte for byte, and three frames built on the board by meshy with that
+pack's test identities and test channel key. The SDR, 200 kHz off to the
+side as the tool tunes it, received them.
 
-The dongle's carrier offset was under half a part per million, so the
-question of which sign its frequency correction takes did not arise.
+What it shows:
 
-The front door gave the right answer on every live frame, by sync word
-and by content. All nine happened to be broadcasts, which begin 0xFF and
-so cannot be MeshCore frames; a unicast frame with a low first byte would
-have been reported as ambiguous from its bytes, as the vectors show.
+- **meshy's MeshCore frames go on the air as LoRa that an independent
+  receiver decodes to the same bytes**, with the sync word, preamble,
+  header and CRC settings of the specification's section 5 programmed into
+  an SX1262 by this firmware. The receiver is not an SX1262 and shares no
+  code with the transmitter.
+- **The MeshCore side runs on a device.** The encoders, the AES and HMAC
+  composite and the X25519 key agreement ran on an ESP32-S3 under mbedTLS,
+  and a desktop under OpenSSL decrypted what they produced. Until now that
+  side had run only on desktops.
+- **The 62.5 kHz bandwidth works end to end**: the SX1262 code for it
+  (0x03, from the data sheet) and the SDR tool's narrow path, which had
+  only ever seen its own loopback.
 
-### What it does not show
+What the SDR tool got wrong, at an SNR of 17 to 22 dB:
 
-- **No MeshCore frame from a real device has been decoded.** Nothing was
-  heard on the settings tried in the minutes each was listened to. That is
-  a statement about this place and those minutes, not about the decoder.
-  Hearing one needs a MeshCore transmitter in range: a stock device set to
-  known radio settings, or a network whose settings are known.
-- The demodulator's 62.5 kHz path, which most MeshCore networks use, has
-  still only seen the loopback's signals. The live reception above was at
-  250 kHz.
-- How a real MeshCore radio's sync word 0x12 appears to this demodulator
-  is still expected, not observed.
-- Nothing ran on the ESP32-P4: not the MeshCore side's code, not the
-  sniffer's radio settings (the 62.5 kHz bandwidth code and the sync-word
-  registers are from the data sheet and are read back by the firmware, but
-  no board has reported them), not the known-answer checks of the mbedTLS
-  backend.
+- It lost one frame in each run, a different one each time, and replaying
+  the first recording loses the same one again. Both lost frames had their
+  preamble and sync word detected and failed later, in the header or the
+  CRC. That is the demodulator, on a recording that can be replayed.
+- It read the sync word as 0x22 on 4 frames of each run and 0x12 on the
+  rest, from a transmitter whose sync-word registers read back 0x1424
+  after every frame. The frames it misread decoded correctly; only the
+  label is wrong, and the tool then flags them as foreign. Both findings
+  belong to the patched demodulator in rfcensus, not to meshy, and the
+  recordings are kept for it.
+
+### What these checks do not show
+
+- **No MeshCore frame from another implementation has been decoded, and no
+  other implementation has decoded one of ours.** Both ends of the transmit
+  test are meshy's work or its tools'. The frames are the ones the
+  specification says to send; that a stock device agrees is the next thing
+  to find out, and nothing was heard on the settings tried.
+- Nothing has been transmitted on a setting a MeshCore network uses.
+- Nothing ran on the ESP32-P4 in this entry.
+- Ed25519 is still absent on a device: the board cannot create an identity
+  or check an ADVERT's signature, and the test identities' public keys came
+  from the pack, not from the board.
+- The Meshtastic-compatible side was received on the T3-S3, not
+  transmitted from it.
 
 ### Privacy
 
 The recordings and the per-frame files from this session are kept outside
 the repository. The figures above are counts and signal measurements;
-nothing here identifies a node or quotes a message.
+nothing here identifies a node or quotes anyone's message. The text quoted
+from the transmit test is the test's own.
 
 ### Reproducing this
 
@@ -107,8 +123,10 @@ meshy-meshcore-sdr listen --rtl-sdr --preset us-ca --gain 40 --max-runtime 300 \
     --no-plaintext --record us-ca.cu8 --jsonl us-ca.jsonl
 ```
 
-The first command needs a busy Meshtastic channel in range; substitute the
-frequency, bandwidth and spreading factor of yours.
+The first `listen` needs a busy Meshtastic channel in range; substitute the
+frequency, bandwidth and spreading factor of yours. The T3-S3 runs,
+including the transmit test, are in
+[tests/device/README.md](../tests/device/README.md).
 
 ## Run after the security review, 2026-12-07
 

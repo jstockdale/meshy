@@ -170,6 +170,14 @@ jobs:
           cd tests/device/t_display_p4_meshcore
           idf.py set-target esp32p4
           idf.py build
+      - name: Build the T3-S3 two-protocol test firmware, receive-only and with its test transmitter (esp32s3)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/t3_s3_radio
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
       - name: The sniffer has no transmit path
         run: |
           # SetTx is opcode 0x83, SetPaConfig 0x95, SetTxParams 0x8E, WriteBuffer 0x0E.
