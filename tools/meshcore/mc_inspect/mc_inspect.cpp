@@ -10,7 +10,9 @@
 //
 // Protocol (stdin -> stdout, one line in, one JSON line out, flushed):
 //
-//   channel   NAME PSK_HEX              16- or 32-byte channel PSK (§12)
+//   channel        NAME PSK_HEX         16- or 32-byte channel PSK (§12)
+//   channel_public [NAME]               register default #Public channel PSK
+//                                       (operating param from user docs; hash 0x11)
 //   identity  NAME SEED_HEX [PUB_HEX]   own Ed25519 seed (§4); PUB_HEX is
 //                                       needed only when the backend has no
 //                                       Ed25519 (stock mbedTLS)
@@ -845,7 +847,7 @@ void emit_config_ok(mci::JsonWriter& j, const char* command, const std::string& 
 
 // Known command words; anything else is reported without being echoed.
 const char* known_command(const std::string& w) {
-    static const char* const kCmds[] = { "channel", "identity", "contact", "scope",
+    static const char* const kCmds[] = { "channel", "channel_public", "identity", "contact", "scope",
                                          "scopename", "frame", "reset", "version", "quit" };
     for (const char* c : kCmds) {
         if (w == c) return c;
@@ -884,6 +886,44 @@ bool handle_line(State& st, const std::vector<std::string>& tok, mci::JsonWriter
         j.begin_object();
         j.key("type"); j.str("reset");
         j.key("ok");   j.boolean(true);
+        j.end_object();
+        return true;
+    }
+
+    if (c == "channel_public") {
+        if (tok.size() > 2) { emit_error(j, cmd, "wrong number of arguments"); return true; }
+        const std::string ch_name = (tok.size() == 2) ? tok[1] : std::string("#Public");
+        if (!valid_name(ch_name)) {
+            emit_error(j, cmd, "invalid name/id (1-64 of A-Z a-z 0-9 . _ : @ # + -)");
+            return true;
+        }
+        if (st.channels.size() >= kMaxChannels) {
+            emit_error(j, cmd, "too many channels");
+            return true;
+        }
+        // Public user-documented default MeshCore "#Public" channel PSK
+        // (base64 "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept only in
+        // inspection/device tooling (see docs/meshcore/CORRECTIONS.md).
+        static const std::uint8_t kPublicPsk[16] = {
+            0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
+            0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
+        };
+        ChannelKey k;
+        k.name = ch_name;
+        const Status s  = channel_secret_from_psk(const_byte_span{ kPublicPsk, sizeof kPublicPsk }, k.secret);
+        const Status hs = channel_hash_from_psk(const_byte_span{ kPublicPsk, sizeof kPublicPsk }, k.hash);
+        if (s != Status::Ok) { emit_error(j, cmd, "channel_secret_from_psk failed"); return true; }
+        if (hs != Status::Ok) {
+            secure_zero(k.secret, sizeof k.secret);
+            emit_error(j, cmd, "channel_hash_from_psk failed");
+            return true;
+        }
+        st.channels.push_back(k);
+        secure_zero(k.secret, sizeof k.secret);
+        j.begin_object();
+        emit_config_ok(j, cmd, ch_name);
+        j.key("channel_hash"); j.hex(&st.channels.back().hash, 1);
+        j.key("psk_len"); j.u64(sizeof kPublicPsk);
         j.end_object();
         return true;
     }
