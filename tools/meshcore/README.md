@@ -54,6 +54,14 @@ python3 -m pip install numpy cryptography pynacl
 the cross-check is switched off and every frame says `reference_unavailable`;
 it never says `agree`.
 
+These are dependencies of this tool and of the test scripts, not of the
+library: nothing of them is compiled into meshy or into a program that
+uses it. Their licences are within the project's rule (`cryptography` is
+Apache-2.0 or BSD-3-Clause, `pynacl` Apache-2.0, `pytest` and `setuptools`
+MIT) with one exception that has the owner's yes: `numpy` is BSD-3-Clause
+and bundles small parts under CC0 and Zlib, which the rule asks to be
+agreed case by case. It was agreed on 2026-12-09, for this tool.
+
 ### 1.2 rfcensus with the narrowband patch
 
 meshy-meshcore-sdr uses rfcensus's LoRa demodulator. Stock rfcensus cannot receive
