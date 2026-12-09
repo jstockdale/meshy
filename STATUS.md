@@ -862,6 +862,20 @@ vectors pass.** What ran and what it showed is in
    test bench: a gateway with a radio for each network has its own
    transmitters closer than these were, which the roadmap now says.
 
+10. **numpy is accepted as a dependency of the SDR test tool.** The
+    pull request that brings this work to `main` is the first to show
+    `main` the tool's Python dependencies, and a dependency scanner
+    listed them: numpy, setuptools, pytest, pynacl and cryptography, with
+    no alerts. Four are MIT or Apache-2.0. numpy is BSD-3-Clause and
+    bundles small parts under CC0 and Zlib, which the style rule says
+    need the owner's explicit yes. The owner gave it on 2026-12-09
+    ("numpy is fine"). It covers numpy as a dependency of host-side test
+    tooling, where it has been since the MeshCore module came in. It is
+    not vendored and nothing of it is in the library, so
+    `THIRD_PARTY_NOTICES.md`, which covers what is in the tree, does not
+    list it; `tools/meshcore/README.md` records the licences beside the
+    install command.
+
 ### What was run
 
 | | Result |
