@@ -3052,6 +3052,16 @@ static void runProtocolIdentification(const json& j, Stats& stats) {
             CHECK(ran_mt + ran_mc + ran_ks + ran_unknown == 1, "dispatch did not run exactly one handler");
             std::string ran = ran_mt ? "meshtastic" : ran_mc ? "meshcore" : ran_ks ? "kestrel" : "unknown";
             CHECK(ran == exp_dispatch, "dispatch ran the " + ran + " handler, expected " + exp_dispatch);
+            if (id.protocol() != meshy::Protocol::Kestrel) {
+                int r3_mt = 0, r3_mc = 0, r3_u = 0;
+                meshy::dispatch(id,
+                    [&](meshy::MeshtasticBytes) { ++r3_mt; },
+                    [&](meshy::MeshCoreBytes)   { ++r3_mc; },
+                    [&](const meshy::Identified&) { ++r3_u; });
+                std::string ran3 = r3_mt ? "meshtastic" : r3_mc ? "meshcore" : "unknown";
+                CHECK(r3_mt + r3_mc + r3_u == 1 && ran3 == exp_dispatch,
+                      "3-handler dispatch mismatch: got " + ran3 + ", expected " + exp_dispatch);
+            }
             CHECK(got_from == exp_from, "Meshtastic parser's sender mismatch: " + std::to_string(got_from));
             CHECK(got_id == exp_id, "Meshtastic parser's packet id mismatch: " + std::to_string(got_id));
             CHECK(got_mc_type == exp_mc_type, "MeshCore decoder's payload type mismatch: " + std::to_string(got_mc_type));
