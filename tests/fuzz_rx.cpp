@@ -358,45 +358,54 @@ void fuzzIdentify(const uint8_t* data, size_t size) {
     meshy::meshcore::Frame frame;
     bool fits_mc = meshy::meshcore::decode_frame(meshy::meshcore::const_byte_span{ raw, len }, frame)
                    == meshy::meshcore::Status::Ok;
+    meshy::kestrel::Frame kframe;
+    bool fits_ks = meshy::kestrel::decode_frame(meshy::kestrel::const_byte_span{ raw, len }, kframe)
+                   == meshy::kestrel::Status::Ok;
 
     // What the header comment of identify.h promises about each framing.
     if (len < MESH_HEADER_LEN || len > MESH_MAX_PAYLOAD) REQUIRE(!fits_mt);
     if (len >= MESH_HEADER_LEN && len <= MESH_MAX_PAYLOAD) REQUIRE(fits_mt);
     if (len == 0 || len > meshy::meshcore::kMaxFrameSize || (raw[0] & 0xC0) != 0) REQUIRE(!fits_mc);
+    if (len < meshy::kestrel::kHeaderLen || len > meshy::kestrel::kMaxLoraFrameLen) REQUIRE(!fits_ks);
 
     // From the bytes alone.
     meshy::Identified a = meshy::identify(raw, len);
     REQUIRE(a.data() == raw && a.size() == len);
-    REQUIRE(a.fits_meshtastic() == fits_mt && a.fits_meshcore() == fits_mc);
-    if (fits_mt && !fits_mc) {
-        REQUIRE(a.protocol() == meshy::Protocol::Meshtastic && a.basis() == meshy::Basis::Structure);
-    } else if (fits_mc && !fits_mt) {
-        REQUIRE(a.protocol() == meshy::Protocol::MeshCore && a.basis() == meshy::Basis::Structure);
+    REQUIRE(a.fits_meshtastic() == fits_mt && a.fits_meshcore() == fits_mc && a.fits_kestrel() == fits_ks);
+    int fit_count = (fits_mt ? 1 : 0) + (fits_mc ? 1 : 0) + (fits_ks ? 1 : 0);
+    if (fit_count == 1) {
+        meshy::Protocol exp = fits_mt ? meshy::Protocol::Meshtastic
+                            : fits_mc ? meshy::Protocol::MeshCore
+                            :           meshy::Protocol::Kestrel;
+        REQUIRE(a.protocol() == exp && a.basis() == meshy::Basis::Structure);
     } else {
         REQUIRE(a.protocol() == meshy::Protocol::Unknown && a.basis() == meshy::Basis::None);
     }
-    REQUIRE(a.ambiguous() == (fits_mt && fits_mc));
+    REQUIRE(a.ambiguous() == (fit_count > 1));
     REQUIRE(a.well_formed() == (a.protocol() != meshy::Protocol::Unknown));
     REQUIRE((a.meshtastic() != nullptr) == (a.protocol() == meshy::Protocol::Meshtastic));
     REQUIRE((a.meshcore()   != nullptr) == (a.protocol() == meshy::Protocol::MeshCore));
+    REQUIRE((a.kestrel()    != nullptr) == (a.protocol() == meshy::Protocol::Kestrel));
 
     // From a radio: the sync word decides, and the bytes do not overrule it.
     meshy::Identified b = meshy::identify(raw, len, sync_word);
-    meshy::Protocol want = sync_word == MESH_SYNC_WORD                ? meshy::Protocol::Meshtastic
+    meshy::Protocol want = sync_word == MESH_SYNC_WORD                 ? meshy::Protocol::Meshtastic
                          : sync_word == meshy::meshcore::kLoRaSyncWord ? meshy::Protocol::MeshCore
+                         : sync_word == meshy::kestrel::kLoRaSyncWord  ? meshy::Protocol::Kestrel
                          :                                               meshy::Protocol::Unknown;
     REQUIRE(b.protocol() == want);
     REQUIRE(b.basis() == (want == meshy::Protocol::Unknown ? meshy::Basis::None : meshy::Basis::SyncWord));
-    REQUIRE(b.fits_meshtastic() == fits_mt && b.fits_meshcore() == fits_mc);
+    REQUIRE(b.fits_meshtastic() == fits_mt && b.fits_meshcore() == fits_mc && b.fits_kestrel() == fits_ks);
     REQUIRE(b.well_formed() == (want == meshy::Protocol::Meshtastic ? fits_mt
-                              : want == meshy::Protocol::MeshCore   ? fits_mc : false));
+                              : want == meshy::Protocol::MeshCore   ? fits_mc
+                              : want == meshy::Protocol::Kestrel    ? fits_ks : false));
     REQUIRE(!b.ambiguous() || want == meshy::Protocol::Unknown);
 
     // Exactly one handler runs, with the bytes it was given, and the tagged
     // entry points give the answers the untagged ones gave above.
     const meshy::Identified both[2] = { a, b };
     for (const meshy::Identified& id : both) {
-        int ran_mt = 0, ran_mc = 0, ran_unknown = 0;
+        int ran_mt = 0, ran_mc = 0, ran_ks = 0, ran_unknown = 0;
         meshy::dispatch(id,
             [&](meshy::MeshtasticBytes m) {
                 ++ran_mt;
@@ -425,14 +434,29 @@ void fuzzIdentify(const uint8_t* data, size_t size) {
                     REQUIRE(rebuilt_len == len && std::memcmp(rebuilt, raw, len) == 0);
                 }
             },
+            [&](meshy::KestrelBytes k) {
+                ++ran_ks;
+                REQUIRE(k.data() == raw && k.size() == len);
+                meshy::kestrel::Frame again;
+                REQUIRE((meshy::kestrel::decode_frame(k, again) == meshy::kestrel::Status::Ok) == fits_ks);
+                if (fits_ks) {
+                    uint8_t hdr_rebuilt[meshy::kestrel::kHeaderLen];
+                    REQUIRE(meshy::kestrel::encode_header(
+                                again.header,
+                                meshy::kestrel::byte_span{ hdr_rebuilt, sizeof(hdr_rebuilt) })
+                            == meshy::kestrel::Status::Ok);
+                    REQUIRE(std::memcmp(hdr_rebuilt, raw, meshy::kestrel::kHeaderLen) == 0);
+                }
+            },
             [&](const meshy::Identified& u) {
                 ++ran_unknown;
                 REQUIRE(u.protocol() == meshy::Protocol::Unknown);
-                REQUIRE(u.meshtastic() == nullptr && u.meshcore() == nullptr);
+                REQUIRE(u.meshtastic() == nullptr && u.meshcore() == nullptr && u.kestrel() == nullptr);
             });
-        REQUIRE(ran_mt + ran_mc + ran_unknown == 1);
+        REQUIRE(ran_mt + ran_mc + ran_ks + ran_unknown == 1);
         REQUIRE(ran_mt == (id.protocol() == meshy::Protocol::Meshtastic));
         REQUIRE(ran_mc == (id.protocol() == meshy::Protocol::MeshCore));
+        REQUIRE(ran_ks == (id.protocol() == meshy::Protocol::Kestrel));
     }
 }
 
