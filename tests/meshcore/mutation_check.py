@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Mutation check for the receive pipeline (pipeline.h, dedup.h, payload_ack.h,
+# payload_multipart.h, payload_control.h).
+#
+#   tests/meshcore/mutation_check.py <scratch dir> [path to the meshy tree]
+#
+# The tree defaults to the one this script is in.  Copies the parts of it
+# the MeshCore build needs to the scratch directory, then applies one source mutation
+# at a time (each removes or breaks one rule), rebuilds the affected test
+# binaries with the OpenSSL backend, and runs them.  A mutation is "caught"
+# when a test fails or the code no longer compiles (a static_assert).  It
+# prints one line per mutation and a list of survivors.
+#
+# Expected on 0.9.0: 73
+# mutations; 70 caught by a failing test; 2 caught at compile time by a
+# static_assert in the tests (printed as "does not compile", and listed on
+# the final "survivors" line with "(no compile)" after their name: those
+# two ARE caught); 1 real survivor, "drr: no self_pk null guard", which is
+# equivalent (path_match_first rejects a null key itself, so removing the
+# guard changes nothing).  Any other name on the survivors line is a rule
+# no test protects: add the test.
+#
+# A mutation whose search text no longer matches the source is reported as
+# a pattern failure: update the mutation when you change that code, and add
+# a mutation for every new rule you add (CONTRIBUTING.md, "Test discipline").
+# Needs cmake, ninja, g++, OpenSSL 3 and Python 3.  Takes a while: it
+# rebuilds for every mutation.
+import os, shutil, subprocess, sys
+
+WORK = sys.argv[1]          # scratch dir
+SRC = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
+inc = 'include/meshy/meshcore/detail/'
+P, D, A, M, C = inc + 'pipeline.h', inc + 'dedup.h', inc + 'payload_ack.h', inc + 'payload_multipart.h', inc + 'payload_control.h'
+
+MUT = [
+ # should_forward_flood
+ ('sff: no flood check', P, "    if (!is_flood(rt)) return false;\n    if (!forwarding_allowed) return false;\n", "    if (!forwarding_allowed) return false;\n"),
+ ('sff: no forwarding_allowed', P, "    if (!is_flood(rt)) return false;\n    if (!forwarding_allowed) return false;\n", "    if (!is_flood(rt)) return false;\n"),
+ ('sff: no TRACE rule', P, "    if (detail::frame_is_type(f, PayloadType::Trace))     return false;\n    if (detail::frame_is_type(f, PayloadType::RawCustom)) return false;\n", "    if (detail::frame_is_type(f, PayloadType::RawCustom)) return false;\n"),
+ ('sff: no RAW_CUSTOM rule', P, "    if (detail::frame_is_type(f, PayloadType::RawCustom)) return false;\n    if (detail::control_frame_is_zero_hop_only(f))        return false;\n", "    if (detail::control_frame_is_zero_hop_only(f))        return false;\n"),
+ ('sff: no CONTROL rule', P, "    if (detail::control_frame_is_zero_hop_only(f))        return false;\n    if (detail::frame_is_type(f, PayloadType::Ack) &&\n        f.payload.size < kAckCrcSize) {\n        return false;\n    }\n\n    if (already_seen", "    if (detail::frame_is_type(f, PayloadType::Ack) &&\n        f.payload.size < kAckCrcSize) {\n        return false;\n    }\n\n    if (already_seen"),
+ ('sff: no ACK<4 rule', P, "    if (detail::frame_is_type(f, PayloadType::Ack) &&\n        f.payload.size < kAckCrcSize) {\n        return false;\n    }\n\n    if (already_seen", "    if (already_seen"),
+ ('sff: no dedup', P, "    if (already_seen(f, packet_hash, seen, acks)) return false;\n", ""),
+ ('sff: no 63-hop check', P, "    if (hash_size == 0) return false;\n    if (hop_count >= kMaxHopCount) return false;\n", "    if (hash_size == 0) return false;\n"),
+ ('sff: no 64-byte check', P, "    if (need > kMaxPath) return false;\n\n    return true;", "\n    return true;"),
+ ('sff: off-by-one 64-byte', P, "    if (need > kMaxPath) return false;\n\n    return true;", "    if (need >= kMaxPath) return false;\n\n    return true;"),
+ ('sff: no reserved code', P, "    if (hash_size == 0) return false;\n    if (hop_count >= kMaxHopCount) return false;\n", "    if (hop_count >= kMaxHopCount) return false;\n"),
+ # ring selection
+ ('ring: ACK uses packet ring (already_seen)', P, "    if (detail::frame_uses_ack_ring(f)) return acks.contains(f.payload.data);\n", ""),
+ ('ring: ACK uses packet ring (mark_seen)', P, "    if (detail::frame_uses_ack_ring(f)) return acks.check_and_mark(f.payload.data);\n", ""),
+ ('ring: short ACK in ACK ring', P, "           f.payload.size >= kAckCrcSize && f.payload.data != nullptr;", "           f.payload.data != nullptr;"),
+ ('ring: null hash not seen', P, "    if (packet_hash == nullptr) return true;\n    return seen.contains(packet_hash);", "    if (packet_hash == nullptr) return false;\n    return seen.contains(packet_hash);"),
+ ('ring: MULTIPART in ACK ring', P, "    return frame_is_type(f, PayloadType::Ack) &&\n", "    return (frame_is_type(f, PayloadType::Ack) || frame_is_type(f, PayloadType::Multipart)) &&\n"),
+ # CONTROL classification
+ ('ctrl: empty CONTROL relayable', P, "    if (f.payload.size == 0 || f.payload.data == nullptr) return true;", "    if (f.payload.size == 0 || f.payload.data == nullptr) return false;"),
+ ('ctrl: predicate never true', C, "    return (first_byte & 0x80u) != 0;", "    return false;"),
+ ('ctrl: predicate uses 0x08', C, "    return (first_byte & 0x80u) != 0;", "    return (first_byte & 0x08u) != 0;"),
+ # early delivery
+ ('early: no ACK check', P, "    if (!detail::frame_is_type(f, PayloadType::Ack)) return false;\n    if (!is_direct", "    if (!is_direct"),
+ ('early: no direct check', P, "    if (!is_direct(static_cast<RouteType>(f.route_type))) return false;\n    if (hop_count_from_path_byte(f.path_length_byte) == 0) return false;", "    if (hop_count_from_path_byte(f.path_length_byte) == 0) return false;"),
+ ('early: no hop check', P, "    if (hop_count_from_path_byte(f.path_length_byte) == 0) return false;\n    return f.payload.size >= kAckCrcSize;", "    return f.payload.size >= kAckCrcSize;"),
+ ('early: no length check', P, "    return f.payload.size >= kAckCrcSize;\n}", "    return true;\n}"),
+ # direct_route_role
+ ('drr: no CONTROL branch', P, "    if (detail::control_frame_is_zero_hop_only(f)) {\n        return hop_count == 0 ? DirectRouteRole::Destination : DirectRouteRole::Drop;\n    }\n", ""),
+ ('drr: CONTROL hop>0 -> Relay', P, "        return hop_count == 0 ? DirectRouteRole::Destination : DirectRouteRole::Drop;", "        return hop_count == 0 ? DirectRouteRole::Destination : DirectRouteRole::Relay;"),
+ ('drr: TRACE not special', P, "    if (detail::frame_is_type(f, PayloadType::Trace)) return DirectRouteRole::NotDirect;\n\n    const std::uint8_t hop_count", "\n    const std::uint8_t hop_count"),
+ ('drr: no self_pk null guard', P, "    if (self_pk == nullptr || f.path.data == nullptr || hash_size == 0 ||", "    if (f.path.data == nullptr || hash_size == 0 ||"),
+ # mutator common
+ ('mut: no len null', P, "    if (frame_len_io == nullptr)           return Status::InvalidArgument;\n", ""),
+ ('mut: no buf null', P, "    if (frame_buf.data == nullptr)         return Status::InvalidArgument;\n", ""),
+ ('mut: no len>size', P, "    if (*frame_len_io > frame_buf.size)    return Status::InvalidArgument;\n", ""),
+ ('mut: no len>255', P, "    if (*frame_len_io > kMaxFrameSize)     return Status::InvalidArgument;\n", ""),
+ # direct
+ ('direct: no TRACE', P, "    if (detail::frame_is_type(f, PayloadType::Trace))          return Status::InvalidArgument;\n", ""),
+ ('direct: no route check', P, "    if (!is_direct(static_cast<RouteType>(f.route_type)))      return Status::InvalidArgument;\n", ""),
+ ('direct: no CONTROL', P, "    if (detail::control_frame_is_zero_hop_only(f))             return Status::InvalidArgument;\n\n    const std::uint8_t plb       = f.path_length_byte;\n    const std::uint8_t hop_count = hop_count_from_path_byte(plb);\n    const std::uint8_t size_code = size_code_from_path_byte(plb);\n    const std::size_t  hash_size = hash_size_for_code(size_code);\n    if (hop_count == 0)", "\n    const std::uint8_t plb       = f.path_length_byte;\n    const std::uint8_t hop_count = hop_count_from_path_byte(plb);\n    const std::uint8_t size_code = size_code_from_path_byte(plb);\n    const std::size_t  hash_size = hash_size_for_code(size_code);\n    if (hop_count == 0)"),
+ ('direct: hop0 MalformedFrame', P, "    if (hop_count == 0) return Status::InvalidArgument;", "    if (hop_count == 0) return Status::MalformedFrame;"),
+ ('direct: wrong plb', P, "        static_cast<std::uint8_t>(hop_count - 1u), size_code);\n    *frame_len_io = len - hash_size;", "        static_cast<std::uint8_t>(hop_count), size_code);\n    *frame_len_io = len - hash_size;"),
+ # flood
+ ('flood: no self null', P, "                                    const std::uint8_t self_pk[32]) noexcept {\n    if (self_pk == nullptr) return Status::InvalidArgument;\n    Frame f;", "                                    const std::uint8_t self_pk[32]) noexcept {\n    if (self_pk == nullptr) return Status::Ok;\n    Frame f;"),
+ ('flood: no route check', P, "    if (!is_flood(static_cast<RouteType>(f.route_type)))  return Status::InvalidArgument;\n", ""),
+ ('flood: no TRACE', P, "    if (!is_flood(static_cast<RouteType>(f.route_type)))  return Status::InvalidArgument;\n    if (detail::frame_is_type(f, PayloadType::Trace))     return Status::InvalidArgument;\n", "    if (!is_flood(static_cast<RouteType>(f.route_type)))  return Status::InvalidArgument;\n"),
+ ('flood: no RAW', P, "    if (detail::frame_is_type(f, PayloadType::RawCustom)) return Status::InvalidArgument;\n", ""),
+ ('flood: no CONTROL', P, "    if (detail::frame_is_type(f, PayloadType::RawCustom)) return Status::InvalidArgument;\n    if (detail::control_frame_is_zero_hop_only(f))        return Status::InvalidArgument;\n", "    if (detail::frame_is_type(f, PayloadType::RawCustom)) return Status::InvalidArgument;\n"),
+ ('flood: no ACK<4', P, "    if (detail::frame_is_type(f, PayloadType::Ack) &&\n        f.payload.size < kAckCrcSize) {\n        return Status::InvalidArgument;\n    }\n", ""),
+ ('flood: no hop overflow', P, "    if (hop_count >= kMaxHopCount) return Status::HopCountOverflow;\n", ""),
+ ('flood: no path limit', P, "    if (old_path_bytes + hash_size > kMaxPath) return Status::PathTooLong;\n", ""),
+ ('flood: no buffer check', P, "    if (new_len > kMaxFrameSize)  return Status::InvalidArgument;\n    if (new_len > frame_buf.size) return Status::BufferTooSmall;\n\n    const std::size_t tail_off", "    if (new_len > kMaxFrameSize)  return Status::InvalidArgument;\n\n    const std::size_t tail_off"),
+ ('flood: wrong prefix len', P, "    std::memcpy(frame_buf.data + tail_off, self_pk, hash_size);", "    std::memcpy(frame_buf.data + tail_off, self_pk, 1);"),
+ # trace
+ ('trole: no direct check', P, "    if (!is_direct(static_cast<RouteType>(f.route_type)))   return TraceRole::Invalid;\n", ""),
+ ('trole: no path size check', P, "    if (f.path.size != static_cast<std::size_t>(f.path_length_byte)) return TraceRole::Invalid;\n", ""),
+ ('trole: no dest check', P, "    if (trace_at_destination(f.path_length_byte, tp)) return TraceRole::Destination;\n", ""),
+ ('trole: no payload decode', P, "    if (decode_trace_payload(f.payload, tp) != Status::Ok) return TraceRole::Invalid;", "    (void)decode_trace_payload(f.payload, tp);"),
+ ('tfwd: no self null', P, "                                    std::int8_t        snr_x4) noexcept {\n    if (self_pk == nullptr) return Status::InvalidArgument;\n", "                                    std::int8_t        snr_x4) noexcept {\n"),
+ ('tfwd: NotForMe forwards', P, "        case TraceRole::NotForMe:    return Status::DropAsNotForMe;", "        case TraceRole::NotForMe:    break;"),
+ ('tfwd: Destination forwards', P, "        case TraceRole::Destination: return Status::InvalidArgument;", "        case TraceRole::Destination: break;"),
+ ('tfwd: no 64 limit', P, "    if (cursor + 1u > kMaxPath) return Status::PathTooLong;\n", ""),
+ ('tfwd: no buffer check', P, "    if (new_len > kMaxFrameSize)  return Status::InvalidArgument;\n    if (new_len > frame_buf.size) return Status::BufferTooSmall;\n\n    const std::size_t path_off  = detail::path_offset(f);", "    if (new_len > kMaxFrameSize)  return Status::InvalidArgument;\n\n    const std::size_t path_off  = detail::path_offset(f);"),
+ ('tfwd: SNR appended after payload', P, "    const std::size_t insert_at = path_off + cursor;    // end of SNR log", "    const std::size_t insert_at = len;"),
+ ('tfwd: SNR at start of log', P, "    const std::size_t insert_at = path_off + cursor;    // end of SNR log", "    const std::size_t insert_at = path_off;"),
+ ('tfwd: cursor not bumped', P, "        static_cast<std::uint8_t>(cursor + 1u);\n    *frame_len_io = new_len;", "        static_cast<std::uint8_t>(cursor);\n    *frame_len_io = new_len;"),
+ # transport scope
+ ('scope: no reserved skip', P, "        if (code == kTransportCodeReservedLow) continue;\n", ""),
+ ('scope: no keys null', P, "    if (keys == nullptr) return false;\n", ""),
+ # dedup
+ ('dedup: polarity', D, "        if (contains(key)) return true;\n        std::memcpy", "        if (contains(key)) return false;\n        std::memcpy"),
+ ('dedup: LIFO overwrite', D, "        write_idx_ = (write_idx_ + 1) % CAPACITY;", "        write_idx_ = (used_ + 1 < CAPACITY) ? (write_idx_ + 1) : write_idx_;"),
+ ('dedup: dup refreshes (LRU-ish)', D, "        if (contains(key)) return true;\n", "        if (contains(key)) { std::memcpy(slots_[write_idx_], key, KEY_SIZE); write_idx_ = (write_idx_ + 1) % CAPACITY; return true; }\n"),
+ # ack
+ ('ack: lenient rejects 6+', A, "    if (payload.size < kAckPayloadMinBytes) return Status::MalformedFrame;", "    if (payload.size < kAckPayloadMinBytes || payload.size > 5) return Status::MalformedFrame;"),
+ ('ack: unsynced only at exactly 5', A, "    if (payload.size > kAckUnsyncedCountOffset) {", "    if (payload.size == kAckPayloadMaxBytes) {"),
+ ('ack: no reset', A, "                                 AckDecoded&     out) noexcept {\n    out = AckDecoded{};", "                                 AckDecoded&     out) noexcept {"),
+ # multipart
+ ('mp: no inner type check', M, "    if (mh.inner_payload_type != kMultipartInnerTypeAck) return Status::InvalidArgument;\n", ""),
+ ('mp: strict inner ACK', M, "    return decode_ack_lenient(mh.inner_payload, out);", "    Ack s; Status st = decode_ack(mh.inner_payload, s); std::memcpy(out.crc, s.crc, 4); return st;"),
+ ('mp: encode masks', M, "    if (mh.remaining > 0x0Fu || mh.inner_payload_type > 0x0Fu) {\n        return Status::InvalidArgument;\n    }\n", ""),
+ ('mp: no size limit', M, "    if (mh.inner_payload.size > kMultipartMaxInnerBytes) return Status::PayloadTooLong;\n", ""),
+ # control
+ ('ctl: accept 11 bytes', C, "    if (payload.size != kDiscoverReqLenNoSince &&\n        payload.size != kDiscoverReqLenWithSince) {", "    if (payload.size != kDiscoverReqLenNoSince &&\n        payload.size < kDiscoverReqLenWithSince) {"),
+ ('ctl: resp node_type masked', C, "    if (resp.node_type > 0x0Fu)      return Status::InvalidArgument;\n", ""),
+ ('ctl: since w/o has_since', C, "    if (!req.has_since && req.since != 0) return Status::InvalidArgument;\n", ""),
+]
+
+TESTS = ['test_pipeline', 'test_routing', 'test_payload_multipart', 'test_payload_control', 'test_payload_keepalive']
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+tree = os.path.join(WORK, 'src')
+bld = os.path.join(WORK, 'bld')
+if os.path.exists(tree):
+    shutil.rmtree(tree)
+os.makedirs(tree)
+shutil.copy(os.path.join(SRC, 'CMakeLists.txt'), tree)
+shutil.copy(os.path.join(SRC, 'VERSION'), tree)
+for part in ('include', 'src', os.path.join('tests', 'meshcore'), os.path.join('examples', 'meshcore')):
+    shutil.copytree(os.path.join(SRC, part), os.path.join(tree, part),
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+r = run(['cmake', '-S', tree, '-B', bld, '-G', 'Ninja', '-DMESHY_BUILD_TESTS=OFF',
+         '-DMESHY_BUILD_MESHCORE=ON', '-DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL',
+         '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1'])
+assert r.returncode == 0, r.stderr
+r = run(['cmake', '--build', bld, '--target'] + TESTS)
+assert r.returncode == 0, r.stdout[-3000:]
+for t in TESTS:
+    r = run([os.path.join(bld, 'tests', 'meshcore', t)])
+    assert r.returncode == 0, (t, r.stdout[-2000:], r.stderr[-2000:])
+
+survivors = []
+for name, rel, old, new in MUT:
+    path = os.path.join(tree, rel)
+    orig = open(path).read()
+    if orig.count(old) != 1:
+        print(f'!! {name}: pattern found {orig.count(old)} times'); survivors.append(name + ' (pattern)'); continue
+    open(path, 'w').write(orig.replace(old, new))
+    try:
+        r = run(['cmake', '--build', bld, '--target'] + TESTS)
+        if r.returncode != 0:
+            print(f'   {name}: does not compile'); survivors.append(name + ' (no compile)'); continue
+        caught = []
+        for t in TESTS:
+            rr = run([os.path.join(bld, 'tests', 'meshcore', t)], timeout=120)
+            if rr.returncode != 0:
+                caught.append(t)
+        if caught:
+            print(f'ok {name}: caught by {", ".join(caught)}')
+        else:
+            print(f'!! {name}: SURVIVED'); survivors.append(name)
+    finally:
+        open(path, 'w').write(orig)
+print('\nsurvivors:', survivors if survivors else 'none', f'({len(MUT)} mutations)')

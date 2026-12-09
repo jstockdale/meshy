@@ -1,0 +1,193 @@
+Reproducers: expected results against meshy MeshCore module 0.9.0
+==================================================================
+
+These programs were written by the memory-safety reviewer against the code
+as it stood BEFORE the 0.9.0 fixes, to demonstrate each defect.  They are
+kept, ported to the 0.9.0 names and API, as regression checks.
+
+How to read them
+----------------
+- Each program still prints the reviewer's ORIGINAL commentary, which
+  describes the old defect ("6 bytes written before failure", "no error
+  path exists", "secret left in out").  Read the VALUES, not the
+  commentary: on 0.9.0 the values show the fixed behaviour.
+- Pass = no abort, no sanitizer report, and the values below.
+- r06 is different: it demonstrates the fixed-size tables being flushed
+  (dedup rings, ADVERT replay table).  That is an inherent, documented
+  limit (docs/SECURITY.md), not a defect, and its output is unchanged by
+  0.9.0.  It is here so the cost of the attack stays measured.
+- r04 "direct 1hop no payload" prints a stale length and path byte because
+  of argument evaluation order in its own printf; the status is what
+  matters.
+- r04 "trace_append_inframe" shows what happens if trace_path_append() is
+  pointed into a frame buffer: it overwrites the payload.  That function
+  is documented as operating on a separate path buffer; relays must use
+  prepare_trace_forward().  The output is a demonstration of misuse.
+- r07 is built WITHOUT sanitizers (it reads its own dead stack).
+
+Run:  verification/reproducers/run.sh <path to meshcore/>
+Reference run: x86_64, g++ 13.3, OpenSSL 3.0.13, 2026-12-08: 29 ok, 0 FAIL.
+
+Reference run summary
+---------------------
+ok    r01_anon_req_lowpoint_abort  (exit 0)
+ok    r02_advert_identity_point  (exit 0)
+ok    r03_stack_overflows packet_hash (exit 0)
+ok    r03_stack_overflows packet_hash_big (exit 0)
+ok    r03_stack_overflows transport (exit 0)
+ok    r03_stack_overflows scope (exit 0)
+ok    r03_stack_overflows ack_plain (exit 0)
+ok    r03_stack_overflows ack_signed (exit 0)
+ok    r03_stack_overflows boundary (exit 0)
+ok    r04_pipeline_mutators flood_underflow (exit 0)
+ok    r04_pipeline_mutators flood_tcflag (exit 0)
+ok    r04_pipeline_mutators direct_len_gt_buf (exit 0)
+ok    r04_pipeline_mutators flood_len_gt_buf (exit 0)
+ok    r04_pipeline_mutators pop_overlong (exit 0)
+ok    r04_pipeline_mutators trace_direct (exit 0)
+ok    r04_pipeline_mutators trace_flood (exit 0)
+ok    r04_pipeline_mutators trace_append_inframe (exit 0)
+ok    r04_pipeline_mutators limits (exit 0)
+ok    r05_misc keepalive_null (exit 0)
+ok    r05_misc keepalive_short (exit 0)
+ok    r05_misc control_forward (exit 0)
+ok    r05_misc base64 (exit 0)
+ok    r05_misc identity (exit 0)
+ok    r05_misc encoder_wrap (exit 0)
+ok    r05_misc signed_wrap (exit 0)
+ok    r05_misc encode_frame_inconsistent (exit 0)
+ok    r06_eviction  (exit 0)
+ok    r07_O0  (exit 0)
+ok    r07_O2  (exit 0)
+
+Reference outputs
+-----------------
+
+### r01_anon_req_lowpoint_abort
+decode_frame: Ok, payload 51 bytes
+calling anon_enc_decrypt (case y1)...
+anon_enc_decrypt returned KeyRejected (process survived)
+
+### r02_advert_identity_point
+decode_frame: Ok
+decode_advert: Ok
+is_valid_pubkey: 1
+verify_advert (identity pubkey, R=identity, S=0): rejected
+verify_advert with different timestamp: rejected
+
+### r03_stack_overflows.ack_plain
+returned without sanitizer report
+
+### r03_stack_overflows.ack_signed
+returned without sanitizer report
+
+### r03_stack_overflows.boundary
+boundary clean
+returned without sanitizer report
+
+### r03_stack_overflows.packet_hash
+returned without sanitizer report
+
+### r03_stack_overflows.packet_hash_big
+returned without sanitizer report
+
+### r03_stack_overflows.scope
+returned without sanitizer report
+
+### r03_stack_overflows.transport
+returned without sanitizer report
+
+### r04_pipeline_mutators.direct_len_gt_buf
+returned InvalidArgument len=40
+
+### r04_pipeline_mutators.flood_len_gt_buf
+len==size: BufferTooSmall (expect BufferTooSmall)
+len>size: InvalidArgument
+
+### r04_pipeline_mutators.flood_tcflag
+decode_frame: Ok
+returned Ok len=9
+
+### r04_pipeline_mutators.flood_underflow
+returned MalformedFrame len=10
+
+### r04_pipeline_mutators.limits
+63 hops x1: HopCountOverflow
+21 hops x3: PathTooLong
+31 hops x2: Ok len=74
+decode 253: Ok
+flood 253->: HopCountOverflow len=253
+decode after: Ok
+direct 1hop no payload: Ok len=3 plb=01
+
+### r04_pipeline_mutators.pop_overlong
+returned PathTooLong
+
+### r04_pipeline_mutators.trace_append_inframe
+trace_path_append: Ok; tag now 0xef123456 (was 0x12345678), payload shrank to 10
+
+### r04_pipeline_mutators.trace_direct
+before: K=3 snr_path= (3): f1f2f3
+direct_route_role says 3 (3=NotDirect)
+prepare_direct_forward on TRACE: InvalidArgument; after: K=3 snr_path= (3): f1f2f3
+
+### r04_pipeline_mutators.trace_flood
+decode before: Ok
+prepare_flood_forward on TRACE K=64: InvalidArgument, new plb=0x40
+decode after: Ok
+
+### r05_misc.base64
+  QQ==                         -> Ok             len=1 first=41
+  QR==                         -> InvalidBase64  len=0 first=00
+  QQ=                          -> InvalidBase64  len=0 first=00
+  QQ                           -> InvalidBase64  len=0 first=00
+  QQQQ==                       -> InvalidBase64  len=0 first=00
+  =                            -> InvalidBase64  len=0 first=00
+  ==                           -> InvalidBase64  len=0 first=00
+  QUJD=                        -> InvalidBase64  len=0 first=00
+  AAAAAAAAAAAAAAAAAAAAAA==     -> Ok             len=16 first=00
+  AAAAAAAAAAAAAAAAAAAAAB==     -> InvalidBase64  len=0 first=00
+  partial-on-error: InvalidBase64, out = ee ee ee ee ee ee (6 bytes written before failure)
+
+### r05_misc.control_forward
+should_forward_flood(flood DISCOVER_REQ) = 0 (spec: must not forward)
+direct_route_role(direct DISCOVER_REQ hop=1, head=self) = 4 (1=Relay; spec: never forward)
+
+### r05_misc.encode_frame_inconsistent
+encode_frame -> InvalidArgument (0 bytes); re-decoded payload size 0 (was 4)
+
+### r05_misc.encoder_wrap
+returned PayloadTooLong
+
+### r05_misc.identity
+generate_identity -> RngExhausted, but id.seed[0..4] = 00000000 (secret left in out, not wiped)
+generate_identity(max_attempts=0) -> RngExhausted, out left uninitialised
+
+### r05_misc.keepalive_null
+returned
+
+### r05_misc.keepalive_short
+3-byte 'plaintext_9' accepted, crc=00000000 (no error path exists)
+
+### r05_misc.signed_wrap
+verify_advert -> 0
+
+### r06_eviction
+ring correctness at/over capacity: OK
+legit packet seen: 1
+after 128 junk 3-byte frames, replay of legit packet considered seen: 0  -> should_forward_flood=1
+after 64 junk ACKs, original ACK CRC still deduped: 0
+victim v1 (ts=100) admitted: 1
+victim v2 (ts=200) admitted: 1
+replay v1 now: 0 (correctly rejected)
+after 32 attacker adverts, replay of victim v1 (ts=100) admitted: 1  <- rollback
+
+### r07_O0
+pair_enc_decrypt -> MacMismatch
+pair_enc_decrypt       shared secret still at 0x<stack address> after return: no
+pair_enc_encrypt       shared secret still at 0x<stack address> after return: no
+
+### r07_O2
+pair_enc_decrypt -> MacMismatch
+pair_enc_decrypt       shared secret still at 0x<stack address> after return: no
+pair_enc_encrypt       shared secret still at 0x<stack address> after return: no
