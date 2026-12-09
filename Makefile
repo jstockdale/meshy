@@ -154,13 +154,17 @@ meshcore-mutation:
 	    echo "meshcore-mutation: the mbedTLS backend's Ed25519 glue was not run (set MBEDTLS_DIR to an mbedTLS 3.x prefix)"; \
 	fi
 
+# The Kestrel side: every backend and sanitizer configuration, then its
+# mutations, each of which takes one security check out and must make the
+# test fail. The mutations need only a compiler, so they run without cmake.
 KESTREL_BUILD ?= build-kestrel
 kestrel-check:
 	@if ! command -v cmake >/dev/null 2>&1; then \
-	    echo "kestrel-check: SKIPPED, cmake not found"; \
+	    echo "kestrel-check: matrix SKIPPED, cmake not found"; \
 	else \
 	    tests/kestrel/build-matrix.sh $(KESTREL_BUILD); \
 	fi
+	python3 tests/mutation_check.py --root . --cxx "$(CXX)" --backend kestrel
 
 FUZZ_CXX     ?= clang++
 FUZZ_SECONDS ?= 60

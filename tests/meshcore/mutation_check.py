@@ -250,7 +250,7 @@ for part in ('include', 'src', os.path.join('tests', 'meshcore'), os.path.join('
     shutil.copytree(os.path.join(SRC, part), os.path.join(tree, part),
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 r = run(['cmake', '-S', tree, '-B', bld, '-G', 'Ninja', '-DMESHY_BUILD_TESTS=OFF',
-         '-DMESHY_BUILD_MESHCORE=ON', *BACKEND_ARGS,
+         '-DMESHY_BUILD_MESHCORE=ON', '-DMESHY_BUILD_KESTREL=OFF', *BACKEND_ARGS,
          '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1'])
 assert r.returncode == 0, r.stderr
 r = run(['cmake', '--build', bld, '--target'] + TESTS)

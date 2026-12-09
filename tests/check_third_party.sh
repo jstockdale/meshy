@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Third-party code in the tree is kept exactly as its project released it.
-# This compares each vendored file with the SHA-256 recorded for it in the
+# Third-party files in the tree are kept exactly as their project released
+# them. This compares each one with the SHA-256 recorded for it in the
 # README beside it, and fails on any difference, on a file that is listed
 # and missing, and on a file that is present and not listed.
 #
-# Today that is one library: Monocypher, in src/monocypher/.
+# Today that is two things: the Monocypher library, in src/monocypher/, and
+# the Kestrel specification's vector packs, in tests/kestrel/vectors/.
 #
 # Usage: tests/check_third_party.sh [repository root]
 
@@ -37,6 +38,7 @@ check_dir() {   # <directory> : README.md there has rows "| `file` | ... | `sha2
 }
 
 check_dir src/monocypher
+check_dir tests/kestrel/vectors
 
 # The licence text must travel with the code and be named in the notices.
 grep -q 'Redistribution and use in source and binary forms' "$ROOT/src/monocypher/LICENCE.md" \
@@ -47,6 +49,16 @@ if [[ -f "$ROOT/THIRD_PARTY_NOTICES.md" ]] && grep -q 'Monocypher' "$ROOT/THIRD_
     ok "THIRD_PARTY_NOTICES.md names Monocypher and reproduces its licence"
 else
     bad "THIRD_PARTY_NOTICES.md does not name Monocypher with its licence text"
+fi
+
+# The vector packs are data, not code that ends up in a binary, so there is
+# no licence text to ship with one; the notices must still say whose they
+# are and under what terms.
+if grep -q 'tests/kestrel/vectors' "$ROOT/THIRD_PARTY_NOTICES.md" \
+   && grep -q 'Apache-2.0' "$ROOT/THIRD_PARTY_NOTICES.md"; then
+    ok "THIRD_PARTY_NOTICES.md names the Kestrel vector packs and their licence"
+else
+    bad "THIRD_PARTY_NOTICES.md does not name the Kestrel vector packs with their licence"
 fi
 
 echo

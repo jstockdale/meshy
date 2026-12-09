@@ -1,7 +1,9 @@
 # Third-party notices
 
-meshy is BSD-3-Clause ([LICENSE](LICENSE)). One part of the tree is someone
-else's work under its own licence, kept exactly as its authors released it.
+meshy is BSD-3-Clause ([LICENSE](LICENSE)). Two parts of the tree are
+someone else's work under their own licences, each kept exactly as its
+authors released it: a crypto library that is compiled into some builds,
+and a set of test vectors that is not compiled into anything.
 
 ## Monocypher
 
@@ -13,12 +15,12 @@ else's work under its own licence, kept exactly as its authors released it.
   1. Ed25519 (RFC 8032) for the MeshCore side when it is built on mbedTLS,
      which has none. Builds of the MeshCore side on OpenSSL, and the
      Meshtastic-compatible side on either library, do not use it.
-  2. Default cryptographic backend (`MONOCYPHER`) for the Kestrel v1 side
-     (`meshy::kestrel`): Ed25519, X25519, ChaCha20-Poly1305, and BLAKE2b.
-     Because `MESHY_BUILD_KESTREL` defaults to `ON` with `MONOCYPHER`,
-     default desktop and ESP-IDF builds compile and link Monocypher. Build
-     with `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or
-     `-DMESHY_BUILD_KESTREL=OFF`) if you need a build without Monocypher.
+  2. The Kestrel side's default crypto backend (`MONOCYPHER`): Ed25519,
+     X25519 and ChaCha20-Poly1305. (That side's BLAKE2s is meshy's own.)
+     Because the Kestrel side is built by default and uses this backend by
+     default, a default desktop build and the ESP-IDF component compile
+     Monocypher. Configure with `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL`
+     (or `-DMESHY_BUILD_KESTREL=OFF`) for a build without it.
 - **Licence**: Monocypher is dual-licensed, 2-clause BSD or CC0-1.0, at the
   user's choice. meshy uses it under the 2-clause BSD licence, reproduced
   here as that licence requires of binary distributions:
@@ -54,6 +56,22 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-If you ship a binary that includes the MeshCore side built on mbedTLS (any
-ESP-IDF firmware that uses it), include the notice above in your
-documentation or other materials, as the second condition says.
+If you ship a binary that includes the MeshCore side built on mbedTLS, or
+the Kestrel side on its default backend (any ESP-IDF firmware that uses
+either), include the notice above in your documentation or other
+materials, as the second condition says.
+
+## Kestrel v1 vector packs
+
+- **What**: six JSON files of test vectors in
+  [tests/kestrel/vectors/](tests/kestrel/vectors/README.md), copied
+  unmodified from `tests/vectors/` of the Kestrel specification's
+  repository, <https://github.com/kitchensinklabs/kestrel>. That
+  directory's README records the commit they were compared with and the
+  SHA-256 of each; `tests/check_third_party.sh` holds them to it.
+- **Used for**: the Kestrel side's tests read their expected values from
+  them. They are data for tests. Nothing of them is compiled into the
+  library or into a program that uses it.
+- **Licence**: Apache-2.0 or MIT, at the user's choice, as that repository
+  states in its `Cargo.toml` and in the SPDX line at the top of its files.
+  It carries no licence text file of its own.

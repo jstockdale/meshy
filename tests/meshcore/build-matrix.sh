@@ -18,7 +18,9 @@
 #                                                the test run)
 #
 # The Meshtastic-side conformance runner is left out of these builds
-# (-DMESHY_BUILD_TESTS=OFF); `make test` runs it.
+# (-DMESHY_BUILD_TESTS=OFF); `make test` runs it. So is the Kestrel side
+# (-DMESHY_BUILD_KESTREL=OFF), which has a matrix of its own in
+# tests/kestrel: the counts here are this side's alone.
 #
 # Extra cmake args worth knowing:
 #   -DMESHY_MESHCORE_BUILD_TOOLS=ON   mc-inspect + the tools_selftest ctest
@@ -41,7 +43,7 @@ configs=(ossl asan null)
 
 cfg() {   # <name> <cmake args...>
     local name=$1; shift
-    if ! cmake -S "$SRC" -B "$B/$name" "${GEN[@]}" -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON "$@" > "$B/$name.cfg" 2>&1; then
+    if ! cmake -S "$SRC" -B "$B/$name" "${GEN[@]}" -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON -DMESHY_BUILD_KESTREL=OFF "$@" > "$B/$name.cfg" 2>&1; then
         echo "configure $name FAILED (see $B/$name.cfg)"; tail -15 "$B/$name.cfg"
     fi
 }

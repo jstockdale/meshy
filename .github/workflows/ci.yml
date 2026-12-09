@@ -310,6 +310,8 @@ jobs:
           sudo apt-get install -y g++ clang make cmake libssl-dev libmbedtls-dev
       - name: Build and test every Kestrel backend configuration
         run: CLANGXX=clang++ tests/kestrel/build-matrix.sh "$RUNNER_TEMP/kestrel"
+      - name: Each Kestrel security check, taken out, fails the test
+        run: python3 tests/mutation_check.py --root . --backend kestrel
 
   cmake:
     runs-on: ubuntu-24.04
@@ -416,7 +418,7 @@ jobs:
           missing=$(grep -L 'SPDX-License-Identifier: BSD-3-Clause' \
                       include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h src/*.cpp \
                       tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp examples/meshcore/*/*.cpp \
-                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py \
+                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/*/*.py \
                       tests/meshcore/*.cpp tests/meshcore/*.h tests/meshcore/*.py tests/meshcore/*.sh \
                       tests/meshcore/scripts/*.py tests/meshcore/fuzz/*.cpp tests/meshcore/reproducers/*.cpp \
                       tests/kestrel/*.cpp tests/kestrel/*.sh examples/kestrel/*.cpp \
