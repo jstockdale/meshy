@@ -452,13 +452,76 @@ MUTATIONS = [
 RUN_TIMEOUT_S = 180
 
 
+# ---- The OpenSSL backend of the Meshtastic-compatible side -----------------
+#
+# Run with --backend openssl. The mutations above are compiled against
+# mbedtls, where the code below is not built at all, so the OpenSSL branches
+# have a list of their own. Not every line there can be shown to matter by a
+# vector: OpenSSL refuses low-order X25519 points and wipes the output of a
+# failed CCM decrypt itself, so removing meshy's own check of either changes
+# nothing a test can see (the same holds for mbedtls 3.x; see "Known test
+# gaps" in CLAUDE.md).
+_CCM_ENC = ("           && EVP_EncryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1\n"
+            "           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1\n")
+_CCM_DEC = ("           && EVP_DecryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1\n"
+            "           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1\n")
+OPENSSL_MUTATIONS = [
+    ("OSSL AES block result never copied out", "meshy_crypto.h",
+     "        if (ok) std::memcpy(out, block, 16);\n        OPENSSL_cleanse(block, sizeof(block));",
+     "        OPENSSL_cleanse(block, sizeof(block));"),
+    ("OSSL AES-256 channel keys run as AES-128", "meshy_crypto.h",
+     "const EVP_CIPHER* cipher = (key_bits == 256) ? EVP_aes_256_ecb()",
+     "const EVP_CIPHER* cipher = (key_bits == 256) ? EVP_aes_128_ecb()"),
+    ("OSSL CTR keystream never produced", "meshy_crypto.h",
+     "        if (!aes.encryptBlock(nonce, keystream)) {\n            ok = false;\n            break;\n        }",
+     "        std::memset(keystream, 0, sizeof(keystream));"),
+    ("OSSL CCM encrypt with a 12-byte nonce", "meshy_pki.h",
+     _CCM_ENC, _CCM_ENC.replace("MESH_PKI_NONCE_LEN", "12")),
+    ("OSSL CCM decrypt with a 12-byte nonce", "meshy_pki.h",
+     _CCM_DEC, _CCM_DEC.replace("MESH_PKI_NONCE_LEN", "12")),
+    ("OSSL CCM encrypt under AES-128", "meshy_pki.h",
+     _CCM_ENC, _CCM_ENC.replace("EVP_aes_256_ccm", "EVP_aes_128_ccm")),
+    ("OSSL CCM decrypt under AES-128", "meshy_pki.h",
+     _CCM_DEC, _CCM_DEC.replace("EVP_aes_256_ccm", "EVP_aes_128_ccm")),
+    ("OSSL CCM encrypt returns without the tag", "meshy_pki.h",
+     "    if (ok) {\n        std::memcpy(auth_out, tag, MESH_PKI_TAG_SIZE);\n    } else {",
+     "    if (ok) {\n    } else {"),
+    ("OSSL CCM decrypt accepts a wrong tag", "meshy_pki.h",
+     "           && EVP_DecryptUpdate(ctx, out, &n, in, static_cast<int>(cipher_len)) == 1\n"
+     "           && static_cast<size_t>(n) == cipher_len;",
+     "           && (EVP_DecryptUpdate(ctx, out, &n, in, static_cast<int>(cipher_len)), true);"),
+    ("OSSL CCM decrypt checks a tag of zeros", "meshy_pki.h",
+     "    std::memcpy(tag, auth_tag, MESH_PKI_TAG_SIZE);\n    int n = 0;",
+     "    std::memset(tag, 0, MESH_PKI_TAG_SIZE);\n    int n = 0;"),
+    ("OSSL public key derivation returns the private key", "meshy_pki.h",
+     "    if (ok) std::memcpy(public_key, pub, 32);\n    else    ERR_clear_error();",
+     "    if (ok) std::memcpy(public_key, clamped, 32);\n    else    ERR_clear_error();"),
+    ("OSSL X25519 against our own key instead of the peer's", "meshy_pki.h",
+     "           && EVP_PKEY_derive_set_peer(ctx, pk) == 1\n",
+     "           && EVP_PKEY_derive_set_peer(ctx, sk) == 1\n"),
+    ("OSSL SHA-256 reports success without hashing", "meshy_pki.h",
+     "      if (EVP_Q_digest(nullptr, \"SHA256\", nullptr, in, ilen, out, &n) == 1 && n == 32) return 0;",
+     "      (void)in; (void)ilen; (void)out; (void)n; return 0;"),
+]
+
+BACKENDS = {
+    "mbedtls": ([], ["-lmbedtls", "-lmbedcrypto", "-lmbedx509"]),
+    "openssl": (["-DMESH_CRYPTO_USE_OPENSSL=1"], ["-lcrypto"]),
+}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", default=".", help="repository root")
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     ap.add_argument("--only", nargs="*", default=[], help="run only mutations whose label contains this text")
     ap.add_argument("--keep", action="store_true", help="keep the temporary build directory")
+    ap.add_argument("--backend", choices=sorted(BACKENDS), default="mbedtls",
+                    help="crypto library to build the runner against; 'openssl' runs the "
+                         "mutations of the OpenSSL branches instead of the main list")
     args = ap.parse_args()
+    defines, libs = BACKENDS[args.backend]
+    mutations = OPENSSL_MUTATIONS if args.backend == "openssl" else MUTATIONS
 
     root = os.path.abspath(args.root)
     inc = os.path.join(root, "include")
@@ -472,7 +535,7 @@ def main():
     work = tempfile.mkdtemp(prefix="meshy-mutation-")
     results = []
     try:
-        for label, header, find, replace in MUTATIONS:
+        for label, header, find, replace in mutations:
             if args.only and not any(o in label for o in args.only):
                 continue
             case = os.path.join(work, "case")
@@ -495,8 +558,8 @@ def main():
 
             exe = os.path.join(case, "run_vectors")
             build = subprocess.run(
-                [args.cxx, "-std=c++17", "-O0", "-w", "-I", os.path.join(case, "include"),
-                 runner_src, "-o", exe, "-lmbedtls", "-lmbedcrypto", "-lmbedx509"],
+                [args.cxx, "-std=c++17", "-O0", "-w", *defines, "-I", os.path.join(case, "include"),
+                 runner_src, "-o", exe, *libs],
                 capture_output=True, text=True)
             if build.returncode != 0:
                 first = build.stderr.strip().splitlines()[0][:100] if build.stderr.strip() else ""

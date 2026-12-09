@@ -177,6 +177,51 @@ jobs:
             echo "the MeshCore sniffer must stay receive-only"; exit 1
           fi
 
+  # The Meshtastic-compatible side on OpenSSL instead of mbedtls
+  # (MESH_CRYPTO_USE_OPENSSL=1): the same vectors on both compilers, the two
+  # libraries compared with each other case by case (here that is mbedtls
+  # 2.28 against OpenSSL 3.0), the mutations of the OpenSSL branches, the
+  # sanitizers, and the CMake option.
+  openssl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libmbedtls-dev nlohmann-json3-dev clang cmake
+          openssl version
+      - name: Conformance vectors on OpenSSL (g++ and clang++)
+        run: |
+          make test-openssl CXXFLAGS="$WARN"
+          make -B test-openssl CXX=clang++ CXXFLAGS="$WARN"
+      - name: The two libraries agree, case by case and round trip
+        run: make cross-backend CXXFLAGS="$WARN"
+      - name: Mutations of the OpenSSL branches are caught
+        run: make mutation-openssl
+      - name: Header checks, including the OpenSSL ones
+        run: |
+          out=$(tests/test_headers.sh include)
+          echo "$out" | tail -20
+          ! echo "$out" | grep -q '^SKIP'
+          echo "$out" | tail -1 | grep -q ' 0 failed'
+      - name: Vectors and fuzz corpus on OpenSSL under ASan + UBSan
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          SAN: "-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
+        run: |
+          make -B test-openssl CXXFLAGS="$WARN $SAN"
+          g++ -std=c++17 -g -O1 $SAN -fno-sanitize-recover=all -DFUZZ_STANDALONE -DMESH_CRYPTO_USE_OPENSSL=1 \
+              -I include tests/fuzz_rx.cpp -o tests/build/fuzz_replay_openssl -lcrypto
+          tests/build/fuzz_replay_openssl tests/fuzz_corpus/*
+      - name: CMake with MESHY_CRYPTO_BACKEND=OPENSSL
+        run: |
+          cmake -S . -B build-openssl -DMESHY_CRYPTO_BACKEND=OPENSSL -DMESHY_BUILD_EXAMPLES=ON -DMESHY_BUILD_MESHCORE=OFF
+          cmake --build build-openssl
+          ctest --test-dir build-openssl --output-on-failure
+          ! ldd build-openssl/run_vectors | grep mbed
+
   # The MeshCore side, in every configuration it supports: OpenSSL, OpenSSL
   # under ASan + UBSan, no crypto library at all, OpenSSL built with clang,
   # and mbedTLS 3.x. build-matrix.sh uses that side's own strict warning set

@@ -26,6 +26,11 @@
 #   9. A frame tagged for one protocol cannot be handed to the other's
 #      decoder, or made from a raw pointer by accident: each of those is a
 #      compile error, and the right calls beside them compile and run.
+#  10. With MESH_CRYPTO_USE_OPENSSL=1 every header compiles and a program
+#      links against OpenSSL alone, with no mbedtls on the link line, and
+#      two sessions exchange a PKI message. Asking for both libraries is a
+#      compile error that says so. Skipped, with a line saying so, where
+#      OpenSSL's development files are not installed.
 #
 # Usage: tests/test_headers.sh [include-dir]     (CXX and CXXSTD are honored)
 
@@ -341,6 +346,77 @@ tag_case "a tag is not made from a pointer and a length without saying assume" f
     'meshy::MeshCoreBytes direct(kBytes, sizeof(kBytes)); (void)direct;'
 tag_case "a tag does not decay to a raw pointer" fail \
     'const uint8_t* raw = mc; (void)raw;'
+
+# 10: OpenSSL as the crypto library.
+if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $CXX -x c++ -fsyntax-only - 2>/dev/null; then
+    OSSL="-DMESH_CRYPTO_USE_OPENSSL=1"
+    for h in "$INC"/meshy/meshy*.h; do
+        name=$(basename "$h")
+        # The mbedtls shim is not part of an OpenSSL build and needs mbedtls's
+        # own headers, which such a machine may not have.
+        [[ $name == meshy_internal_mbedtls_compat.h ]] && continue
+        printf '#include <meshy/%s>\nint main() { return 0; }\n' "$name" > "$work/ossl_alone.cpp"
+        if out=$($CXX -std=$STD $WARN $OSSL -I "$INC" "$work/ossl_alone.cpp" -o "$work/ossl_alone" -lcrypto 2>&1); then
+            ok "with OpenSSL, $name compiles on its own"
+        else
+            bad "with OpenSSL, $name compiles on its own" "$out"
+        fi
+    done
+    cat > "$work/ossl_pki.cpp" <<'CPP'
+#include <meshy/meshy.h>
+#include <cstring>
+int main() {
+    MeshSession a, b;
+    a.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x0000A11C);
+    b.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x00000B0B);
+    a.channels.addDefaultChannel();
+    b.channels.addDefaultChannel();
+    if (!a.txReady() || !b.txReady()) return 1;
+    if (!a.pki.generate() || !b.pki.generate()) return 2;
+    if (std::memcmp(a.pki.public_key, b.pki.public_key, 32) == 0) return 3;   // two draws, two keys
+    if (a.node_keys.pinKey(0x00000B0B, b.pki.public_key) == MESH_KEY_PIN_CONFLICT) return 4;
+    if (b.node_keys.pinKey(0x0000A11C, a.pki.public_key) == MESH_KEY_PIN_CONFLICT) return 4;
+    uint8_t frame[MESH_MAX_PAYLOAD];
+    size_t n = a.buildTextDm(0x00000B0B, "over openssl", /*want_ack=*/false, frame);
+    if (n == 0) return 5;
+    MeshRxResult rx{};
+    if (!b.processRx(frame, n, -60.0f, 5.0f, &rx)) return 6;
+    if (!rx.decrypted || !rx.is_pki) return 7;
+    if (rx.data.payload_len != 12 || std::memcmp(rx.data.payload, "over openssl", 12) != 0) return 8;
+    // One flipped bit of the authentication tag and it is refused.
+    frame[n - 9] ^= 0x01;
+    MeshSession c;
+    c.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x00000B0B);
+    c.channels.addDefaultChannel();
+    if (!c.pki.load(b.pki.public_key, b.pki.private_key)) return 9;
+    c.node_keys.pinKey(0x0000A11C, a.pki.public_key);
+    MeshRxResult rx2{};
+    c.processRx(frame, n, -60.0f, 5.0f, &rx2);
+    return rx2.decrypted ? 10 : 0;
+}
+CPP
+    if out=$($CXX -std=$STD $WARN $OSSL -I "$INC" "$work/ossl_pki.cpp" -o "$work/ossl_pki" -lcrypto 2>&1); then
+        "$work/ossl_pki"; rc=$?
+        if [[ $rc -eq 0 ]]; then ok "with OpenSSL alone on the link line, two sessions exchange a PKI message"
+        else bad "with OpenSSL alone on the link line, two sessions exchange a PKI message" "check $rc failed"; fi
+        if ldd "$work/ossl_pki" 2>/dev/null | grep -q mbed; then
+            bad "the OpenSSL build does not link mbedtls" "$(ldd "$work/ossl_pki" | grep mbed)"
+        else
+            ok "the OpenSSL build does not link mbedtls"
+        fi
+    else
+        bad "with OpenSSL alone on the link line, two sessions exchange a PKI message" "$out"
+    fi
+    out=$($CXX -std=$STD $WARN -DMESH_CRYPTO_USE_OPENSSL=1 -DMESH_CRYPTO_USE_MBEDTLS=1 -I "$INC" "$work/ossl_pki.cpp" -o "$work/ossl_both" -lcrypto $LIBS 2>&1)
+    rc=$?
+    if [[ $rc -ne 0 ]] && grep -q 'Choose one crypto library' <<<"$out"; then
+        ok "asking for mbedtls and OpenSSL together does not compile, and says why"
+    else
+        bad "asking for mbedtls and OpenSSL together does not compile, and says why" "exit $rc: $out"
+    fi
+else
+    echo "SKIP the OpenSSL checks: OpenSSL development files not found"
+fi
 
 echo
 echo "$pass passed, $fail failed"

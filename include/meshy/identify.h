@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
-// meshy/identify.h — work out which protocol a received frame belongs to.
+// meshy/identify.h – work out which protocol a received frame belongs to.
 //
 //   meshy::Identified f = meshy::identify(raw, len, radio_sync_word);
 //

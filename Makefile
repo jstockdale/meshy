@@ -18,7 +18,8 @@ TESTS_BIN := tests/run_vectors
 HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h)
 
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
-        meshcore-check meshcore-mutation
+        meshcore-check meshcore-mutation \
+        test-openssl cross-backend mutation-openssl openssl-check
 
 all: $(TESTS_BIN)
 
@@ -57,7 +58,53 @@ headers:
 # Everything above plus the vectors. Use before opening a pull request.
 # meshcore-check is part of it when the MeshCore side can be built here
 # (cmake and OpenSSL development files present); see below.
-check: test headers tamper mutation fuzz-replay meshcore-check
+check: test headers tamper mutation fuzz-replay openssl-check meshcore-check
+
+# ---- OpenSSL as the crypto library of the Meshtastic-compatible side --------
+#
+# mbedtls is the default. -DMESH_CRYPTO_USE_OPENSSL=1 builds the same library
+# on OpenSSL 3 instead, with no mbedtls on the link line. These targets hold
+# that build to the same vectors, compare the two libraries with each other
+# case by case, and run the mutations of the OpenSSL branches.
+OPENSSL_LIBS       ?= -lcrypto
+OPENSSL_DEFS       := -DMESH_CRYPTO_USE_OPENSSL=1
+TESTS_BIN_OPENSSL  := tests/build/run_vectors_openssl
+CROSS_CASES        ?= 400
+
+$(TESTS_BIN_OPENSSL): tests/run_vectors.cpp $(HEADERS)
+	@mkdir -p tests/build
+	$(CXX) $(CXXFLAGS) $(OPENSSL_DEFS) $(INCLUDES) tests/run_vectors.cpp -o $@ $(OPENSSL_LIBS)
+
+# The same vectors, the same count, on the other library.
+test-openssl: $(TESTS_BIN_OPENSSL)
+	$(TESTS_BIN_OPENSSL) tests/test_vectors
+
+tests/build/cross_mbedtls: tests/cross_backend.cpp $(HEADERS)
+	@mkdir -p tests/build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(LDLIBS)
+
+tests/build/cross_openssl: tests/cross_backend.cpp $(HEADERS)
+	@mkdir -p tests/build
+	$(CXX) $(CXXFLAGS) $(OPENSSL_DEFS) $(INCLUDES) $< -o $@ $(OPENSSL_LIBS)
+
+# Each library answers a few thousand generated cases and the other must
+# give the same answer to every one, refusals included; then each opens what
+# the other encrypted.
+cross-backend: tests/build/cross_mbedtls tests/build/cross_openssl
+	tests/build/cross_mbedtls emit 1 $(CROSS_CASES) | tests/build/cross_openssl check
+	tests/build/cross_openssl emit 2 $(CROSS_CASES) | tests/build/cross_mbedtls check
+
+mutation-openssl:
+	python3 tests/mutation_check.py --root . --cxx "$(CXX)" --backend openssl
+
+# All three, where OpenSSL's development files are installed. Where they are
+# not, it says so and succeeds; CI always runs them.
+openssl-check:
+	@if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $(CXX) -x c++ -fsyntax-only - 2>/dev/null; then \
+	    $(MAKE) --no-print-directory test-openssl cross-backend mutation-openssl; \
+	else \
+	    echo "openssl-check: SKIPPED, OpenSSL development files not found"; \
+	fi
 
 # ---- The MeshCore side -----------------------------------------------------
 #

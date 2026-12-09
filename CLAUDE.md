@@ -102,7 +102,10 @@ one protocol does not compile into the other's decoder), `make tamper`
 (changing any `expected...` value in any vector must fail the runner),
 `make mutation` (putting a known bug back into the headers must fail a
 vector), `make fuzz-replay` (the checked-in fuzz corpus under ASan and
-UBSan) and `make meshcore-check`.
+UBSan), `make openssl-check` (the same vectors with OpenSSL in place of
+mbedtls, the two libraries compared with each other, and the mutations of
+the OpenSSL branches; skipped with a message where OpenSSL's headers are
+not installed) and `make meshcore-check`.
 
 The MeshCore side has its own tests under `tests/meshcore/`, built with
 CMake:
@@ -267,10 +270,18 @@ Known test gaps worth closing when you're nearby:
 - C++17, no exceptions thrown from library code, no heap allocation in
   hot paths, `static_assert` on wire-normative struct sizes.
 - mbedtls is the only required dependency of the Meshtastic-compatible
-  side. The MeshCore side needs one of OpenSSL 3 or mbedTLS 3.x, reached
+  side, and its default. It can be built on OpenSSL 3 instead
+  (`MESH_CRYPTO_USE_OPENSSL=1`): every `#if MESH_CRYPTO_USE_MBEDTLS` block
+  in `meshy_crypto.h` and `meshy_pki.h` that does crypto has an OpenSSL
+  branch beside it. Crypto code added to that side goes in both branches, gets a
+  case in `tests/cross_backend.cpp` and, for the OpenSSL branch, an entry
+  in `OPENSSL_MUTATIONS` in `tests/mutation_check.py`. `make openssl-check`
+  runs the vectors on OpenSSL, the comparison of the two libraries and
+  those mutations.
+- The MeshCore side needs one of OpenSSL 3 or mbedTLS 3.x, reached
   only through its backend table (`meshcore/detail/crypto_backend.h`), so
-  no public header includes a crypto library's headers. New deps need a
-  strong reason and a fallback.
+  none of its public headers includes a crypto library's headers. New deps
+  need a strong reason and a fallback.
 - Dependencies and any vendored code must be BSD, MIT or Apache-2.0. No
   GPL or LGPL code, ever. Anything else, public-domain, CC0, ISC and zlib
   included, needs the user's explicit yes first.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
-// meshy/meshtastic/meshtastic.h — the Meshtastic-compatible side of meshy,
+// meshy/meshtastic/meshtastic.h – the Meshtastic-compatible side of meshy,
 // by name.
 //
 // meshy started as a Meshtastic-compatible library, and that side's API

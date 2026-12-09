@@ -604,10 +604,29 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
     call ambiguous (access is checked after overload resolution); the
     MeshCore reproducers caught it.
 
+13. **OpenSSL for the Meshtastic-compatible side went in as added
+    branches, not as a rewrite.** That side calls mbedtls directly, in
+    thirteen `#if MESH_CRYPTO_USE_MBEDTLS` blocks. Eleven gained an
+    OpenSSL branch beside the mbedtls one (the other two only include or
+    free mbedtls objects), the include of the SHA-256 shim became
+    conditional, and the no-random-source guard in `meshy_radio.h` gained
+    a term. No mbedtls line was edited,
+    so the released path can be shown unchanged: `g++ -E` of
+    `meshy_crypto.h`, `meshy_pki.h` and `meshy_radio.h` gives the same
+    text before and after. A backend table like the MeshCore side's would
+    be tidier and would have meant restructuring validated code with its
+    board unavailable for a re-run. The macro follows the one that
+    exists: `MESH_CRYPTO_USE_OPENSSL` beside `MESH_CRYPTO_USE_MBEDTLS`.
+    On OpenSSL the random numbers come from `RAND_bytes`; there is no
+    DRBG of ours to seed, so the VAL-8 vector (a failed seed can be
+    retried) has nothing to test there and passes without checking
+    anything, as it already did in a build with no mbedtls.
+
 ### What was run
 
 | | Result |
 |---|---|
+| The Meshtastic-compatible side on OpenSSL 3.5 | 425 of 425 vectors with gcc and clang and under ASan + UBSan; fuzz corpus replay clean; 12 header checks; 13 of 13 mutations of the OpenSSL branches caught; against mbedtls 3.6, 2,859 generated cases and 400 CCM round trips in each direction with no disagreement; CMake build, install and `find_package` consumer with `MESHY_CRYPTO_BACKEND=OPENSSL` |
 | `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
 | MeshCore matrix | OpenSSL, OpenSSL + ASan + UBSan, no crypto, clang, mbedTLS 3.6: 0 warnings, 0 failures on each |
 | ESP-IDF v5.4.1, esp32p4 | the smoke project, the on-device vector runner, the radio listener and the new sniffer all build with no warnings. Nothing was flashed: the board was in use. |
@@ -616,10 +635,10 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
 
 ### Not done, and why
 
-- **OpenSSL as a backend for the Meshtastic-compatible side.** That side
-  calls mbedtls directly. Putting it behind a table like the MeshCore
-  side's is the way to support both libraries on both sides, and is the
-  next step.
+- **The OpenSSL build of the Meshtastic-compatible side has not run on a
+  device or on the air**, and does not need to: devices use mbedtls. It
+  has also only been compared with mbedtls 3.6 here; CI compares it with
+  2.28.
 - **Ed25519 on the mbedTLS backend.** Stock mbedTLS 3.6 has none, so on a
   device the MeshCore side cannot create an identity or check an ADVERT's
   signature. The specification's author recommends vendoring a small

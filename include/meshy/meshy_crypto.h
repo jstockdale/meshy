@@ -23,13 +23,33 @@
 #include <cstddef>
 #include <cstring>
 
+// Which crypto library this side uses. mbedtls is the default and the only
+// choice on ESP-IDF. Define MESH_CRYPTO_USE_OPENSSL=1 (before the first
+// include of meshy, or on the compiler command line) to use OpenSSL 3
+// instead: the same bytes on the air, from a different library. Defining it
+// turns the mbedtls path off; asking for both is an error.
+#ifndef MESH_CRYPTO_USE_OPENSSL
+#define MESH_CRYPTO_USE_OPENSSL 0
+#endif
+
 #ifndef MESH_CRYPTO_USE_MBEDTLS
-#define MESH_CRYPTO_USE_MBEDTLS 1
+  #if MESH_CRYPTO_USE_OPENSSL
+    #define MESH_CRYPTO_USE_MBEDTLS 0
+  #else
+    #define MESH_CRYPTO_USE_MBEDTLS 1
+  #endif
+#endif
+
+#if MESH_CRYPTO_USE_MBEDTLS && MESH_CRYPTO_USE_OPENSSL
+#error "meshy: MESH_CRYPTO_USE_MBEDTLS and MESH_CRYPTO_USE_OPENSSL are both set. Choose one crypto library."
 #endif
 
 #if MESH_CRYPTO_USE_MBEDTLS
   #include <mbedtls/aes.h>
   #include <mbedtls/platform_util.h>   // mbedtls_platform_zeroize
+#elif MESH_CRYPTO_USE_OPENSSL
+  #include <openssl/crypto.h>          // OPENSSL_cleanse
+  #include <openssl/evp.h>
 #else
   // Software-fallback hook (declaration only). The user provides the
   // implementation; the library calls it once per 16-byte block.
@@ -63,6 +83,8 @@ static inline void secureZero(void* p, size_t n) {
     if (p == nullptr || n == 0) return;
 #if MESH_CRYPTO_USE_MBEDTLS
     mbedtls_platform_zeroize(p, n);
+#elif MESH_CRYPTO_USE_OPENSSL
+    OPENSSL_cleanse(p, n);
 #else
     volatile unsigned char* v = static_cast<volatile unsigned char*>(p);
     while (n--) *v++ = 0;
@@ -89,10 +111,50 @@ static inline void incrementCtr4(uint8_t counter_block[16]) {
     }
 }
 
+#if MESH_CRYPTO_USE_OPENSSL
+// One AES key schedule, used a block at a time: ECB with no padding, which
+// is what the CTR loop below and aesBlockEncrypt need. The context and the
+// key schedule in it are freed, and wiped by OpenSSL, when this goes out of
+// scope.
+struct OsslAesEcb {
+    EVP_CIPHER_CTX* ctx = nullptr;
+
+    OsslAesEcb() = default;
+    ~OsslAesEcb() { EVP_CIPHER_CTX_free(ctx); }     // accepts null
+    OsslAesEcb(const OsslAesEcb&) = delete;
+    OsslAesEcb& operator=(const OsslAesEcb&) = delete;
+
+    bool setKey(const uint8_t* key, int key_bits) {
+        const EVP_CIPHER* cipher = (key_bits == 256) ? EVP_aes_256_ecb()
+                                 : (key_bits == 128) ? EVP_aes_128_ecb()
+                                 :                     nullptr;
+        if (cipher == nullptr || key == nullptr || ctx != nullptr) return false;
+        ctx = EVP_CIPHER_CTX_new();
+        return ctx != nullptr
+            && EVP_EncryptInit_ex(ctx, cipher, nullptr, key, nullptr) == 1
+            && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1;
+    }
+
+    // `in` and `out` may be the same buffer. On failure `out` is untouched.
+    bool encryptBlock(const uint8_t in[16], uint8_t out[16]) {
+        if (ctx == nullptr) return false;
+        uint8_t block[32];      // a block of slack for the EVP interface
+        int n = 0;
+        bool ok = EVP_EncryptUpdate(ctx, block, &n, in, 16) == 1 && n == 16;
+        if (ok) std::memcpy(out, block, 16);
+        OPENSSL_cleanse(block, sizeof(block));
+        return ok;
+    }
+};
+#endif
+
 // Run AES-ECB on a single 16-byte block with the given key.
 static inline bool aesBlockEncrypt(const uint8_t* key, int key_bits,
                                    const uint8_t in[16], uint8_t out[16]) {
-#if MESH_CRYPTO_USE_MBEDTLS
+#if MESH_CRYPTO_USE_OPENSSL
+    OsslAesEcb aes;
+    return aes.setKey(key, key_bits) && aes.encryptBlock(in, out);
+#elif MESH_CRYPTO_USE_MBEDTLS
     mbedtls_aes_context ctx;
     mbedtls_aes_init(&ctx);
     int rc = mbedtls_aes_setkey_enc(&ctx, key, (unsigned int)key_bits);
@@ -145,6 +207,9 @@ static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
         mbedtls_aes_free(&ctx);
         return false;
     }
+#elif MESH_CRYPTO_USE_OPENSSL
+    meshy_detail::OsslAesEcb aes;
+    if (!aes.setKey(key->bytes, key_bits)) return false;
 #endif
 
     uint8_t keystream[16];
@@ -153,6 +218,11 @@ static inline bool meshCryptCtr(const MeshCryptoKey* key, uint8_t nonce[16],
     while (pos < len) {
 #if MESH_CRYPTO_USE_MBEDTLS
         if (mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, nonce, keystream) != 0) {
+            ok = false;
+            break;
+        }
+#elif MESH_CRYPTO_USE_OPENSSL
+        if (!aes.encryptBlock(nonce, keystream)) {
             ok = false;
             break;
         }

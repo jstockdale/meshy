@@ -43,6 +43,15 @@ like to rulings recorded in [CORRECTIONS.md](CORRECTIONS.md).
 `PayloadTooLong` and `PathTooLong` are also what an encoder returns when
 asked to build something that cannot fit.
 
+`BackendNotAvailable` is what any function that needs a crypto primitive
+returns when the crypto library could not do its part: a build with the
+NULL backend, an algorithm the backend lacks (Ed25519 on stock mbedTLS),
+or a failure inside the library such as an allocation. Nothing aborts.
+The function has produced nothing: output buffers are zeroed or left as
+they were, never half written, and a failure while checking a tag is
+never reported as `MacMismatch`. `compute_transport_code`, which returns
+a code and not a `Status`, returns 0x0000, a value no frame matches.
+
 ## `meshcore.h`
 
 The umbrella header. In exactly one source file, define a backend macro

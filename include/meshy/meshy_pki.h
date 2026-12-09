@@ -26,8 +26,24 @@
 #include "meshy_config.h"
 #include "meshy_packet.h"
 #include "meshy_pb.h"        // MeshData, MeshUser, MeshPortNum
-#include "meshy_crypto.h"    // meshy_detail::secureZero
-#include "meshy_internal_mbedtls_compat.h"
+#include "meshy_crypto.h"    // meshy_detail::secureZero, and which crypto library
+#if MESH_CRYPTO_USE_OPENSSL
+  #include <openssl/err.h>
+  #include <openssl/evp.h>
+  #include <openssl/rand.h>
+  // The one-shot SHA-256 the rest of this header calls, from OpenSSL. Same
+  // contract as the mbedtls one in meshy_internal_mbedtls_compat.h: 0 on
+  // success.
+  static inline int mesh_sha256_oneshot(const unsigned char* in, size_t ilen,
+                                        unsigned char out[32]) {
+      size_t n = 32;
+      if (EVP_Q_digest(nullptr, "SHA256", nullptr, in, ilen, out, &n) == 1 && n == 32) return 0;
+      ERR_clear_error();
+      return -1;
+  }
+#else
+  #include "meshy_internal_mbedtls_compat.h"
+#endif
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -154,6 +170,27 @@ static inline bool pkiRandomU32(uint32_t* out) {
     if (!rng.initialized) return false;
     unsigned char b[4];
     if (mbedtls_ctr_drbg_random(&rng.drbg, b, sizeof(b)) != 0) return false;
+    *out = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+    return true;
+}
+#elif MESH_CRYPTO_USE_OPENSSL
+// Random bytes from OpenSSL's own generator, which seeds and reseeds itself
+// and is safe to call from several threads. There is no state of ours to
+// seed or to guard, so MESHY_RNG_LOCK is not taken on this backend. Returns
+// false, with `out` zeroed, if the generator fails.
+static inline bool pkiRandomBytes(uint8_t* out, size_t n) {
+    if (out == nullptr || n > 0x7FFFFFFFu) return false;
+    if (RAND_bytes(out, static_cast<int>(n)) == 1) return true;
+    secureZero(out, n);
+    ERR_clear_error();
+    return false;
+}
+
+// Same contract as the mbedtls version above: false leaves *out alone.
+static inline bool pkiRandomU32(uint32_t* out) {
+    if (out == nullptr) return false;
+    unsigned char b[4];
+    if (!pkiRandomBytes(b, sizeof(b))) return false;
     *out = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
     return true;
 }
@@ -313,6 +350,38 @@ static inline bool meshX25519DH(const uint8_t our_priv[32],
     mbedtls_mpi_free(&d);
     mbedtls_ecp_group_free(&grp);
     return ok;
+#elif MESH_CRYPTO_USE_OPENSSL
+    // OpenSSL clamps the scalar itself, as RFC 7748 says to. Clamping the
+    // copy first changes nothing and keeps this path like the other.
+    uint8_t clamped[32];
+    std::memcpy(clamped, our_priv, 32);
+    meshy_detail::x25519Clamp(clamped);
+
+    EVP_PKEY*     sk  = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, clamped, 32);
+    EVP_PKEY*     pk  = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, their_pub, 32);
+    EVP_PKEY_CTX* ctx = (sk != nullptr && pk != nullptr) ? EVP_PKEY_CTX_new(sk, nullptr) : nullptr;
+    size_t out_len = 32;
+    bool ok = ctx != nullptr
+           && EVP_PKEY_derive_init(ctx) == 1
+           && EVP_PKEY_derive_set_peer(ctx, pk) == 1
+           && EVP_PKEY_derive(ctx, shared_out, &out_len) == 1
+           && out_len == 32;
+    if (ok) {
+        // An all-zero shared secret is not a secret. [SEC-01] OpenSSL fails
+        // the derive for those points itself; this does not lean on that.
+        uint8_t nonzero = 0;
+        for (size_t i = 0; i < 32; ++i) nonzero |= shared_out[i];
+        ok = nonzero != 0;
+    }
+    EVP_PKEY_CTX_free(ctx);     // all three accept null
+    EVP_PKEY_free(pk);
+    EVP_PKEY_free(sk);
+    meshy_detail::secureZero(clamped, sizeof(clamped));     // [AUD-11]
+    if (!ok) {
+        meshy_detail::secureZero(shared_out, 32);
+        ERR_clear_error();      // a refused peer key leaves nothing on the caller's error queue
+    }
+    return ok;
 #else
     meshy_detail::secureZero(shared_out, 32);
     return false;
@@ -372,6 +441,22 @@ static inline bool x25519PublicFromPrivate(const uint8_t private_key[32],
     mbedtls_mpi_free(&d);
     mbedtls_ecp_group_free(&grp);
     return ok;
+#elif MESH_CRYPTO_USE_OPENSSL
+    uint8_t clamped[32];
+    std::memcpy(clamped, private_key, 32);
+    x25519Clamp(clamped);
+
+    uint8_t pub[32];
+    size_t  pub_len = sizeof(pub);
+    EVP_PKEY* sk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, clamped, 32);
+    bool ok = sk != nullptr
+           && EVP_PKEY_get_raw_public_key(sk, pub, &pub_len) == 1
+           && pub_len == 32;
+    if (ok) std::memcpy(public_key, pub, 32);
+    else    ERR_clear_error();
+    EVP_PKEY_free(sk);          // accepts null
+    secureZero(clamped, sizeof(clamped));   // [AUD-11]
+    return ok;
 #else
     (void)public_key; (void)private_key;
     return false;
@@ -394,6 +479,14 @@ static inline bool meshGenerateKeyPair(uint8_t public_key[32],
              && mbedtls_ctr_drbg_random(&rng.drbg, private_key, 32) == 0;
     }
     if (drawn) {
+        meshy_detail::x25519Clamp(private_key);
+        if (meshy_detail::x25519PublicFromPrivate(private_key, public_key)) return true;
+    }
+    meshy_detail::secureZero(private_key, 32);
+    meshy_detail::secureZero(public_key, 32);
+    return false;
+#elif MESH_CRYPTO_USE_OPENSSL
+    if (meshy_detail::pkiRandomBytes(private_key, 32)) {
         meshy_detail::x25519Clamp(private_key);
         if (meshy_detail::x25519PublicFromPrivate(private_key, public_key)) return true;
     }
@@ -444,6 +537,40 @@ static inline bool meshCcmEncrypt(const uint8_t key[32], const uint8_t nonce[16]
     } while (0);
     mbedtls_ccm_free(&ctx);
     return ok;
+#elif MESH_CRYPTO_USE_OPENSSL
+    if (tag_len != MESH_PKI_TAG_SIZE) return false;
+    if (plain_len > 0x7FFFFFFFu) return false;
+    // CCM through EVP: the nonce and tag lengths go in before the key, and
+    // the total message length before the message, because CCM puts both in
+    // its first block.
+    static const uint8_t kNoBytes[1] = { 0 };
+    uint8_t  no_out[1];
+    const uint8_t* in  = (plain_len > 0) ? plaintext  : kNoBytes;
+    uint8_t*       out = (plain_len > 0) ? ciphertext : no_out;
+    uint8_t  tag[MESH_PKI_TAG_SIZE];
+    int n = 0, fin = 0;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    bool ok = ctx != nullptr
+           && EVP_EncryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1
+           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1
+           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, MESH_PKI_TAG_SIZE, nullptr) == 1
+           && EVP_EncryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1
+           && EVP_EncryptUpdate(ctx, nullptr, &n, nullptr, static_cast<int>(plain_len)) == 1
+           && EVP_EncryptUpdate(ctx, out, &n, in, static_cast<int>(plain_len)) == 1
+           && static_cast<size_t>(n) == plain_len
+           && EVP_EncryptFinal_ex(ctx, out + n, &fin) == 1
+           && fin == 0
+           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, MESH_PKI_TAG_SIZE, tag) == 1;
+    EVP_CIPHER_CTX_free(ctx);   // accepts null
+    if (ok) {
+        std::memcpy(auth_out, tag, MESH_PKI_TAG_SIZE);
+    } else {
+        // No ciphertext without its tag.
+        if (plain_len > 0) meshy_detail::secureZero(ciphertext, plain_len);
+        ERR_clear_error();
+    }
+    meshy_detail::secureZero(tag, sizeof(tag));
+    return ok;
 #else
     (void)key; (void)nonce; (void)plaintext; (void)plain_len;
     (void)ciphertext; (void)auth_out; (void)tag_len;
@@ -473,6 +600,37 @@ static inline bool meshCcmDecrypt(const uint8_t key[32], const uint8_t nonce[16]
         ok = true;
     } while (0);
     mbedtls_ccm_free(&ctx);
+    return ok;
+#elif MESH_CRYPTO_USE_OPENSSL
+    if (tag_len != MESH_PKI_TAG_SIZE) return false;
+    if (cipher_len > 0x7FFFFFFFu) return false;
+    static const uint8_t kNoBytes[1] = { 0 };
+    uint8_t  no_out[1];
+    const uint8_t* in  = (cipher_len > 0) ? ciphertext : kNoBytes;
+    uint8_t*       out = (cipher_len > 0) ? plaintext  : no_out;
+    // The interface takes the expected tag through a non-const pointer and
+    // does not write to it.
+    uint8_t tag[MESH_PKI_TAG_SIZE];
+    std::memcpy(tag, auth_tag, MESH_PKI_TAG_SIZE);
+    int n = 0;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    // With CCM the tag is checked by the update call that is given the
+    // ciphertext: it fails, and releases no plaintext, when the tag is wrong.
+    bool ok = ctx != nullptr
+           && EVP_DecryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1
+           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1
+           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, MESH_PKI_TAG_SIZE, tag) == 1
+           && EVP_DecryptInit_ex(ctx, nullptr, nullptr, key, nonce) == 1
+           && EVP_DecryptUpdate(ctx, nullptr, &n, nullptr, static_cast<int>(cipher_len)) == 1
+           && EVP_DecryptUpdate(ctx, out, &n, in, static_cast<int>(cipher_len)) == 1
+           && static_cast<size_t>(n) == cipher_len;
+    EVP_CIPHER_CTX_free(ctx);   // accepts null
+    if (!ok) {
+        // Whatever the library did with the output buffer, nothing that
+        // failed authentication is left in it.
+        if (cipher_len > 0) meshy_detail::secureZero(plaintext, cipher_len);
+        ERR_clear_error();
+    }
     return ok;
 #else
     (void)key; (void)nonce; (void)ciphertext; (void)cipher_len;

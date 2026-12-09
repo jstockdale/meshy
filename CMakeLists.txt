@@ -59,22 +59,47 @@ target_include_directories(meshy INTERFACE
 target_compile_features(meshy INTERFACE cxx_std_17)
 
 # -----------------------------------------------------------------------------
-# mbedtls dependency (desktop builds)
+# Crypto library of the Meshtastic-compatible side (desktop builds)
 #
 # Linked by library name rather than by the absolute path find_library
 # returns, so the exported target in an installed package stays valid if
-# the system's mbedtls moves.
+# the system's library moves.
+#
+#   MESHY_CRYPTO_BACKEND   MBEDTLS (default) or OPENSSL: the crypto library
+#                          of the Meshtastic-compatible side. OPENSSL defines
+#                          MESH_CRYPTO_USE_OPENSSL=1 for everything that
+#                          links meshy::meshy and links OpenSSL 3's libcrypto
+#                          in place of mbedtls. The bytes on the air are the
+#                          same. ESP-IDF builds always use mbedtls.
 # -----------------------------------------------------------------------------
 
-find_library(MBEDTLS_LIB     mbedtls)
-find_library(MBEDCRYPTO_LIB  mbedcrypto)
-find_library(MBEDX509_LIB    mbedx509)
-if(MBEDTLS_LIB AND MBEDCRYPTO_LIB AND MBEDX509_LIB)
-    target_link_libraries(meshy INTERFACE mbedtls mbedcrypto mbedx509)
+set(MESHY_CRYPTO_BACKEND "MBEDTLS" CACHE STRING
+    "Crypto library of the Meshtastic-compatible side: MBEDTLS or OPENSSL")
+set_property(CACHE MESHY_CRYPTO_BACKEND PROPERTY STRINGS MBEDTLS OPENSSL)
+
+if(MESHY_CRYPTO_BACKEND STREQUAL "OPENSSL")
+    find_package(OpenSSL 3.0 REQUIRED)
+    target_compile_definitions(meshy INTERFACE MESH_CRYPTO_USE_OPENSSL=1)
+    # The imported target while building here; the plain library name in the
+    # installed package, for the reason given above.
+    target_link_libraries(meshy INTERFACE
+        $<BUILD_INTERFACE:OpenSSL::Crypto>
+        $<INSTALL_INTERFACE:crypto>)
+    message(STATUS "meshy: Meshtastic-compatible side uses OpenSSL ${OPENSSL_VERSION}")
+elseif(MESHY_CRYPTO_BACKEND STREQUAL "MBEDTLS")
+    find_library(MBEDTLS_LIB     mbedtls)
+    find_library(MBEDCRYPTO_LIB  mbedcrypto)
+    find_library(MBEDX509_LIB    mbedx509)
+    if(MBEDTLS_LIB AND MBEDCRYPTO_LIB AND MBEDX509_LIB)
+        target_link_libraries(meshy INTERFACE mbedtls mbedcrypto mbedx509)
+    else()
+        message(WARNING
+            "mbedtls libraries not found; consumers must link them explicitly. "
+            "On Debian/Ubuntu: apt-get install libmbedtls-dev")
+    endif()
 else()
-    message(WARNING
-        "mbedtls libraries not found; consumers must link them explicitly. "
-        "On Debian/Ubuntu: apt-get install libmbedtls-dev")
+    message(FATAL_ERROR
+        "MESHY_CRYPTO_BACKEND must be MBEDTLS or OPENSSL (got '${MESHY_CRYPTO_BACKEND}')")
 endif()
 
 # -----------------------------------------------------------------------------

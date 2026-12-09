@@ -11,15 +11,15 @@ roadmap, including what stands between it and its 1.0, is
 
 ## Both protocols
 
-### OpenSSL as a backend for the Meshtastic-compatible side
+### One crypto seam for both sides
 
-That side calls mbedtls directly, in five places: the AES block under
-CTR, AES-CCM, X25519, SHA-256 and the random generator. The MeshCore side
-reaches its crypto through a table of function pointers and so runs on
-OpenSSL 3 or mbedTLS 3.x. Giving the Meshtastic-compatible side the same
-kind of seam, with mbedtls still the default and the only choice on
-ESP-IDF, would let a desktop program use either library for both sides
-and link one. All 425 vectors must pass on each backend.
+Each side can now use OpenSSL 3 or mbedtls, by different means: the
+MeshCore side through a table of function pointers, the
+Meshtastic-compatible side through `#if` branches in its headers
+(`MESH_CRYPTO_USE_OPENSSL`). A single internal layer under both would
+remove the duplication and give one place to add a third library. It
+means restructuring the released side's crypto calls, so it should come
+with a device re-validation.
 
 ### Ed25519 on the mbedTLS backend of the MeshCore side
 

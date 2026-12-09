@@ -436,6 +436,14 @@ the TX builders and the auto-ACK build nothing until the application calls
 the library fell back to `std::rand()`, which starts from the same state on
 every boot.
 
+The crypto library is chosen at compile time. mbedtls is the default.
+Defining `MESH_CRYPTO_USE_OPENSSL=1` (*new*) before the first include of
+meshy, or on the command line, uses OpenSSL 3's libcrypto for everything
+instead (AES, CCM, X25519, SHA-256 and random numbers) and turns the
+mbedtls path off; defining both to 1 is a compile error. There the random
+numbers come from OpenSSL's own generator, which seeds itself and is safe
+across threads, so `MESHY_RNG_LOCK` is not taken and is not needed.
+
 A build with no mbedtls crypto (`MESH_CRYPTO_USE_MBEDTLS=0`) and no
 override has no such source and does not compile. Define the override, or
 define `MESHY_ALLOW_WEAK_RANDOM` to accept `std::rand()` stirred with the

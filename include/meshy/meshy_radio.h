@@ -70,7 +70,7 @@ static inline uint32_t now_ms_default() {
 //     compile, unless MESHY_ALLOW_WEAK_RANDOM is defined to say the weak
 //     source is acceptable (a test build, say).
 
-#if !MESH_CRYPTO_USE_MBEDTLS && !defined(MESH_RANDOM_U32_OVERRIDE) && !defined(MESHY_ALLOW_WEAK_RANDOM)
+#if !MESH_CRYPTO_USE_MBEDTLS && !MESH_CRYPTO_USE_OPENSSL && !defined(MESH_RANDOM_U32_OVERRIDE) && !defined(MESHY_ALLOW_WEAK_RANDOM)
 #error "meshy: no random source for packet ids. This build has no mbedtls (MESH_CRYPTO_USE_MBEDTLS=0) and no MESH_RANDOM_U32_OVERRIDE. Define MESH_RANDOM_U32_OVERRIDE as the name of a function returning uint32_t from a real RNG, or define MESHY_ALLOW_WEAK_RANDOM to accept std::rand() in a test build."
 #endif
 

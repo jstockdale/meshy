@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // MESHY-MIGRATE-IGNORE (names the Meshtastic-compatible side on purpose)
 //
-// meshy/protocol.h — which mesh protocol a frame belongs to, and a way to
+// meshy/protocol.h – which mesh protocol a frame belongs to, and a way to
 // keep that answer attached to the bytes.
 //
 // meshy speaks two LoRa mesh protocols, and their frames are not

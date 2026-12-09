@@ -72,6 +72,26 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 
+### Added: OpenSSL as a crypto library for the Meshtastic-compatible side
+
+- **`MESH_CRYPTO_USE_OPENSSL=1`** builds the Meshtastic-compatible side on
+  OpenSSL 3's libcrypto instead of mbedtls, with no mbedtls on the link
+  line. CMake: `-DMESHY_CRYPTO_BACKEND=OPENSSL`. With the MeshCore side
+  already able to use OpenSSL or mbedTLS, a desktop program can run both
+  sides on one library of its choice. mbedtls remains the default and the
+  only choice under ESP-IDF, and nothing changes for a build that does not
+  define the macro: the three headers that gained OpenSSL branches
+  preprocess to exactly the text they did before.
+- The same bytes on the air. All 425 vectors pass on the OpenSSL build
+  (`make test-openssl`). `make cross-backend` builds one test program
+  against each library; each answers 2,859 generated cases (X25519 with
+  public keys at and above the field prime, with the top bit set and of
+  small order; CCM and CTR at every length; wrong tags) and the other must
+  give the same answer to each, refusals included, and open what the first
+  encrypted. `make mutation-openssl` puts 13 bugs into the OpenSSL
+  branches; a vector catches each. `make check` runs all three where
+  OpenSSL's headers are installed.
+
 ### Changed by the addition
 
 - **The ESP-IDF component compiles one source file**

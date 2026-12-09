@@ -33,9 +33,10 @@ as before. The second has its own documentation in
   1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
-- **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim)
-  for the Meshtastic-compatible side; OpenSSL 3 or mbedTLS 3.x for the
-  MeshCore side.
+- **Crypto**: for the Meshtastic-compatible side, mbedtls 3.x (ESP-IDF) or
+  2.28+ (off-target via compat shim), or OpenSSL 3 on a desktop
+  (`-DMESH_CRYPTO_USE_OPENSSL=1`); for the MeshCore side, OpenSSL 3 or
+  mbedTLS 3.x. A desktop program can run both sides on OpenSSL alone.
 - **License**: BSD-3-Clause.
 
 ## What's implemented
@@ -166,6 +167,24 @@ target_link_libraries(your_app PRIVATE meshy::meshy)
 Or install it (`cmake -S . -B build && cmake --install build`) and use
 `find_package(meshy REQUIRED)` with the same `meshy::meshy` target.
 The target carries the include path, C++17, and the mbedtls link.
+
+### Use OpenSSL instead of mbedtls
+
+On a desktop the Meshtastic-compatible side can take its crypto from
+OpenSSL 3. Define `MESH_CRYPTO_USE_OPENSSL=1` for every source file that
+includes meshy and link `-lcrypto`; no mbedtls is needed:
+
+```sh
+g++ -std=c++17 -DMESH_CRYPTO_USE_OPENSSL=1 -I include app.cpp -o app -lcrypto
+```
+
+With CMake, configure meshy with `-DMESHY_CRYPTO_BACKEND=OPENSSL` and the
+`meshy::meshy` target carries the definition and the link.
+
+The bytes on the air are the same from either library: all 425 conformance
+vectors pass on both, and `make cross-backend` has each library answer a
+few thousand generated cases and the other agree with every one. mbedtls
+stays the default, and the only choice under ESP-IDF.
 
 ## Two protocols
 
