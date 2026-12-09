@@ -2,7 +2,8 @@
 
 idf_component_register(SRCS "main.cpp"
                        INCLUDE_DIRS "."
-                       REQUIRES meshy driver esp_timer)
+                       REQUIRES meshy driver esp_timer
+                       PRIV_REQUIRES bootloader_support)
 
 # Off unless asked for. Without it the firmware has no code path that can
 # put the radio into transmit.
