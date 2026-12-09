@@ -10,19 +10,23 @@
 //   } else if (const meshy::MeshCoreBytes* c = f.meshcore()) {
 //       meshy::meshcore::Frame frame;
 //       meshy::meshcore::decode_frame(*c, frame);
+//   } else if (const meshy::KestrelBytes* k = f.kestrel()) {
+//       meshy::kestrel::Frame frame;
+//       meshy::kestrel::decode_frame(*k, frame);
 //   }
 //
-// or, with one handler per outcome:
+// or, with one handler per outcome (three-handler legacy overload also exists):
 //
 //   meshy::dispatch(f,
 //       [&](meshy::MeshtasticBytes m) { session.processRx(m, rssi, snr, &rx); },
 //       [&](meshy::MeshCoreBytes c)   { meshy::meshcore::decode_frame(c, frame); },
-//       [&](const meshy::Identified&) { /* neither, or cannot tell */ });
+//       [&](meshy::KestrelBytes k)    { meshy::kestrel::decode_frame(k, frame); },
+//       [&](const meshy::Identified&) { /* none of the three, or ambiguous */ });
 //
 // How sure the answer is
 // ----------------------
-// Neither protocol puts its name in a frame. What separates them on the
-// air is the LoRa sync word (meshy/protocol.h): a radio delivers only
+// None of the three protocols puts its name in a frame. What separates them
+// on the air is the LoRa sync word (meshy/protocol.h): a radio delivers only
 // frames sent with the sync word it is set to. So:
 //
 //   identify(raw, len, sync_word)   the answer is the sync word's, and is
@@ -38,18 +42,18 @@
 //
 // The second form often cannot tell, and says so. A Meshtastic-compatible
 // frame is a 16-byte header and a payload with no fixed values, so any 16
-// to 255 bytes satisfy it, including every MeshCore frame that long. It is
-// decisive in two directions only: a frame under 16 bytes can only be
-// MeshCore, and a frame whose first byte has either of its top two bits
-// set cannot be (those bits are MeshCore's payload version, which must be
-// zero), which covers every Meshtastic broadcast, since a broadcast begins
-// 0xFF. When it cannot tell, protocol() is Unknown and ambiguous() is
+// to 255 bytes satisfy it, including every MeshCore and Kestrel frame that
+// long. It is decisive when only one parser accepts the bytes (for example,
+// a frame under 16 bytes can only be MeshCore; a 16..25-byte frame whose
+// top two header bits are non-zero can only be Meshtastic). When two or
+// more parsers accept the bytes, protocol() is Unknown and ambiguous() is
 // true: ask the radio, or try each protocol's decoder and see which one's
 // authentication succeeds.
 //
-// "Fits" is not "valid". fits_meshtastic() and fits_meshcore() say that
-// the protocol's frame parser accepts the bytes. Whether the payload
-// decrypts and authenticates is for that protocol's receive path to say.
+// "Fits" is not "valid". fits_meshtastic(), fits_meshcore(), and
+// fits_kestrel() say that the protocol's frame parser accepts the bytes.
+// Whether the payload decrypts and authenticates is for that protocol's
+// receive path to say.
 
 #ifndef MESHY_IDENTIFY_H
 #define MESHY_IDENTIFY_H
@@ -204,12 +208,12 @@ inline Identified identify(const std::uint8_t* raw, std::size_t len) noexcept {
 
 // Identify a frame that came off a radio set to `sync_word`. The answer is
 // the sync word's (meshy/protocol.h). The bytes are still checked against
-// both framings, so well_formed() can say whether they are a frame of that
-// protocol at all.
+// all three framings, so well_formed() can say whether they are a frame of
+// that protocol at all.
 //
-// A sync word that belongs to neither protocol gives Protocol::Unknown: the
-// radio was not listening to either network, and the bytes are not looked
-// to for a second opinion.
+// A sync word that belongs to none of the three protocols gives
+// Protocol::Unknown: the radio was not listening to a known network, and
+// the bytes are not looked to for a second opinion.
 inline Identified identify(const std::uint8_t* raw, std::size_t len, std::uint8_t sync_word) noexcept {
     Identified out = identify(raw, len);
     out.protocol_ = protocol_for_sync_word(sync_word);

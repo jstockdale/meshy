@@ -2,13 +2,15 @@
 # meshy
 
 A C++17 library for LoRa mesh radio protocols. It implements a
-wire-compatible subset of two of them, keeps the two apart, and tells you
-which one a received frame belongs to.
+wire-compatible subset of three of them (Meshtastic-compatible, MeshCore,
+and Kestrel v1), keeps them apart at the type level, and tells you which
+one a received frame belongs to.
 
 | Side | Speaks | State | Builds as |
 |---|---|---|---|
 | Meshtastic-compatible | a subset of the Meshtastic® protocol, sufficient to participate as a CLIENT, CLIENT_MUTE, or ROUTER_LATE node | released; validated on a device and on the air | header-only, mbedtls |
 | MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, reads a live network's frames as the reference parser does and verifies the signatures on its ADVERTs; it has not yet exchanged a packet with a real device | headers plus source files; OpenSSL 3, or mbedTLS 3.x with Monocypher for Ed25519 |
+| Kestrel v1 | Kestrel v1 (<https://github.com/kitchensinklabs/kestrel>, RFC-0001..RFC-0006): 26-byte wire frames, Deterministic CBOR, Ed25519 beacons, Noise_IK/IKpsk2 ratcheted DMs, Mode A/B groups, RFC-0006 BLE piconet & `GatewayEnvelope` | passes all checked-in official Kestrel v1 conformance vector packs (`tests/kestrel/vectors/`) across Monocypher, OpenSSL 3, and NULL backends | headers plus `src/kestrel_impl.cpp`; Monocypher (default, zero external deps), OpenSSL 3, or NULL |
 
 The first is the original library and everything below up to
 [Two protocols](#two-protocols) is about it. It has not moved: a program
@@ -27,19 +29,22 @@ as before. The second has its own documentation in
 > source ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 - **Status**: 1.0.1 is the latest tagged release. `main` also carries the
-  audit and on-device validation fixes made since, and the MeshCore side
-  and the protocol front door, none of which are in a tagged release yet.
-  **425 / 425 conformance vectors pass.** Coming from the pre-release name,
-  1.0.0 or 1.0.1? See [Upgrading](#upgrading).
+  audit and on-device validation fixes made since, the MeshCore side, the
+  Kestrel v1 side, and the three-protocol front door, none of which are in
+  a tagged release yet. **429 / 429 conformance vectors pass.** Coming from
+  the pre-release name, 1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
 - **Crypto**: for the Meshtastic-compatible side, mbedtls 3.x (ESP-IDF) or
   2.28+ (off-target via compat shim), or OpenSSL 3 on a desktop
   (`-DMESH_CRYPTO_USE_OPENSSL=1`); for the MeshCore side, OpenSSL 3 or
-  mbedTLS 3.x. A desktop program can run both sides on OpenSSL alone.
-  mbedTLS has no Ed25519, which MeshCore identities need, so that
-  combination also compiles Monocypher, vendored unchanged under its
-  2-clause BSD licence ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+  mbedTLS 3.x (with Monocypher for Ed25519); for the Kestrel v1 side,
+  vendored Monocypher 4.0.3 by default (`MESHY_KESTREL_CRYPTO_BACKEND=MONOCYPHER`),
+  or OpenSSL 3 (`OPENSSL`), or fail-closed `NULL`. Default builds therefore
+  compile Monocypher, vendored unchanged under its 2-clause BSD licence
+  ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)); pass
+  `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or `-DMESHY_BUILD_KESTREL=OFF`)
+  for a desktop build on OpenSSL alone.
 - **License**: BSD-3-Clause for everything of meshy's.
 
 ## What's implemented
@@ -185,7 +190,7 @@ g++ -std=c++17 -DMESH_CRYPTO_USE_OPENSSL=1 -I include app.cpp -o app -lcrypto
 With CMake, configure meshy with `-DMESHY_CRYPTO_BACKEND=OPENSSL` and the
 `meshy::meshy` target carries the definition and the link.
 
-The bytes on the air are the same from either library: all 425 conformance
+The bytes on the air are the same from either library: all 429 conformance
 vectors pass on both, and `make cross-backend` has each library answer a
 few thousand generated cases and the other agree with every one. mbedtls
 stays the default, and the only choice under ESP-IDF.
@@ -243,7 +248,7 @@ the code above is [examples/05_two_protocols.cpp](examples/05_two_protocols.cpp)
 ## Wire compatibility
 
 The library produces byte-identical output to the upstream Meshtastic
-protocol on all tested code paths. Conformance is locked by 425 test
+protocol on all tested code paths. Conformance is locked by 429 test
 vectors covering every normative behavior. See
 [STATUS.md](STATUS.md#fix-n-items-all-five-locked-tamper-verified) for
 the corrected behaviors that this library implements (and that earlier

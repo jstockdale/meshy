@@ -19,6 +19,9 @@
 
 #include <meshy/meshy.h>
 #include <meshy/identify.h>
+#include <meshy/kestrel/detail/cbor.h>
+#include <meshy/kestrel/detail/gateway.h>
+#include <meshy/kestrel/detail/piconet.h>
 
 #include <cmath>
 #include <cstdint>
@@ -460,6 +463,53 @@ void fuzzIdentify(const uint8_t* data, size_t size) {
     }
 }
 
+void fuzzKestrelDecoders(const uint8_t* data, size_t size) {
+    using namespace meshy::kestrel;
+    const const_byte_span in{ data, size };
+
+    // 1. Wire frame decode + relay preparation
+    Frame f{};
+    if (decode_frame(in, f) == Status::Ok) {
+        REQUIRE(f.header.hop_start <= 7u);
+        REQUIRE(f.header.hop_limit <= f.header.hop_start);
+        uint8_t relay_buf[kMaxLoraFrameLen] = {};
+        std::size_t relay_len = 0;
+        if (build_relay(in, 0x1234u, 0u, 0u, byte_span{ relay_buf, sizeof relay_buf }, &relay_len) == Status::Ok) {
+            REQUIRE(relay_len == size);
+            Frame rf{};
+            REQUIRE(decode_frame(const_byte_span{ relay_buf, relay_len }, rf) == Status::Ok);
+            REQUIRE(rf.header.hop_limit + 1u == f.header.hop_limit);
+        }
+    }
+
+    // 2. Deterministic CBOR validator
+    (void)validate_deterministic_cbor(in);
+
+    // 3. GatewayEnvelope CBOR decoder (Axiom G1 & G4 invariants)
+    GatewayEnvelope env{};
+    if (decode_gateway_envelope_cbor(in, env) == Status::Ok) {
+        REQUIRE(env.bridge_hops <= kMaxBridgeHops);
+        if (env.dir == GatewayDir::InboundFromExternal) {
+            REQUIRE(env.src_net_family != net_family::kKestrel);
+            REQUIRE(env.trust_tier != TrustTier::NativeKestrelVerified);
+        }
+        if (env.dir == GatewayDir::CrossNetworkBridge) {
+            REQUIRE(env.trust_tier != TrustTier::NativeKestrelVerified);
+        }
+    }
+
+    // 4. BLE Piconet info & chunk reassembler
+    PiconetInfoRecord info{};
+    (void)decode_piconet_info(in, info);
+    BleChunkReassembler reasm{};
+    uint8_t frame_out[kMaxBleFrameLen] = {};
+    bool completed = false;
+    BleCompletedFrame meta{};
+    if (reasm.push_chunk(in, 1000u, byte_span{ frame_out, sizeof frame_out }, &completed, &meta) == Status::Ok && completed) {
+        REQUIRE(meta.len <= kMaxBleFrameLen);
+    }
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -467,9 +517,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     uint8_t mode = data[0];
     ++data; --size;
 
-    // Eleven modes. The checked-in corpus uses first bytes 0 to 10, which
+    // Twelve modes. The checked-in corpus uses first bytes 0 to 11, which
     // select the same mode whatever the count grows to.
-    switch (mode % 11) {
+    switch (mode % 12) {
         case 0: fuzzDecoders(data, size); break;
         case 1: fuzzRawFrame(data, size, ROLE_CLIENT); break;
         case 2: fuzzRawFrame(data, size, ROLE_ROUTER_LATE); break;
@@ -481,6 +531,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         case 8: fuzzSessionScript(data, size); break;
         case 9: fuzzNumbers(data, size); break;
         case 10: fuzzIdentify(data, size); break;
+        case 11: fuzzKestrelDecoders(data, size); break;
     }
     return 0;
 }

@@ -206,18 +206,27 @@ public:
     ~DmSession() noexcept { clear(); }
 
     void clear() noexcept {
-        secure_zero(root_key_,     sizeof root_key_);
-        secure_zero(ck_send_,      sizeof ck_send_);
-        secure_zero(ck_recv_,      sizeof ck_recv_);
-        secure_zero(ack_key_send_, sizeof ack_key_send_);
-        secure_zero(ack_key_recv_, sizeof ack_key_recv_);
-        secure_zero(dh_priv_,      sizeof dh_priv_);
+        secure_zero(root_key_,      sizeof root_key_);
+        secure_zero(ck_send_,       sizeof ck_send_);
+        secure_zero(ck_recv_,       sizeof ck_recv_);
+        secure_zero(ack_key_send_,  sizeof ack_key_send_);
+        secure_zero(ack_key_recv_,  sizeof ack_key_recv_);
+        secure_zero(dh_priv_,       sizeof dh_priv_);
+        secure_zero(prev_dh_priv_,  sizeof prev_dh_priv_);
+        secure_zero(prev_root_key_, sizeof prev_root_key_);
         for (std::size_t i = 0; i < kMaxSkippedKeys; ++i) {
             secure_zero(skipped_[i].mk, sizeof skipped_[i].mk);
             skipped_[i].used = false;
         }
-        skipped_len_ = 0;
-        initialized_ = false;
+        skipped_len_     = 0;
+        has_prev_dh_     = false;
+        dh_send_acked_   = true;
+        dh_step_epoch_   = 0u;
+        dh_step_seq_     = 0u;
+        has_last_ack_tx_ = false;
+        last_ack_epoch_  = 0u;
+        last_ack_seq_    = 0u;
+        initialized_     = false;
     }
 
     bool                initialized()    const noexcept { return initialized_; }
@@ -236,20 +245,53 @@ public:
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_) return Status::InvalidHandshakeState;
 
+        // Compute ALL ratchet and chain updates into candidates first so any error
+        // (FrameTooLarge, WeakX25519Key, InvalidHeader, AEAD failure) leaves the
+        // session state untouched.
+        std::uint8_t  cand_root[32];
+        std::uint8_t  cand_ck_send[32];
+        std::uint8_t  cand_dh_priv[32];
+        std::uint8_t  cand_dh_pub[32];
+        std::memcpy(cand_root,    root_key_, 32);
+        std::memcpy(cand_ck_send, ck_send_,  32);
+        std::memcpy(cand_dh_priv, dh_priv_,  32);
+        std::memcpy(cand_dh_pub,  dh_pub_,   32);
+        std::uint8_t  cand_dh_gen_send = dh_gen_send_;
+        std::uint16_t cand_send_step   = send_step_;
+        bool          stepping_dh      = false;
+
         std::uint8_t r_hdr[36] = {};
-        std::size_t  r_len = 0;
+        std::size_t  r_len     = 0;
+
+        auto zero_cands = [&]() noexcept {
+            secure_zero(cand_root,    sizeof cand_root);
+            secure_zero(cand_ck_send, sizeof cand_ck_send);
+            secure_zero(cand_dh_priv, sizeof cand_dh_priv);
+        };
 
         if (new_dh_priv_32 != nullptr) {
+            // Do not stack a second unacknowledged local DH step on top of an
+            // in-flight local step; wait until the peer acknowledges or crosses.
+            if (has_prev_dh_) {
+                zero_cands();
+                return Status::InvalidHandshakeState;
+            }
             std::uint8_t new_pub[32];
             Status st = x25519_public_checked(new_dh_priv_32, new_pub);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) {
+                zero_cands();
+                return st;
+            }
 
             std::uint8_t dh_out[32];
             st = x25519_dh_checked(new_dh_priv_32, peer_dh_pub_, dh_out);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) {
+                zero_cands();
+                return st;
+            }
 
             std::uint8_t prk[32];
-            hkdf_extract(root_key_, 32, dh_out, 32, prk);
+            hkdf_extract(cand_root, 32, dh_out, 32, prk);
             static constexpr std::uint8_t kRkLabel[15] = {
                 'k','e','s','t','r','e','l','-','v','1','-','d','h','r','k'
             };
@@ -258,39 +300,51 @@ public:
             };
             const const_byte_span rk_parts[1] = { const_byte_span{ kRkLabel, sizeof kRkLabel } };
             const const_byte_span ck_parts[1] = { const_byte_span{ kCkLabel, sizeof kCkLabel } };
-            hkdf_expand_32(prk, rk_parts, 1, root_key_);
-            hkdf_expand_32(prk, ck_parts, 1, ck_send_);
+            hkdf_expand_32(prk, rk_parts, 1, cand_root);
+            hkdf_expand_32(prk, ck_parts, 1, cand_ck_send);
             secure_zero(dh_out, sizeof dh_out);
             secure_zero(prk, sizeof prk);
 
-            std::memcpy(dh_priv_, new_dh_priv_32, 32);
-            std::memcpy(dh_pub_, new_pub, 32);
-            dh_gen_send_ = static_cast<std::uint8_t>(dh_gen_send_ + 1u);
-            send_step_   = 0u;
+            std::memcpy(cand_dh_priv, new_dh_priv_32, 32);
+            std::memcpy(cand_dh_pub,  new_pub,        32);
+            cand_dh_gen_send = static_cast<std::uint8_t>(dh_gen_send_ + 1u);
+            cand_send_step   = 0u;
+            stepping_dh      = true;
 
             r_hdr[0] = 0x01u;
-            r_hdr[1] = dh_gen_send_;
-            write_le16(r_hdr + 2, send_step_);
+            r_hdr[1] = cand_dh_gen_send;
+            write_le16(r_hdr + 2, cand_send_step);
             std::memcpy(r_hdr + 4, new_pub, 32);
             r_len = 36u;
         } else {
-            r_hdr[0] = 0x00u;
-            r_hdr[1] = dh_gen_send_;
-            write_le16(r_hdr + 2, send_step_);
-            r_len = 4u;
+            // Re-attach the active DH public key on every outbound frame of a
+            // stepped generation until the peer confirms receipt (via ACK or
+            // non-crossing peer DH step), so losing the first DH-carrying frame
+            // over LoRa does not kill the receive direction.
+            const bool repeat_dh =
+                (!dh_send_acked_ && dh_gen_send_ != 0u) &&
+                (kHeaderLen + 36u + payload_cbor.size + kAeadTagLen <= kMaxLoraFrameLen) &&
+                (out.data != nullptr &&
+                 kHeaderLen + 36u + payload_cbor.size + kAeadTagLen <= out.size);
+            if (repeat_dh) {
+                r_hdr[0] = 0x01u;
+                r_hdr[1] = cand_dh_gen_send;
+                write_le16(r_hdr + 2, cand_send_step);
+                std::memcpy(r_hdr + 4, cand_dh_pub, 32);
+                r_len = 36u;
+            } else {
+                r_hdr[0] = 0x00u;
+                r_hdr[1] = cand_dh_gen_send;
+                write_le16(r_hdr + 2, cand_send_step);
+                r_len = 4u;
+            }
         }
 
         const std::size_t total = kHeaderLen + r_len + payload_cbor.size + kAeadTagLen;
         if (total > kMaxLoraFrameLen || out.data == nullptr || total > out.size) {
+            zero_cands();
             return Status::FrameTooLarge;
         }
-
-        std::uint8_t mk[32];
-        std::uint8_t next_ck[32];
-        step_chain(ck_send_, next_ck, mk);
-        std::memcpy(ck_send_, next_ck, 32);
-        secure_zero(next_ck, sizeof next_ck);
-        send_step_ = static_cast<std::uint16_t>(send_step_ + 1u);
 
         FrameHeader hdr{};
         hdr.hop_limit     = hop_start;
@@ -310,7 +364,7 @@ public:
 
         Status st = encode_header(hdr, out);
         if (st != Status::Ok) {
-            secure_zero(mk, sizeof mk);
+            zero_cands();
             return st;
         }
         std::memcpy(out.data + kHeaderLen, r_hdr, r_len);
@@ -321,9 +375,13 @@ public:
         st = detail::build_unicast_aad(imm_hdr, remote_node_id_,
                                        const_byte_span{ r_hdr, r_len }, aad, &aad_len);
         if (st != Status::Ok) {
-            secure_zero(mk, sizeof mk);
+            zero_cands();
             return st;
         }
+
+        std::uint8_t mk[32];
+        std::uint8_t next_ck[32];
+        step_chain(cand_ck_send, next_ck, mk);
 
         std::uint8_t nonce[12];
         build_nonce(kDomainDmData, send_dir(), epoch, seq, nonce);
@@ -337,7 +395,29 @@ public:
             byte_span{ out.data + body_start, out.size - body_start },
             &ct_len);
         secure_zero(mk, sizeof mk);
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) {
+            secure_zero(next_ck, sizeof next_ck);
+            zero_cands();
+            return st;
+        }
+
+        // Commit all state atomically ONLY after header + AEAD succeed.
+        if (stepping_dh) {
+            std::memcpy(prev_dh_priv_,  dh_priv_,  32);
+            std::memcpy(prev_root_key_, root_key_, 32);
+            has_prev_dh_   = true;
+            dh_send_acked_ = false;
+            dh_step_epoch_ = epoch;
+            dh_step_seq_   = seq;
+            std::memcpy(root_key_, cand_root,    32);
+            std::memcpy(dh_priv_,  cand_dh_priv, 32);
+            std::memcpy(dh_pub_,   cand_dh_pub,  32);
+            dh_gen_send_ = cand_dh_gen_send;
+        }
+        std::memcpy(ck_send_, next_ck, 32);
+        send_step_ = static_cast<std::uint16_t>(cand_send_step + 1u);
+        secure_zero(next_ck, sizeof next_ck);
+        zero_cands();
         if (out_len != nullptr) *out_len = body_start + ct_len;
         return Status::Ok;
     }
@@ -399,112 +479,175 @@ public:
             }
         }
 
-        // 2. Candidate ratchet advance (committed ONLY on Poly1305 success)
-        std::uint8_t  cand_root[32];
-        std::uint8_t  cand_ck[32];
-        std::uint8_t  cand_peer_pub[32];
-        std::memcpy(cand_root,     root_key_,    32);
-        std::memcpy(cand_ck,       ck_recv_,     32);
-        std::memcpy(cand_peer_pub, peer_dh_pub_, 32);
-        std::uint8_t  cand_dh_gen    = dh_gen_recv_;
-        std::uint16_t cand_recv_step = recv_step_;
-
-        if (has_dh && dh_gen != dh_gen_recv_) {
-            std::uint8_t dh_out[32];
-            st = x25519_dh_checked(dh_priv_, parsed.body.data + 4, dh_out);
-            if (st != Status::Ok) {
-                secure_zero(cand_root, sizeof cand_root);
-                secure_zero(cand_ck, sizeof cand_ck);
-                return st;
+        // 2. Candidate ratchet advance (committed ONLY on Poly1305 success).
+        //    Handles three cases cleanly:
+        //    (a) Same generation (`dh_gen == dh_gen_recv_`), with optional repeated
+        //        `dh_pub` (must match `peer_dh_pub_` in constant time).
+        //    (b) Non-crossing peer DH step (`has_dh && dh_gen != dh_gen_recv_`):
+        //        derived against current `(root_key_, dh_priv_)`.
+        //    (c) Crossing peer DH step (both peers stepped concurrently before
+        //        hearing each other): if (b) fails AEAD and `has_prev_dh_` is set,
+        //        retry against `(prev_root_key_, prev_dh_priv_)` and reconcile
+        //        `root_key_` in canonical initiator-first order (`kestrel-v1-dhcross`).
+        if (has_dh && dh_gen == dh_gen_recv_) {
+            if (!ct_equal(parsed.body.data + 4, peer_dh_pub_, 32u)) {
+                return Status::InvalidRatchetHeader;
             }
-            std::uint8_t prk[32];
-            hkdf_extract(cand_root, 32, dh_out, 32, prk);
-            static constexpr std::uint8_t kRkLabel[15] = {
-                'k','e','s','t','r','e','l','-','v','1','-','d','h','r','k'
-            };
-            static constexpr std::uint8_t kCkLabel[15] = {
-                'k','e','s','t','r','e','l','-','v','1','-','d','h','c','k'
-            };
-            const const_byte_span rk_parts[1] = { const_byte_span{ kRkLabel, sizeof kRkLabel } };
-            const const_byte_span ck_parts[1] = { const_byte_span{ kCkLabel, sizeof kCkLabel } };
-            hkdf_expand_32(prk, rk_parts, 1, cand_root);
-            hkdf_expand_32(prk, ck_parts, 1, cand_ck);
-            secure_zero(dh_out, sizeof dh_out);
-            secure_zero(prk, sizeof prk);
-            std::memcpy(cand_peer_pub, parsed.body.data + 4, 32);
-            cand_dh_gen    = dh_gen;
-            cand_recv_step = 0u;
-        } else if (dh_gen != dh_gen_recv_) {
-            secure_zero(cand_root, sizeof cand_root);
-            secure_zero(cand_ck, sizeof cand_ck);
+        }
+        if (!has_dh && dh_gen != dh_gen_recv_) {
             return Status::UnknownDhGeneration;
         }
 
-        if (msg_step < cand_recv_step) {
-            secure_zero(cand_root, sizeof cand_root);
-            secure_zero(cand_ck, sizeof cand_ck);
-            return Status::ReplayOrMissingKey;
-        }
-        const std::uint16_t skip = static_cast<std::uint16_t>(msg_step - cand_recv_step);
-        if (skip > kMaxSkipAdvance) {
-            secure_zero(cand_root, sizeof cand_root);
-            secure_zero(cand_ck, sizeof cand_ck);
-            return Status::SkipLimitExceeded;
-        }
+        const bool peer_stepping = has_dh && (dh_gen != dh_gen_recv_);
+        const int  max_attempts  = (peer_stepping && has_prev_dh_) ? 2 : 1;
 
-        SkippedKey staged[kMaxSkipAdvance] = {};
-        std::size_t staged_len = 0;
-        for (std::uint16_t s = cand_recv_step; s < msg_step; ++s) {
+        Status last_err = Status::AuthFailed;
+        for (int attempt = 0; attempt < max_attempts; ++attempt) {
+            const bool crossing = (attempt == 1);
+            std::uint8_t  cand_root[32];
+            std::uint8_t  cand_ck[32];
+            std::uint8_t  cand_peer_pub[32];
+            std::memcpy(cand_root,     crossing ? prev_root_key_ : root_key_, 32);
+            std::memcpy(cand_ck,       ck_recv_,     32);
+            std::memcpy(cand_peer_pub, peer_dh_pub_, 32);
+            std::uint8_t  cand_dh_gen    = dh_gen_recv_;
+            std::uint16_t cand_recv_step = recv_step_;
+
+            if (peer_stepping) {
+                const std::uint8_t* local_priv = crossing ? prev_dh_priv_ : dh_priv_;
+                std::uint8_t dh_out[32];
+                st = x25519_dh_checked(local_priv, parsed.body.data + 4, dh_out);
+                if (st != Status::Ok) {
+                    secure_zero(cand_root, sizeof cand_root);
+                    secure_zero(cand_ck, sizeof cand_ck);
+                    return st;
+                }
+                std::uint8_t prk[32];
+                hkdf_extract(cand_root, 32, dh_out, 32, prk);
+                static constexpr std::uint8_t kRkLabel[15] = {
+                    'k','e','s','t','r','e','l','-','v','1','-','d','h','r','k'
+                };
+                static constexpr std::uint8_t kCkLabel[15] = {
+                    'k','e','s','t','r','e','l','-','v','1','-','d','h','c','k'
+                };
+                const const_byte_span rk_parts[1] = { const_byte_span{ kRkLabel, sizeof kRkLabel } };
+                const const_byte_span ck_parts[1] = { const_byte_span{ kCkLabel, sizeof kCkLabel } };
+                hkdf_expand_32(prk, rk_parts, 1, cand_root);
+                hkdf_expand_32(prk, ck_parts, 1, cand_ck);
+                secure_zero(dh_out, sizeof dh_out);
+                secure_zero(prk, sizeof prk);
+                std::memcpy(cand_peer_pub, parsed.body.data + 4, 32);
+                cand_dh_gen    = dh_gen;
+                cand_recv_step = 0u;
+            }
+
+            if (msg_step < cand_recv_step) {
+                secure_zero(cand_root, sizeof cand_root);
+                secure_zero(cand_ck, sizeof cand_ck);
+                return Status::ReplayOrMissingKey;
+            }
+            const std::uint16_t skip = static_cast<std::uint16_t>(msg_step - cand_recv_step);
+            if (skip > kMaxSkipAdvance) {
+                secure_zero(cand_root, sizeof cand_root);
+                secure_zero(cand_ck, sizeof cand_ck);
+                return Status::SkipLimitExceeded;
+            }
+
+            SkippedKey staged[kMaxSkipAdvance] = {};
+            std::size_t staged_len = 0;
+            for (std::uint16_t s = cand_recv_step; s < msg_step; ++s) {
+                std::uint8_t next_ck[32];
+                std::uint8_t skipped_mk[32];
+                step_chain(cand_ck, next_ck, skipped_mk);
+                std::memcpy(cand_ck, next_ck, 32);
+                secure_zero(next_ck, sizeof next_ck);
+                staged[staged_len].used   = true;
+                staged[staged_len].dh_gen = cand_dh_gen;
+                staged[staged_len].step   = s;
+                std::memcpy(staged[staged_len].mk, skipped_mk, 32);
+                secure_zero(skipped_mk, sizeof skipped_mk);
+                ++staged_len;
+            }
+
             std::uint8_t next_ck[32];
-            std::uint8_t skipped_mk[32];
-            step_chain(cand_ck, next_ck, skipped_mk);
+            std::uint8_t mk[32];
+            step_chain(cand_ck, next_ck, mk);
             std::memcpy(cand_ck, next_ck, 32);
             secure_zero(next_ck, sizeof next_ck);
-            staged[staged_len].used   = true;
-            staged[staged_len].dh_gen = cand_dh_gen;
-            staged[staged_len].step   = s;
-            std::memcpy(staged[staged_len].mk, skipped_mk, 32);
-            secure_zero(skipped_mk, sizeof skipped_mk);
-            ++staged_len;
-        }
 
-        std::uint8_t next_ck[32];
-        std::uint8_t mk[32];
-        step_chain(cand_ck, next_ck, mk);
-        std::memcpy(cand_ck, next_ck, 32);
-        secure_zero(next_ck, sizeof next_ck);
+            std::size_t pt_len = 0;
+            st = aead_decrypt_detached(mk, nonce, const_byte_span{ aad, aad_len }, ct, pt_out, &pt_len);
+            secure_zero(mk, sizeof mk);
+            if (st != Status::Ok) {
+                secure_zero(cand_root, sizeof cand_root);
+                secure_zero(cand_ck, sizeof cand_ck);
+                for (std::size_t i = 0; i < staged_len; ++i) {
+                    secure_zero(staged[i].mk, sizeof staged[i].mk);
+                }
+                last_err = st;
+                continue;
+            }
 
-        std::size_t pt_len = 0;
-        st = aead_decrypt_detached(mk, nonce, const_byte_span{ aad, aad_len }, ct, pt_out, &pt_len);
-        secure_zero(mk, sizeof mk);
-        if (st != Status::Ok) {
+            // Commit authenticated state
+            if (crossing) {
+                // Canonical initiator-first root reconciliation so both peers
+                // converge to the exact same root key after a crossing DH step.
+                std::uint8_t ikm[64];
+                if (is_initiator_) {
+                    std::memcpy(ikm + 0,  root_key_, 32);
+                    std::memcpy(ikm + 32, cand_root, 32);
+                } else {
+                    std::memcpy(ikm + 0,  cand_root, 32);
+                    std::memcpy(ikm + 32, root_key_, 32);
+                }
+                std::uint8_t prk_cross[32];
+                hkdf_extract(prev_root_key_, 32, ikm, 64, prk_cross);
+                static constexpr std::uint8_t kCrossLabel[18] = {
+                    'k','e','s','t','r','e','l','-','v','1','-','d','h','c','r','o','s','s'
+                };
+                const const_byte_span cross_parts[1] = {
+                    const_byte_span{ kCrossLabel, sizeof kCrossLabel }
+                };
+                hkdf_expand_32(prk_cross, cross_parts, 1, root_key_);
+                secure_zero(ikm, sizeof ikm);
+                secure_zero(prk_cross, sizeof prk_cross);
+                secure_zero(prev_dh_priv_,  sizeof prev_dh_priv_);
+                secure_zero(prev_root_key_, sizeof prev_root_key_);
+                has_prev_dh_ = false;
+            } else {
+                std::memcpy(root_key_, cand_root, 32);
+                if (peer_stepping) {
+                    // Peer used our current dh_pub_ to derive this step!
+                    dh_send_acked_ = true;
+                    if (has_prev_dh_) {
+                        secure_zero(prev_dh_priv_,  sizeof prev_dh_priv_);
+                        secure_zero(prev_root_key_, sizeof prev_root_key_);
+                        has_prev_dh_ = false;
+                    }
+                }
+            }
+            std::memcpy(ck_recv_,     cand_ck,       32);
+            std::memcpy(peer_dh_pub_, cand_peer_pub, 32);
+            dh_gen_recv_ = cand_dh_gen;
+            recv_step_   = static_cast<std::uint16_t>(msg_step + 1u);
             secure_zero(cand_root, sizeof cand_root);
             secure_zero(cand_ck, sizeof cand_ck);
+
             for (std::size_t i = 0; i < staged_len; ++i) {
+                push_skipped(staged[i].dh_gen, staged[i].step, staged[i].mk);
                 secure_zero(staged[i].mk, sizeof staged[i].mk);
             }
-            return st;
+
+            hdr_out = parsed.header;
+            if (pt_len_out != nullptr) *pt_len_out = pt_len;
+            return Status::Ok;
         }
-
-        // Commit authenticated state
-        std::memcpy(root_key_,    cand_root,     32);
-        std::memcpy(ck_recv_,     cand_ck,       32);
-        std::memcpy(peer_dh_pub_, cand_peer_pub, 32);
-        dh_gen_recv_ = cand_dh_gen;
-        recv_step_   = static_cast<std::uint16_t>(msg_step + 1u);
-        secure_zero(cand_root, sizeof cand_root);
-        secure_zero(cand_ck, sizeof cand_ck);
-
-        for (std::size_t i = 0; i < staged_len; ++i) {
-            push_skipped(staged[i].dh_gen, staged[i].step, staged[i].mk);
-            secure_zero(staged[i].mk, sizeof staged[i].mk);
-        }
-
-        hdr_out = parsed.header;
-        if (pt_len_out != nullptr) *pt_len_out = pt_len;
-        return Status::Ok;
+        return last_err;
     }
 
+    // Build an authenticated ACK_RECEIPT frame. Enforces strictly monotonic
+    // (epoch, seq) across calls so the session-long ack_key_send_ can never
+    // reuse a ChaCha20-Poly1305 (key, nonce) pair.
     Status build_ack_receipt(std::uint16_t epoch,
                              std::uint32_t seq,
                              std::uint16_t acked_epoch,
@@ -513,9 +656,17 @@ public:
                              std::uint8_t  hops_observed,
                              std::uint8_t  ack_hop_budget,
                              byte_span     out,
-                             std::size_t*  out_len) const noexcept {
+                             std::size_t*  out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_) return Status::InvalidHandshakeState;
+        if (has_last_ack_tx_) {
+            const bool strictly_newer =
+                (epoch > last_ack_epoch_) ||
+                (epoch == last_ack_epoch_ && seq > last_ack_seq_);
+            if (!strictly_newer) {
+                return Status::ReplayOrMissingKey;
+            }
+        }
         const std::size_t total = kHeaderLen + 10u + kAeadTagLen;
         if (total > kMaxLoraFrameLen || out.data == nullptr || total > out.size) {
             return Status::FrameTooLarge;
@@ -564,11 +715,14 @@ public:
             byte_span{ out.data + kHeaderLen, out.size - kHeaderLen },
             &ct_len);
         if (st != Status::Ok) return st;
+        has_last_ack_tx_ = true;
+        last_ack_epoch_  = epoch;
+        last_ack_seq_    = seq;
         if (out_len != nullptr) *out_len = kHeaderLen + ct_len;
         return Status::Ok;
     }
 
-    Status verify_ack_receipt(const_byte_span frame, VerifiedAck& out) const noexcept {
+    Status verify_ack_receipt(const_byte_span frame, VerifiedAck& out) noexcept {
         if (!initialized_) return Status::InvalidHandshakeState;
         Frame parsed{};
         Status st = decode_frame(frame, parsed, kMaxLoraFrameLen);
@@ -609,6 +763,16 @@ public:
         out.acked_seq     = read_le32(pt + 2);
         out.status_code   = pt[6];
         out.hops_observed = pt[7];
+        // If peer ACKed a frame sent in our current stepped DH generation, we
+        // no longer need to repeat dh_pub_ on subsequent frames of this gen.
+        if (!dh_send_acked_) {
+            const bool acked_current_gen =
+                (out.acked_epoch > dh_step_epoch_) ||
+                (out.acked_epoch == dh_step_epoch_ && out.acked_seq >= dh_step_seq_);
+            if (acked_current_gen) {
+                dh_send_acked_ = true;
+            }
+        }
         return Status::Ok;
     }
 
@@ -683,6 +847,15 @@ private:
     std::uint8_t  dh_priv_[32]        = {};
     std::uint8_t  dh_pub_[32]         = {};
     std::uint8_t  peer_dh_pub_[32]    = {};
+    bool          has_prev_dh_        = false;
+    std::uint8_t  prev_dh_priv_[32]   = {};
+    std::uint8_t  prev_root_key_[32]  = {};
+    bool          dh_send_acked_      = true;
+    std::uint16_t dh_step_epoch_      = 0u;
+    std::uint32_t dh_step_seq_        = 0u;
+    bool          has_last_ack_tx_    = false;
+    std::uint16_t last_ack_epoch_     = 0u;
+    std::uint32_t last_ack_seq_       = 0u;
     std::uint8_t  dh_gen_send_        = 0;
     std::uint8_t  dh_gen_recv_        = 0;
     std::uint16_t send_step_          = 0;

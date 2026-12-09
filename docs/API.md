@@ -481,13 +481,14 @@ No dependencies; safe to include anywhere.
 
 | Symbol | Purpose |
 |---|---|
-| `enum class meshy::Protocol`            | `Unknown`, `Meshtastic`, `MeshCore`. `to_string(Protocol)` gives the name. |
+| `enum class meshy::Protocol`            | `Unknown`, `Meshtastic`, `MeshCore`, `Kestrel`. `to_string(Protocol)` gives the name. |
 | `meshy::kSyncWordMeshtastic = 0x2B`     | The LoRa sync word of Meshtastic networks; equal to `MESH_SYNC_WORD` |
 | `meshy::kSyncWordMeshCore = 0x12`       | The LoRa sync word of MeshCore networks; equal to `meshy::meshcore::kLoRaSyncWord` |
+| `meshy::kSyncWordKestrel = 0x56`        | The LoRa sync word of Kestrel v1 networks (SX126x register `0x5464`); equal to `meshy::kestrel::kLoRaSyncWord` |
 | `meshy::protocol_for_sync_word(sw)`     | The protocol whose networks use that sync word, or `Unknown` |
 | `meshy::sync_word_for(protocol, &out)`  | The reverse; false for `Unknown` |
 | `meshy::TaggedBytes<P>`                 | A view (pointer and length, no copy) of one frame's bytes, with the protocol in the type. `data()`, `size()`, `empty()`. |
-| `meshy::MeshtasticBytes`, `meshy::MeshCoreBytes` | The two tags. Neither converts to the other, to a pointer, or from a pointer and length. |
+| `meshy::MeshtasticBytes`, `meshy::MeshCoreBytes`, `meshy::KestrelBytes` | The three tags. None converts to another, to a pointer, or from a pointer and length. |
 | `TaggedBytes<P>::assume(data, size)`    | Make a tag yourself, for bytes whose protocol you know some other way (a frame you built, a test fixture). The name is the point: it is what to search for when a frame reached the wrong decoder. |
 
 ### `identify.h`
@@ -497,13 +498,13 @@ No dependencies; safe to include anywhere.
 | `meshy::identify(raw, len, sync_word)` | Identify a frame that came off a radio set to `sync_word`. The answer is the sync word's. Use this whenever the bytes came from a radio. |
 | `meshy::identify(raw, len)`            | Identify from the bytes alone. Names a protocol only when exactly one protocol's framing accepts them. |
 | `class meshy::Identified`              | The result. Holds a view of the bytes, not a copy. |
-| `Identified::protocol()`               | `Meshtastic`, `MeshCore`, or `Unknown` (nothing fits, both fit and no sync word decided, or the sync word belongs to neither) |
+| `Identified::protocol()`               | `Meshtastic`, `MeshCore`, `Kestrel`, or `Unknown` (nothing fits, multiple fit and no sync word decided, or the sync word belongs to none) |
 | `Identified::basis()`                  | `Basis::SyncWord`, `Basis::Structure` or `Basis::None`: what the answer rests on |
-| `Identified::fits_meshtastic()`, `fits_meshcore()` | Whether each protocol's frame parser accepts the bytes, whatever `protocol()` says |
-| `Identified::ambiguous()`              | Both fit and nothing decided between them |
+| `Identified::fits_meshtastic()`, `fits_meshcore()`, `fits_kestrel()` | Whether each protocol's frame parser accepts the bytes, whatever `protocol()` says |
+| `Identified::ambiguous()`              | Two or more protocols fit and nothing decided between them |
 | `Identified::well_formed()`            | The frame parser of `protocol()` accepts the bytes. Can be false with a sync word: a damaged frame, or another system on the same sync word. |
-| `Identified::meshtastic()`, `meshcore()` | Pointer to the frame tagged for that protocol, or null if it was identified as anything else |
-| `meshy::dispatch(identified, on_meshtastic, on_meshcore, on_unknown)` | Calls exactly one of the three, with `MeshtasticBytes`, `MeshCoreBytes`, or the `Identified` itself |
+| `Identified::meshtastic()`, `meshcore()`, `kestrel()` | Pointer to the frame tagged for that protocol, or null if it was identified as anything else |
+| `meshy::dispatch(identified, on_meshtastic, on_meshcore, on_kestrel, on_unknown)` | Calls exactly one of the four, with `MeshtasticBytes`, `MeshCoreBytes`, `KestrelBytes`, or the `Identified` itself (a 3-handler overload without `on_kestrel` also remains for existing callers) |
 
 How sure the answer is. Neither protocol puts its name in a frame; the LoRa
 sync word is what separates them on the air, and a radio delivers only
@@ -556,10 +557,13 @@ Enumerators (`REGION_US`, `PORT_TEXT_MESSAGE`) and macros
 
 ### `protocols.h`
 
-Includes `protocol.h`, `meshtastic/meshtastic.h`, `meshcore/meshcore.h`
-and `identify.h`. Identifying frames and decoding either envelope needs no
-compiled library. Anything on the MeshCore side that touches crypto needs
-that side's implementation linked in; see [meshcore/API.md](meshcore/API.md).
+Includes `protocol.h`, `meshtastic/meshtastic.h`, `meshcore/meshcore.h`,
+`kestrel/kestrel.h`, and `identify.h`. Identifying frames and decoding any
+protocol's wire envelope needs no compiled library. Anything on the MeshCore
+or Kestrel side that touches crypto needs that side's implementation linked
+in (`meshy::meshcore`, `meshy::kestrel`). For Kestrel v1 wire and crypto
+specifications see <https://github.com/kitchensinklabs/kestrel>
+(RFC-0001..RFC-0006).
 
 ---
 

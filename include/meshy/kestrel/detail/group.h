@@ -171,7 +171,12 @@ public:
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             secure_zero(chains_[i].chain_key, sizeof chains_[i].chain_key);
             chains_[i].used = false;
+            sym_replay_[i]  = SymReplaySlot{};
         }
+        has_last_tx_     = false;
+        last_tx_epoch_   = 0u;
+        last_tx_seq_     = 0u;
+        sym_replay_tick_ = 0u;
     }
 
     Status init(const std::uint8_t  group_id[32],
@@ -225,6 +230,10 @@ public:
         return false;
     }
 
+    // Encrypt (and in Mode A, Ed25519-sign) a GROUP_DATA frame into `out`.
+    // Enforces strictly monotonic (epoch, seq) across sends so Mode B (and Mode A)
+    // can never reuse a ChaCha20-Poly1305 (key, nonce) pair. Callers MUST persist
+    // and increment `epoch` across reboots before resetting `seq` to 1.
     Status encrypt_group(const NodeIdentity& sender,
                          std::uint16_t       epoch,
                          std::uint32_t       seq,
@@ -234,6 +243,14 @@ public:
                          byte_span           out,
                          std::size_t*        out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
+        if (has_last_tx_) {
+            const bool strictly_newer =
+                (epoch > last_tx_epoch_) ||
+                (epoch == last_tx_epoch_ && seq > last_tx_seq_);
+            if (!strictly_newer) {
+                return Status::ReplayOrMissingKey;
+            }
+        }
         Status st = detail::check_group_allowed_port(cbor_payload);
         if (st != Status::Ok) return st;
 
@@ -270,9 +287,11 @@ public:
         build_nonce(kDomainGroupData, kDirGroupOrLink, epoch, seq, nonce);
 
         std::uint8_t mk[32];
+        SenderChain* mode_a_slot = nullptr;
+        std::uint8_t next_ck[32] = {};
         if (mode_ == GroupMode::SignedSenderKeys) {
-            SenderChain* slot = find_chain_mut(sender.node_id);
-            if (slot == nullptr) return Status::MissingSenderChain;
+            mode_a_slot = find_chain_mut(sender.node_id);
+            if (mode_a_slot == nullptr) return Status::MissingSenderChain;
 
             static constexpr std::uint8_t kMkLabel[17] = {
                 'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','m','k'
@@ -289,15 +308,12 @@ public:
                 const_byte_span{ ep_le, 2 },
                 const_byte_span{ sq_le, 4 },
             };
-            hkdf_expand_32(slot->chain_key, mk_parts, 3, mk);
+            hkdf_expand_32(mode_a_slot->chain_key, mk_parts, 3, mk);
 
-            std::uint8_t next_ck[32];
             const const_byte_span ck_parts[1] = {
                 const_byte_span{ kCkLabel, sizeof kCkLabel },
             };
-            hkdf_expand_32(slot->chain_key, ck_parts, 1, next_ck);
-            std::memcpy(slot->chain_key, next_ck, 32);
-            secure_zero(next_ck, sizeof next_ck);
+            hkdf_expand_32(mode_a_slot->chain_key, ck_parts, 1, next_ck);
         } else {
             if (!has_group_secret_) return Status::InvalidArgument;
             static constexpr std::uint8_t kSymLabel[17] = {
@@ -319,7 +335,10 @@ public:
             byte_span{ out.data + kHeaderLen, out.size - kHeaderLen },
             &ct_len);
         secure_zero(mk, sizeof mk);
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) {
+            secure_zero(next_ck, sizeof next_ck);
+            return st;
+        }
 
         if (mode_ == GroupMode::SignedSenderKeys) {
             static constexpr std::uint8_t kSigLabel[18] = {
@@ -327,7 +346,10 @@ public:
             };
             std::uint8_t sig_in[18 + 20 + 32 + 255];
             const std::size_t sig_in_len = 18u + 20u + 32u + ct_len;
-            if (sig_in_len > sizeof sig_in) return Status::FrameTooLarge;
+            if (sig_in_len > sizeof sig_in) {
+                secure_zero(next_ck, sizeof next_ck);
+                return Status::FrameTooLarge;
+            }
             std::memcpy(sig_in + 0,  kSigLabel, 18);
             std::memcpy(sig_in + 18, imm_hdr.data, kImmutableHeaderLen);
             std::memcpy(sig_in + 38, group_id_, 32);
@@ -335,12 +357,20 @@ public:
 
             std::uint8_t sig[64];
             st = sender.sign(const_byte_span{ sig_in, sig_in_len }, sig);
-            if (st != Status::Ok) return st;
+            if (st != Status::Ok) {
+                secure_zero(next_ck, sizeof next_ck);
+                return st;
+            }
             std::memcpy(out.data + kHeaderLen + ct_len, sig, 64);
+            std::memcpy(mode_a_slot->chain_key, next_ck, 32);
+            secure_zero(next_ck, sizeof next_ck);
             if (out_len != nullptr) *out_len = kHeaderLen + ct_len + 64u;
         } else {
             if (out_len != nullptr) *out_len = kHeaderLen + ct_len;
         }
+        has_last_tx_   = true;
+        last_tx_epoch_ = epoch;
+        last_tx_seq_   = seq;
         return Status::Ok;
     }
 
@@ -446,6 +476,9 @@ public:
             signed_flag = true;
         } else {
             if (!has_group_secret_) return Status::InvalidArgument;
+            if (is_sym_replay(parsed.header.src_id, parsed.header.epoch, parsed.header.seq)) {
+                return Status::ReplayOrMissingKey;
+            }
             static constexpr std::uint8_t kSymLabel[17] = {
                 'k','e','s','t','r','e','l','-','v','1','-','s','y','m','g','r','p'
             };
@@ -472,6 +505,10 @@ public:
             return st;
         }
 
+        if (mode_ == GroupMode::SymmetricGroup) {
+            record_sym_seen(parsed.header.src_id, parsed.header.epoch, parsed.header.seq);
+        }
+
         res_out.header              = parsed.header;
         res_out.plaintext_len       = pt_len;
         res_out.individually_signed = signed_flag;
@@ -485,6 +522,74 @@ private:
         std::uint8_t chain_key[32] = {};
     };
 
+    struct SymReplaySlot {
+        bool          used         = false;
+        std::uint8_t  sender_id[8] = {};
+        std::uint16_t last_epoch   = 0u;
+        std::uint32_t max_seq      = 0u;
+        std::uint64_t bitmap       = 0u;
+        std::uint64_t lru_tick     = 0u;
+    };
+
+    bool is_sym_replay(const std::uint8_t sender_id[8],
+                       std::uint16_t      epoch,
+                       std::uint32_t      seq) const noexcept {
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            const SymReplaySlot& s = sym_replay_[i];
+            if (!s.used || !ct_equal(s.sender_id, sender_id, 8)) continue;
+            if (epoch < s.last_epoch) return true;
+            if (epoch > s.last_epoch) return false;
+            if (seq > s.max_seq) return false;
+            const std::uint32_t diff = s.max_seq - seq;
+            if (diff >= 64u) return true;
+            return ((s.bitmap >> diff) & 1u) != 0u;
+        }
+        return false;
+    }
+
+    void record_sym_seen(const std::uint8_t sender_id[8],
+                         std::uint16_t      epoch,
+                         std::uint32_t      seq) noexcept {
+        ++sym_replay_tick_;
+        std::size_t free_idx = MaxMembers;
+        std::size_t lru_idx  = 0u;
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            SymReplaySlot& s = sym_replay_[i];
+            if (s.used && ct_equal(s.sender_id, sender_id, 8)) {
+                if (epoch > s.last_epoch) {
+                    s.last_epoch = epoch;
+                    s.max_seq    = seq;
+                    s.bitmap     = 1u;
+                } else if (epoch == s.last_epoch) {
+                    if (seq > s.max_seq) {
+                        const std::uint32_t shift = seq - s.max_seq;
+                        s.bitmap  = (shift >= 64u) ? 1u : ((s.bitmap << shift) | 1u);
+                        s.max_seq = seq;
+                    } else {
+                        const std::uint32_t diff = s.max_seq - seq;
+                        if (diff < 64u) {
+                            s.bitmap |= (std::uint64_t{1} << diff);
+                        }
+                    }
+                }
+                s.lru_tick = sym_replay_tick_;
+                return;
+            }
+            if (!s.used && free_idx == MaxMembers) free_idx = i;
+            if (s.used && sym_replay_[lru_idx].used && s.lru_tick < sym_replay_[lru_idx].lru_tick) {
+                lru_idx = i;
+            }
+        }
+        const std::size_t target = (free_idx < MaxMembers) ? free_idx : lru_idx;
+        SymReplaySlot& dst = sym_replay_[target];
+        dst.used       = true;
+        std::memcpy(dst.sender_id, sender_id, 8);
+        dst.last_epoch = epoch;
+        dst.max_seq    = seq;
+        dst.bitmap     = 1u;
+        dst.lru_tick   = sym_replay_tick_;
+    }
+
     SenderChain* find_chain_mut(const std::uint8_t sender_id[8]) noexcept {
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             if (chains_[i].used && ct_equal(chains_[i].sender_id, sender_id, 8)) {
@@ -494,12 +599,17 @@ private:
         return nullptr;
     }
 
-    std::uint8_t group_id_[32]     = {};
-    std::uint8_t group_tag_[4]     = {};
-    GroupMode    mode_             = GroupMode::SignedSenderKeys;
-    bool         has_group_secret_ = false;
-    std::uint8_t group_secret_[32] = {};
-    SenderChain  chains_[MaxMembers] = {};
+    std::uint8_t  group_id_[32]            = {};
+    std::uint8_t  group_tag_[4]            = {};
+    GroupMode     mode_                    = GroupMode::SignedSenderKeys;
+    bool          has_group_secret_        = false;
+    std::uint8_t  group_secret_[32]        = {};
+    SenderChain   chains_[MaxMembers]      = {};
+    bool          has_last_tx_             = false;
+    std::uint16_t last_tx_epoch_           = 0u;
+    std::uint32_t last_tx_seq_             = 0u;
+    SymReplaySlot sym_replay_[MaxMembers]  = {};
+    std::uint64_t sym_replay_tick_         = 0u;
 };
 
 }  // namespace meshy::kestrel
