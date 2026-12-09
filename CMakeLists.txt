@@ -229,7 +229,8 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     endif()
 
     if(MESHY_BUILD_EXAMPLES)
-        foreach(ex 01_decode_frame 02_build_text_broadcast 03_session_round_trip 04_relay)
+        foreach(ex 01_decode_frame 02_build_text_broadcast 03_session_round_trip 04_relay
+                   05_two_protocols)
             add_executable(${ex} examples/${ex}.cpp)
             target_link_libraries(${ex} PRIVATE meshy)
         endforeach()

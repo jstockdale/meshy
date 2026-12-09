@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// meshy/identify.h — work out which protocol a received frame belongs to.
+//
+//   meshy::Identified f = meshy::identify(raw, len, radio_sync_word);
+//
+//   if (const meshy::MeshtasticBytes* m = f.meshtastic()) {
+//       session.processRx(*m, rssi, snr, &rx);
+//   } else if (const meshy::MeshCoreBytes* c = f.meshcore()) {
+//       meshy::meshcore::Frame frame;
+//       meshy::meshcore::decode_frame(*c, frame);
+//   }
+//
+// or, with one handler per outcome:
+//
+//   meshy::dispatch(f,
+//       [&](meshy::MeshtasticBytes m) { session.processRx(m, rssi, snr, &rx); },
+//       [&](meshy::MeshCoreBytes c)   { meshy::meshcore::decode_frame(c, frame); },
+//       [&](const meshy::Identified&) { /* neither, or cannot tell */ });
+//
+// How sure the answer is
+// ----------------------
+// Neither protocol puts its name in a frame. What separates them on the
+// air is the LoRa sync word (meshy/protocol.h): a radio delivers only
+// frames sent with the sync word it is set to. So:
+//
+//   identify(raw, len, sync_word)   the answer is the sync word's, and is
+//                                   as reliable as the caller's knowledge
+//                                   of how the radio was set. Use this one
+//                                   whenever the bytes came off a radio.
+//
+//   identify(raw, len)              for bytes that arrive with no such
+//                                   context (a log file, a capture). It
+//                                   reports which protocols' framing the
+//                                   bytes satisfy, and names a protocol
+//                                   only when exactly one does.
+//
+// The second form often cannot tell, and says so. A Meshtastic-compatible
+// frame is a 16-byte header and a payload with no fixed values, so any 16
+// to 255 bytes satisfy it, including every MeshCore frame that long. It is
+// decisive in two directions only: a frame under 16 bytes can only be
+// MeshCore, and a frame whose first byte has either of its top two bits
+// set cannot be (those bits are MeshCore's payload version, which must be
+// zero), which covers every Meshtastic broadcast, since a broadcast begins
+// 0xFF. When it cannot tell, protocol() is Unknown and ambiguous() is
+// true: ask the radio, or try each protocol's decoder and see which one's
+// authentication succeeds.
+//
+// "Fits" is not "valid". fits_meshtastic() and fits_meshcore() say that
+// the protocol's frame parser accepts the bytes. Whether the payload
+// decrypts and authenticates is for that protocol's receive path to say.
+
+#ifndef MESHY_IDENTIFY_H
+#define MESHY_IDENTIFY_H
+
+#include "protocol.h"
+#include "meshy_packet.h"               // meshParsePacket
+#include "meshcore/detail/radio.h"      // meshy::meshcore::decode_frame, plain and tagged
+
+#include <cstddef>
+#include <cstdint>
+
+namespace meshy {
+
+// What identify() based its answer on.
+enum class Basis : std::uint8_t {
+    None      = 0,   // no answer: nothing fits, or more than one protocol does
+    Structure = 1,   // exactly one protocol's framing accepts the bytes
+    SyncWord  = 2,   // the caller said which network the radio was set to
+};
+
+constexpr const char* to_string(Basis b) noexcept {
+    switch (b) {
+        case Basis::None:      return "None";
+        case Basis::Structure: return "Structure";
+        case Basis::SyncWord:  return "SyncWord";
+    }
+    return "None";
+}
+
+// The result of identify(): the frame's bytes, the protocol they were
+// identified as, and what that rests on. Holds a view of the bytes, not a
+// copy; the buffer must outlive it.
+class Identified {
+public:
+    constexpr Identified() noexcept = default;
+
+    // The protocol the frame was identified as. Unknown when nothing fits,
+    // when both protocols fit and no sync word was given, or when the sync
+    // word given belongs to neither.
+    constexpr Protocol protocol() const noexcept { return protocol_; }
+    constexpr Basis    basis()    const noexcept { return basis_; }
+
+    // Whether each protocol's frame parser accepts these bytes. Reported
+    // whatever protocol() says.
+    constexpr bool fits_meshtastic() const noexcept { return fits_meshtastic_; }
+    constexpr bool fits_meshcore()   const noexcept { return fits_meshcore_; }
+
+    // True when the bytes satisfy both protocols and nothing else decided
+    // between them.
+    constexpr bool ambiguous() const noexcept {
+        return basis_ == Basis::None && fits_meshtastic_ && fits_meshcore_;
+    }
+
+    // True when the frame parser of protocol() accepts the bytes. With a
+    // sync word this can be false: the radio says MeshCore and the bytes
+    // are not a MeshCore frame, which is a damaged frame or another system
+    // using the same sync word.
+    constexpr bool well_formed() const noexcept {
+        return protocol_ == Protocol::Meshtastic ? fits_meshtastic_
+             : protocol_ == Protocol::MeshCore   ? fits_meshcore_
+             :                                     false;
+    }
+
+    // The frame, tagged, for the protocol it was identified as; null for
+    // any other. The tag follows protocol(), not well_formed(): a frame the
+    // radio says is MeshCore goes to the MeshCore decoder, which is the one
+    // to reject it if it is malformed.
+    constexpr const MeshtasticBytes* meshtastic() const noexcept {
+        return protocol_ == Protocol::Meshtastic ? &meshtastic_ : nullptr;
+    }
+    constexpr const MeshCoreBytes* meshcore() const noexcept {
+        return protocol_ == Protocol::MeshCore ? &meshcore_ : nullptr;
+    }
+
+    // The bytes that were looked at.
+    constexpr const std::uint8_t* data() const noexcept { return data_; }
+    constexpr std::size_t         size() const noexcept { return size_; }
+
+private:
+    friend Identified identify(const std::uint8_t* raw, std::size_t len) noexcept;
+    friend Identified identify(const std::uint8_t* raw, std::size_t len, std::uint8_t sync_word) noexcept;
+
+    Protocol            protocol_ = Protocol::Unknown;
+    Basis               basis_    = Basis::None;
+    bool                fits_meshtastic_ = false;
+    bool                fits_meshcore_   = false;
+    const std::uint8_t* data_ = nullptr;
+    std::size_t         size_ = 0;
+    MeshtasticBytes     meshtastic_;
+    MeshCoreBytes       meshcore_;
+};
+
+namespace detail {
+
+// Whether each protocol's own frame parser accepts the bytes. Asking the
+// parsers, instead of restating their rules here, keeps this in step with
+// them.
+inline bool fitsMeshtastic(const std::uint8_t* raw, std::size_t len) noexcept {
+    MeshRxPacket scratch;
+    return meshParsePacket(raw, len, &scratch);
+}
+
+inline bool fitsMeshCore(const std::uint8_t* raw, std::size_t len) noexcept {
+    if (raw == nullptr) return false;
+    meshcore::Frame scratch;
+    return meshcore::decode_frame(meshcore::const_byte_span{ raw, len }, scratch) == meshcore::Status::Ok;
+}
+
+} // namespace detail
+
+// Identify a frame from its bytes alone. See "How sure the answer is" at
+// the top of this file: this names a protocol only when exactly one fits.
+inline Identified identify(const std::uint8_t* raw, std::size_t len) noexcept {
+    Identified out;
+    if (raw == nullptr) len = 0;
+    out.data_ = raw;
+    out.size_ = len;
+    out.meshtastic_ = MeshtasticBytes::assume(raw, len);
+    out.meshcore_   = MeshCoreBytes::assume(raw, len);
+    out.fits_meshtastic_ = detail::fitsMeshtastic(raw, len);
+    out.fits_meshcore_   = detail::fitsMeshCore(raw, len);
+    if (out.fits_meshtastic_ != out.fits_meshcore_) {
+        out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic : Protocol::MeshCore;
+        out.basis_    = Basis::Structure;
+    }
+    return out;
+}
+
+// Identify a frame that came off a radio set to `sync_word`. The answer is
+// the sync word's (meshy/protocol.h). The bytes are still checked against
+// both framings, so well_formed() can say whether they are a frame of that
+// protocol at all.
+//
+// A sync word that belongs to neither protocol gives Protocol::Unknown: the
+// radio was not listening to either network, and the bytes are not looked
+// to for a second opinion.
+inline Identified identify(const std::uint8_t* raw, std::size_t len, std::uint8_t sync_word) noexcept {
+    Identified out = identify(raw, len);
+    out.protocol_ = protocol_for_sync_word(sync_word);
+    out.basis_    = (out.protocol_ == Protocol::Unknown) ? Basis::None : Basis::SyncWord;
+    return out;
+}
+
+// Call the handler for the protocol the frame was identified as, with the
+// frame tagged for it, or `on_unknown` with the Identified itself when it
+// was not identified. Exactly one handler runs.
+template <class OnMeshtastic, class OnMeshCore, class OnUnknown>
+inline void dispatch(const Identified& frame,
+                     OnMeshtastic&& on_meshtastic,
+                     OnMeshCore&&   on_meshcore,
+                     OnUnknown&&    on_unknown) {
+    if (const MeshtasticBytes* m = frame.meshtastic()) {
+        on_meshtastic(*m);
+    } else if (const MeshCoreBytes* c = frame.meshcore()) {
+        on_meshcore(*c);
+    } else {
+        on_unknown(frame);
+    }
+}
+
+} // namespace meshy
+
+#endif // MESHY_IDENTIFY_H

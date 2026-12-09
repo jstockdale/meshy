@@ -20,6 +20,7 @@
 // an ESP32, feeding them JSON parsed from flash.
 
 #include <meshy/meshy.h>
+#include <meshy/protocols.h>
 
 #include <nlohmann/json.hpp>
 
@@ -2957,6 +2958,109 @@ static void runSecurityFindings(const json& j, Stats& stats) {
     }
 }
 
+// ---------- protocol_identification -----------------------------------------
+//
+// meshy::identify() and meshy::dispatch() (include/meshy/identify.h): which
+// protocol a frame is identified as, on what basis, which framings the
+// bytes satisfy, which handler runs, and what the protocol's own parser
+// then makes of the frame. Every field required.
+
+static void runProtocolIdentification(const json& j, Stats& stats) {
+    for (const auto& v : j.at("vectors")) {
+        std::string tag = "protocol_identification:" + v.at("name").get<std::string>();
+        auto run_one = [&]() {
+            auto frame   = hexDecode(v.at("frame_hex").get<std::string>());
+            bool use_sw  = v.at("use_sync_word").get<bool>();
+            uint8_t sw   = v.at("sync_word").get<uint8_t>();
+            std::string exp_proto    = v.at("expected_protocol").get<std::string>();
+            std::string exp_basis    = v.at("expected_basis").get<std::string>();
+            bool exp_fits_mt         = v.at("expected_fits_meshtastic").get<bool>();
+            bool exp_fits_mc         = v.at("expected_fits_meshcore").get<bool>();
+            bool exp_ambiguous       = v.at("expected_ambiguous").get<bool>();
+            bool exp_well_formed     = v.at("expected_well_formed").get<bool>();
+            std::string exp_dispatch = v.at("expected_dispatch").get<std::string>();
+            long long exp_from       = v.at("expected_meshtastic_from").get<long long>();
+            long long exp_id         = v.at("expected_meshtastic_id").get<long long>();
+            int exp_mc_type          = v.at("expected_meshcore_payload_type").get<int>();
+            long long exp_mt_plen    = v.at("expected_meshtastic_payload_len").get<long long>();
+            long long exp_mc_plen    = v.at("expected_meshcore_payload_len").get<long long>();
+
+            const uint8_t* data = frame.empty() ? nullptr : frame.data();
+            meshy::Identified id = use_sw ? meshy::identify(data, frame.size(), sw)
+                                          : meshy::identify(data, frame.size());
+
+            CHECK(exp_proto == meshy::to_string(id.protocol()),
+                  std::string("identified as ") + meshy::to_string(id.protocol()) + ", expected " + exp_proto);
+            CHECK(exp_basis == meshy::to_string(id.basis()),
+                  std::string("basis ") + meshy::to_string(id.basis()) + ", expected " + exp_basis);
+            CHECK(id.fits_meshtastic() == exp_fits_mt, "fits_meshtastic mismatch");
+            CHECK(id.fits_meshcore() == exp_fits_mc, "fits_meshcore mismatch");
+            CHECK(id.ambiguous() == exp_ambiguous, "ambiguous mismatch");
+            CHECK(id.well_formed() == exp_well_formed, "well_formed mismatch");
+            CHECK(id.size() == frame.size() && id.data() == data, "Identified does not view the bytes it was given");
+
+            // The tagged views exist for the identified protocol and for no other.
+            CHECK((id.meshtastic() != nullptr) == (id.protocol() == meshy::Protocol::Meshtastic),
+                  "meshtastic() view does not follow protocol()");
+            CHECK((id.meshcore() != nullptr) == (id.protocol() == meshy::Protocol::MeshCore),
+                  "meshcore() view does not follow protocol()");
+            if (id.meshtastic() != nullptr) {
+                CHECK(id.meshtastic()->data() == data && id.meshtastic()->size() == frame.size(), "tagged view is not the frame");
+            }
+            if (id.meshcore() != nullptr) {
+                CHECK(id.meshcore()->data() == data && id.meshcore()->size() == frame.size(), "tagged view is not the frame");
+            }
+
+            // dispatch() runs exactly one handler, and each handler gets the
+            // frame under its own protocol's tag.
+            int ran_mt = 0, ran_mc = 0, ran_unknown = 0;
+            long long got_from = -1, got_id = -1, got_mt_plen = -1, got_mc_plen = -1;
+            int got_mc_type = -1;
+            meshy::dispatch(id,
+                [&](meshy::MeshtasticBytes b) {
+                    ++ran_mt;
+                    MeshRxPacket p{};
+                    if (meshParsePacket(b, &p)) {
+                        got_from = p.from; got_id = p.id; got_mt_plen = static_cast<long long>(p.payload_len);
+                    }
+                },
+                [&](meshy::MeshCoreBytes b) {
+                    ++ran_mc;
+                    meshy::meshcore::Frame f;
+                    if (meshy::meshcore::decode_frame(b, f) == meshy::meshcore::Status::Ok) {
+                        got_mc_type = f.payload_type; got_mc_plen = static_cast<long long>(f.payload.size);
+                    }
+                },
+                [&](const meshy::Identified& u) {
+                    ++ran_unknown;
+                    if (u.protocol() != meshy::Protocol::Unknown) ran_unknown += 100;   // must only see unidentified frames
+                });
+            CHECK(ran_mt + ran_mc + ran_unknown == 1, "dispatch did not run exactly one handler");
+            std::string ran = ran_mt ? "meshtastic" : ran_mc ? "meshcore" : "unknown";
+            CHECK(ran == exp_dispatch, "dispatch ran the " + ran + " handler, expected " + exp_dispatch);
+            CHECK(got_from == exp_from, "Meshtastic parser's sender mismatch: " + std::to_string(got_from));
+            CHECK(got_id == exp_id, "Meshtastic parser's packet id mismatch: " + std::to_string(got_id));
+            CHECK(got_mc_type == exp_mc_type, "MeshCore decoder's payload type mismatch: " + std::to_string(got_mc_type));
+            CHECK(got_mt_plen == exp_mt_plen, "Meshtastic parser's payload length mismatch: " + std::to_string(got_mt_plen));
+            CHECK(got_mc_plen == exp_mc_plen, "MeshCore decoder's payload length mismatch: " + std::to_string(got_mc_plen));
+
+            // The sync word helpers agree with what identify() did with it.
+            if (use_sw) {
+                CHECK(meshy::protocol_for_sync_word(sw) == id.protocol(), "protocol_for_sync_word disagrees with identify");
+                uint8_t back = 0;
+                if (meshy::sync_word_for(id.protocol(), &back)) {
+                    CHECK(back == sw, "sync_word_for does not give the sync word back");
+                } else {
+                    CHECK(id.protocol() == meshy::Protocol::Unknown, "sync_word_for failed for a known protocol");
+                }
+            }
+
+            ok(tag); ++stats.passed;
+        };
+        run_one();
+    }
+}
+
 // ---------- dispatcher -------------------------------------------------------
 
 // Run the handler for one vector file, given its file name and parsed JSON.
@@ -2985,6 +3089,7 @@ static void dispatchVectors(const std::string& name, const json& j, Stats& stats
     else if (name == "audit_findings.json")       runAuditFindings(j, stats);
     else if (name == "validation_findings.json")  runValidationFindings(j, stats);
     else if (name == "security_findings.json")    runSecurityFindings(j, stats);
+    else if (name == "protocol_identification.json") runProtocolIdentification(j, stats);
     else {
         // No handler means the vectors in this file were never checked.
         // That is a failure, not something to skip past.

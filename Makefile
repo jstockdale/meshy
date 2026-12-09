@@ -14,11 +14,14 @@ LDLIBS   ?= -lmbedtls -lmbedcrypto -lmbedx509
 
 TESTS_BIN := tests/run_vectors
 
+# Every public header, in every directory under include/meshy.
+HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h)
+
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay
 
 all: $(TESTS_BIN)
 
-$(TESTS_BIN): tests/run_vectors.cpp $(wildcard include/meshy/*.h)
+$(TESTS_BIN): tests/run_vectors.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) tests/run_vectors.cpp -o $@ $(LDLIBS)
 
 test: $(TESTS_BIN)
@@ -29,9 +32,10 @@ examples: \
 	examples/build/01_decode_frame \
 	examples/build/02_build_text_broadcast \
 	examples/build/03_session_round_trip \
-	examples/build/04_relay
+	examples/build/04_relay \
+	examples/build/05_two_protocols
 
-examples/build/%: examples/%.cpp $(wildcard include/meshy/*.h)
+examples/build/%: examples/%.cpp $(HEADERS)
 	@mkdir -p examples/build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(LDLIBS)
 
@@ -56,11 +60,11 @@ FUZZ_CXX     ?= clang++
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS   := -std=c++17 -g -O1 -fno-omit-frame-pointer -fno-sanitize-recover=all
 
-tests/build/fuzz_rx: tests/fuzz_rx.cpp $(wildcard include/meshy/*.h)
+tests/build/fuzz_rx: tests/fuzz_rx.cpp $(HEADERS)
 	@mkdir -p tests/build
 	$(FUZZ_CXX) $(FUZZ_FLAGS) -fsanitize=fuzzer,address,undefined,float-cast-overflow $(INCLUDES) $< -o $@ $(LDLIBS)
 
-tests/build/fuzz_replay: tests/fuzz_rx.cpp $(wildcard include/meshy/*.h)
+tests/build/fuzz_replay: tests/fuzz_rx.cpp $(HEADERS)
 	@mkdir -p tests/build
 	$(CXX) $(FUZZ_FLAGS) -fsanitize=address,undefined,float-cast-overflow -DFUZZ_STANDALONE $(INCLUDES) $< -o $@ $(LDLIBS)
 

@@ -37,8 +37,8 @@ have, stop and ask the user. Don't route around the hook.
 ## Build and test
 
 ```sh
-make test       # 366 conformance vectors; expect "366 passed, 0 failed, 0 skipped"
-make examples   # four demo programs in examples/build/
+make test       # 425 conformance vectors; expect "425 passed, 0 failed, 0 skipped"
+make examples   # five demo programs in examples/build/
 make check      # vectors + header hygiene + tamper sweep + mutation check + fuzz corpus replay
 make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS=60 by default
 ```
@@ -81,7 +81,7 @@ include/meshy/      public headers; dependency order is
 tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
                     fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test),
                     device/ (tests that run on real hardware; see its README)
-examples/           four minimal programs
+examples/           five minimal programs; examples/meshcore/ for that side alone
 scripts/            migrate_from_meshtastic_lite.sh (rename codemod)
 docs/API.md         public API reference
 docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy

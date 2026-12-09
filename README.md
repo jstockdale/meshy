@@ -13,7 +13,7 @@ CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
 - **Status**: 1.0.1 is the latest tagged release. `main` also carries the
   audit and on-device validation fixes made since, which are not in a
   tagged release yet.
-  **366 / 366 conformance vectors pass.** Coming from the pre-release name,
+  **425 / 425 conformance vectors pass.** Coming from the pre-release name,
   1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
@@ -150,7 +150,7 @@ The target carries the include path, C++17, and the mbedtls link.
 ## Wire compatibility
 
 The library produces byte-identical output to the upstream Meshtastic
-protocol on all tested code paths. Conformance is locked by 366 test
+protocol on all tested code paths. Conformance is locked by 425 test
 vectors covering every normative behavior. See
 [STATUS.md](STATUS.md#fix-n-items-all-five-locked-tamper-verified) for
 the corrected behaviors that this library implements (and that earlier

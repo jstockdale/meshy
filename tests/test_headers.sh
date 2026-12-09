@@ -23,6 +23,9 @@
 #   8. A build with no mbedtls crypto and no random override does not
 #      compile; with an override, or with MESHY_ALLOW_WEAK_RANDOM, it does.
 #      [SEC-05]
+#   9. A frame tagged for one protocol cannot be handed to the other's
+#      decoder, or made from a raw pointer by accident: each of those is a
+#      compile error, and the right calls beside them compile and run.
 #
 # Usage: tests/test_headers.sh [include-dir]     (CXX and CXXSTD are honored)
 
@@ -285,6 +288,53 @@ for flag in TEST_WITH_OVERRIDE MESHY_ALLOW_WEAK_RANDOM; do
         bad "no mbedtls with $flag builds and issues packet ids" "$out"
     fi
 done
+
+# 9: the protocol tag is enforced by the compiler.
+cat > "$work/tag_common.h" <<'CPP'
+#include <meshy/protocols.h>
+static const uint8_t kBytes[20] = { 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x08, 0, 0, 1, 2, 3, 4 };
+CPP
+tag_case() {   # <label> <must: compile|fail> <body of main>
+    local label=$1 must=$2 body=$3
+    printf '#include "tag_common.h"\nint main() {\n    MeshSession session;\n    session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1);\n    MeshRxResult rx{};\n    MeshRxPacket pkt{};\n    meshy::meshcore::Frame frame;\n    meshy::MeshtasticBytes mt = meshy::MeshtasticBytes::assume(kBytes, sizeof(kBytes));\n    meshy::MeshCoreBytes mc = meshy::MeshCoreBytes::assume(kBytes, sizeof(kBytes));\n    (void)session; (void)rx; (void)pkt; (void)frame; (void)mt; (void)mc;\n    %s\n    return 0;\n}\n' "$body" > "$work/tag.cpp"
+    if out=$($CXX -std=$STD $WARN -I "$INC" -I "$work" "$work/tag.cpp" -o "$work/tag" $LIBS 2>&1); then
+        if [[ $must == compile ]]; then
+            if "$work/tag"; then ok "$label"; else bad "$label" "compiled but exited non-zero"; fi
+        else
+            bad "$label" "this must not compile, and it did"
+        fi
+    else
+        if [[ $must != fail ]]; then
+            bad "$label" "$out"
+        elif grep -qE 'no matching|no viable|cannot convert|could not convert|conversion|private' <<<"$out"; then
+            ok "$label"      # refused for its type, which is the point
+        else
+            bad "$label" "did not compile, but not because of the tag: $out"
+        fi
+    fi
+}
+tag_case "Meshtastic frame reaches the Meshtastic session and parser" compile \
+    'bool a = session.processRx(mt, -60.0f, 5.0f, &rx); bool b = meshParsePacket(mt, &pkt); bool c = meshy::meshtastic::parse(mt, &pkt); if (!(a && b && c)) { return 1; }'
+tag_case "MeshCore frame reaches the MeshCore decoder" compile \
+    'meshy::meshcore::decode_frame(mc, frame);'
+tag_case "MeshCore frame into MeshSession::processRx does not compile" fail \
+    'session.processRx(mc, -60.0f, 5.0f, &rx);'
+tag_case "MeshCore frame into meshParsePacket does not compile" fail \
+    'meshParsePacket(mc, &pkt);'
+tag_case "MeshCore frame into meshy::meshtastic::process_rx does not compile" fail \
+    'meshy::meshtastic::process_rx(session, mc, -60.0f, 5.0f, &rx);'
+tag_case "MeshCore frame into MeshSession::buildRelay does not compile" fail \
+    'uint8_t out[255]; session.buildRelay(out, mc);'
+tag_case "Meshtastic frame into meshcore::decode_frame does not compile" fail \
+    'meshy::meshcore::decode_frame(mt, frame);'
+tag_case "one tag does not convert to the other" fail \
+    'meshy::MeshCoreBytes other = mt; (void)other;'
+tag_case "a tag is not made from a raw pointer implicitly" fail \
+    'meshy::MeshtasticBytes implicit = kBytes; (void)implicit;'
+tag_case "a tag is not made from a pointer and a length without saying assume" fail \
+    'meshy::MeshCoreBytes direct(kBytes, sizeof(kBytes)); (void)direct;'
+tag_case "a tag does not decay to a raw pointer" fail \
+    'const uint8_t* raw = mc; (void)raw;'
 
 echo
 echo "$pass passed, $fail failed"

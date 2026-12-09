@@ -1082,6 +1082,19 @@ struct MeshSession {
         return true;
     }
 
+    // The same, for a frame that has been identified as Meshtastic
+    // (meshy/identify.h). Only a frame carrying that tag converts: a
+    // MeshCore frame does not compile here.
+    bool processRx(meshy::MeshtasticBytes frame, float rssi, float snr,
+                   MeshRxResult* result) {
+        return processRx(frame.data(), frame.size(), rssi, snr, result);
+    }
+
+    // The relay of a tagged frame; see buildRelay above.
+    size_t buildRelay(uint8_t* out, meshy::MeshtasticBytes frame) const {
+        return meshBuildRelay(out, frame.data(), frame.size(), node_num);
+    }
+
     // ---- Pending-ACK accessors --------------------------------------------
     //
     // The auto-ACK is a single slot, not a queue. processRx fills it when

@@ -394,6 +394,59 @@ MUTATIONS = [
      "        return static_cast<uint8_t>(hops & MESH_FLAGS_HOP_LIMIT_MASK);"),
     ("SEC-16 reused packet struct keeps the last payload", "meshy_packet.h",
      "    std::memset(pkt, 0, sizeof(*pkt));\n", ""),
+    # ======================================================================
+    # Protocol identification (include/meshy/identify.h, protocol.h)
+    # ======================================================================
+    ("ID sync word is ignored", "identify.h",
+     "    out.protocol_ = protocol_for_sync_word(sync_word);\n", ""),
+    ("ID basis not set from the sync word", "identify.h",
+     "    out.basis_    = (out.protocol_ == Protocol::Unknown) ? Basis::None : Basis::SyncWord;\n", ""),
+    ("ID structure names Meshtastic whenever it fits, even if MeshCore fits too", "identify.h",
+     "    if (out.fits_meshtastic_ != out.fits_meshcore_) {",
+     "    if (out.fits_meshtastic_ || out.fits_meshcore_) {"),
+    ("ID structure names the wrong protocol", "identify.h",
+     "out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic : Protocol::MeshCore;",
+     "out.protocol_ = out.fits_meshtastic_ ? Protocol::MeshCore : Protocol::Meshtastic;"),
+    ("ID nothing ever fits MeshCore", "identify.h",
+     "    out.fits_meshcore_   = detail::fitsMeshCore(raw, len);",
+     "    out.fits_meshcore_   = false;"),
+    ("ID everything fits Meshtastic", "identify.h",
+     "    out.fits_meshtastic_ = detail::fitsMeshtastic(raw, len);",
+     "    out.fits_meshtastic_ = true;"),
+    ("ID ambiguous() true whenever both fit, sync word or not", "identify.h",
+     "        return basis_ == Basis::None && fits_meshtastic_ && fits_meshcore_;",
+     "        return fits_meshtastic_ && fits_meshcore_;"),
+    ("ID well_formed() ignores the bytes", "identify.h",
+     "        return protocol_ == Protocol::Meshtastic ? fits_meshtastic_\n"
+     "             : protocol_ == Protocol::MeshCore   ? fits_meshcore_\n"
+     "             :                                     false;",
+     "        return protocol_ != Protocol::Unknown;"),
+    ("ID MeshCore view handed out for a Meshtastic frame", "identify.h",
+     "        return protocol_ == Protocol::MeshCore ? &meshcore_ : nullptr;",
+     "        return protocol_ != Protocol::Unknown ? &meshcore_ : nullptr;"),
+    ("ID Meshtastic view withheld unless the frame is well formed", "identify.h",
+     "        return protocol_ == Protocol::Meshtastic ? &meshtastic_ : nullptr;",
+     "        return (protocol_ == Protocol::Meshtastic && fits_meshtastic_) ? &meshtastic_ : nullptr;"),
+    ("ID dispatch sends MeshCore frames to the unknown handler", "identify.h",
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n        on_meshcore(*c);\n",
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n        (void)c; on_unknown(frame);\n"),
+    # No entry for the sync word constants themselves: a static_assert on
+    # each side (meshy_packet.h, meshcore/detail/radio.h) stops the build if
+    # either differs from that protocol's own constant.
+    ("ID sync words map to the wrong protocols", "protocol.h",
+     "    return sync_word == kSyncWordMeshtastic ? Protocol::Meshtastic\n"
+     "         : sync_word == kSyncWordMeshCore   ? Protocol::MeshCore\n",
+     "    return sync_word == kSyncWordMeshtastic ? Protocol::MeshCore\n"
+     "         : sync_word == kSyncWordMeshCore   ? Protocol::Meshtastic\n"),
+    ("ID tagged Meshtastic parse looks at one byte too few", "meshy_packet.h",
+     "    return meshParsePacket(frame.data(), frame.size(), pkt);",
+     "    return meshParsePacket(frame.data(), frame.size() - (frame.size() ? 1 : 0), pkt);"),
+    ("ID tagged view drops the length", "protocol.h",
+     "        : data_(data), size_(data == nullptr ? 0 : size) {}",
+     "        : data_(data), size_(0) {}"),
+    ("ID tagged MeshCore decode looks at one byte too few", "meshcore/detail/radio.h",
+     "    return decode_frame(const_byte_span{ input.data(), input.size() }, out);",
+     "    return decode_frame(const_byte_span{ input.data(), input.size() - (input.size() ? 1 : 0) }, out);"),
 ]
 
 RUN_TIMEOUT_S = 180

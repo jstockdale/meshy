@@ -95,6 +95,10 @@
 // §18 receive-pipeline decision helpers.
 #include "meshy/meshcore/detail/pipeline.h"
 
+// §5 radio parameters, and decode_frame for a frame tagged as MeshCore by
+// meshy/identify.h.
+#include "meshy/meshcore/detail/radio.h"
+
 // ---------------------------------------------------------------------------
 // Backend-selection sanity check.  Triggered only inside the
 // implementation TU, where exactly one backend macro must be set.
