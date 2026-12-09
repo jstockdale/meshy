@@ -74,6 +74,8 @@ public:
         n_       = 0;
     }
 
+    void set_nonce_for_test(std::uint64_t n) noexcept { n_ = n; }
+
     Status encrypt_with_ad(const_byte_span ad, const_byte_span pt,
                            byte_span out, std::size_t* written) noexcept {
         if (written != nullptr) *written = 0;
@@ -328,7 +330,7 @@ public:
             std::memcpy(r_hdr + 4, new_pub, 32);
             r_len = 36u;
         } else {
-            // Security (FIND-07): refuse wrapping 16-bit send_step_ without a DH ratchet step.
+            // Refuse wrapping 16-bit send_step_ without a DH ratchet step.
             if (cand_send_step == 0xFFFFu) {
                 zero_cands();
                 return Status::InvalidHandshakeState;
@@ -575,8 +577,8 @@ public:
                 return Status::SkipLimitExceeded;
             }
 
-            // Embedded stack optimization (FIND-15): keep only the newest kMaxSkippedKeys
-            // staged entries (matching push_skipped capacity) to halve stack usage.
+            // Keep only the newest kMaxSkippedKeys staged keys (matching push_skipped capacity)
+            // to bound embedded stack usage.
             SkippedKey staged[kMaxSkippedKeys] = {};
             std::size_t staged_len = 0;
             for (std::uint16_t s = cand_recv_step; s < msg_step; ++s) {
@@ -766,7 +768,7 @@ public:
             return Status::AddressMismatch;
         }
 
-        // Security (FIND-05): check 64-entry ACK replay window before decrypting,
+        // Check the 64-entry ACK replay window before decrypting and commit after AEAD verification.
         // and commit ONLY after AEAD authentication succeeds.
         if (is_ack_replayed(parsed.header.epoch, parsed.header.seq)) {
             return Status::ReplayOrMissingKey;
@@ -801,19 +803,17 @@ public:
         out.acked_seq     = read_le32(pt + 2);
         out.status_code   = pt[6];
         out.hops_observed = pt[7];
-        // If peer ACKed a frame sent in our current stepped DH generation, we
-        // no longer need to repeat dh_pub_ or retain prev_dh_priv_/prev_root_key_.
+        // If peer ACKed a frame sent in our current stepped DH generation, stop
+        // repeating dh_pub_ in outbound headers. Retain prev_dh_priv_ / prev_root_key_
+        // until a crossing frame from the peer reconciles the DH generation, because an
+        // ACK only proves the peer received our frame, not that it has no in-flight
+        // frame stepped against our previous DH key.
         if (!dh_send_acked_) {
             const bool acked_current_gen =
                 (out.acked_epoch > dh_step_epoch_) ||
                 (out.acked_epoch == dh_step_epoch_ && out.acked_seq >= dh_step_seq_);
             if (acked_current_gen) {
                 dh_send_acked_ = true;
-                if (has_prev_dh_) {
-                    secure_zero(prev_dh_priv_,  sizeof prev_dh_priv_);
-                    secure_zero(prev_root_key_, sizeof prev_root_key_);
-                    has_prev_dh_ = false;
-                }
             }
         }
         return Status::Ok;
@@ -1095,8 +1095,8 @@ public:
         std::memcpy(re, msg.data, 32);
         if (is_low_order_x25519(re)) return Status::WeakX25519Key;
 
-        // Security (FIND-01): stage into candidate SymmetricState and commit ONLY after
-        // BOTH AEAD tags and remote static-key equality succeed.
+        // Stage into a candidate SymmetricState and commit only after both AEAD tags
+        // and remote static-key equality succeed.
         detail::SymmetricState cand_ss = ss_;
         cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {
@@ -1217,8 +1217,8 @@ public:
         std::memcpy(re, msg.data, 32);
         if (is_low_order_x25519(re)) return Status::WeakX25519Key;
 
-        // Security (FIND-01): stage into candidate SymmetricState so forged Msg2 packets
-        // leave the in-flight handshake completely intact for the genuine peer's Msg2.
+        // Stage into a candidate SymmetricState so forged Msg2 packets cannot corrupt
+        // the in-flight handshake state for the genuine peer's Msg2.
         detail::SymmetricState cand_ss = ss_;
         cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {

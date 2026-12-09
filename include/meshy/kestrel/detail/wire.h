@@ -228,7 +228,7 @@ inline Status build_relay(const_byte_span inbound, std::uint16_t my_relay_id,
     if ((add_transit_flags & static_cast<std::uint8_t>(~kTransitValidMask)) != 0u) {
         return Status::ReservedBitsSet;
     }
-    // Security (FIND-13): enforce Axiom G3 — never stamp VIA_BRIDGE on non-consented frames.
+    // Enforce Axiom G3: never stamp VIA_BRIDGE on non-consented frames.
     if ((add_transit_flags & kTransitViaBridge) != 0u && !hdr.ok_to_bridge) {
         return Status::InvalidFieldCombination;
     }

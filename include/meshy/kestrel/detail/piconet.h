@@ -93,7 +93,7 @@ class BleChunkFramer {
 public:
     Status init(BleChannel chan, std::uint8_t msg_seq, const_byte_span frame,
                 std::size_t att_payload_cap) noexcept {
-        // Security (FIND-13): clear stale `ready_` state immediately on re-init.
+        // Clear stale `ready_` state immediately on re-init.
         ready_ = false;
         if (att_payload_cap < kBleMinAttPayload) return Status::BleMtuTooSmall;
         if (frame.data == nullptr || frame.size == 0 || frame.size > kMaxBleFrameLen) {
@@ -186,7 +186,7 @@ public:
 
         if (is_start) {
             reset();
-            if (val == 0u || val > kMaxBleFrameLen || payload.size > val ||
+            if (val < kHeaderLen || val > kMaxBleFrameLen || payload.size > val ||
                 (!is_end && payload.size == val)) {
                 return Status::InvalidLength;
             }

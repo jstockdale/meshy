@@ -120,7 +120,7 @@ inline bool aead_encrypt(const std::uint8_t  key[32],
                          std::size_t         pt_len,
                          std::uint8_t*       ct_out,
                          std::uint8_t        tag_out[16]) noexcept {
-    // Security (FIND-02): reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
+    // Reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
     if (key == nullptr || nonce == nullptr || tag_out == nullptr ||
         (aad == nullptr && aad_len > 0u) ||
         (pt == nullptr && pt_len > 0u) ||
@@ -166,7 +166,7 @@ inline bool aead_decrypt(const std::uint8_t  key[32],
                          std::size_t         ct_len,
                          const std::uint8_t  tag[16],
                          std::uint8_t*       pt_out) noexcept {
-    // Security (FIND-02): reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
+    // Reject (nullptr, len > 0) and unchecked size_t -> int narrowing.
     if (key == nullptr || nonce == nullptr || tag == nullptr ||
         (aad == nullptr && aad_len > 0u) ||
         (ct == nullptr && ct_len > 0u) ||

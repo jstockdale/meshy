@@ -169,7 +169,7 @@ inline bool is_small_order_ed25519_pubkey(const std::uint8_t pubkey[32]) noexcep
 }
 
 /// Constant-time check that an Ed25519 encoded point's y-coordinate is strictly canonical
-/// (`y < 2^255 - 19`), matching strict RFC 8032 / OpenSSL 3 validation across backends (`FIND-09`).
+/// (`y < 2^255 - 19`), matching strict RFC 8032 / OpenSSL 3 validation across backends.
 inline bool is_canonical_ed25519_y(const std::uint8_t enc[32]) noexcept {
     const std::uint8_t y31 = static_cast<std::uint8_t>(enc[31] & 0x7Fu);
     bool mid_all_ff = (y31 == 0x7Fu);
@@ -186,8 +186,8 @@ inline Status ed25519_verify_checked(const std::uint8_t pubkey[32],
     if (pubkey == nullptr || sig == nullptr || (msg.data == nullptr && msg.size > 0u)) {
         return Status::InvalidSignature;
     }
-    // Security (FIND-09): reject non-canonical A/R (y >= 2^255-19) and small-order A/R
-    // so Monocypher and OpenSSL backends enforce identical strict verification semantics.
+    // Reject non-canonical A/R (y >= 2^255-19) and small-order A/R points before
+    // verification so Monocypher and OpenSSL backends enforce identical strict semantics.
     if (!is_canonical_ed25519_y(pubkey) || is_small_order_ed25519_pubkey(pubkey) ||
         !is_canonical_ed25519_y(sig) || is_small_order_ed25519_pubkey(sig)) {
         return Status::InvalidSignature;

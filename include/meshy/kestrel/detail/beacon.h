@@ -123,7 +123,7 @@ public:
             }
         }
 
-        // Security (FIND-08): check pinned capacity BEFORE mutating observed_ so a full
+        // Check pinned capacity BEFORE mutating observed_ so a full
         // pinned table never destroys an existing observed peer record.
         std::size_t free_idx = MaxPinned;
         for (std::size_t i = 0; i < MaxPinned; ++i) {
@@ -136,16 +136,22 @@ public:
             return KeyStoreStatus::PinnedStoreFull;
         }
 
-        std::uint16_t ep  = last_beacon_epoch;
-        std::uint32_t seq = last_beacon_seq;
+        std::uint16_t ep       = last_beacon_epoch;
+        std::uint32_t seq      = last_beacon_seq;
+        std::uint16_t link_ep  = 0u;
+        std::uint32_t link_seq = 0u;
         const PeerRecord* existing = get(node_id);
-        if (existing != nullptr &&
-            is_fresher(existing->last_beacon_epoch, existing->last_beacon_seq, ep, seq)) {
-            ep  = existing->last_beacon_epoch;
-            seq = existing->last_beacon_seq;
+        if (existing != nullptr) {
+            if (is_fresher(existing->last_beacon_epoch, existing->last_beacon_seq, ep, seq)) {
+                ep  = existing->last_beacon_epoch;
+                seq = existing->last_beacon_seq;
+            }
+            link_ep  = existing->last_link_epoch;
+            link_seq = existing->last_link_seq;
         }
         remove_observed(node_id);
 
+        pinned_[free_idx] = PeerRecord{};
         pinned_[free_idx].used = true;
         std::memcpy(pinned_[free_idx].node_id, node_id, 8);
         std::memcpy(pinned_[free_idx].ed_pub, ed_pub, 32);
@@ -153,6 +159,8 @@ public:
         pinned_[free_idx].pinned            = true;
         pinned_[free_idx].last_beacon_epoch = ep;
         pinned_[free_idx].last_beacon_seq   = seq;
+        pinned_[free_idx].last_link_epoch   = link_ep;
+        pinned_[free_idx].last_link_seq     = link_seq;
         return KeyStoreStatus::Ok;
     }
 
@@ -223,6 +231,7 @@ public:
             }
             slot = MaxObserved - 1u;
         }
+        observed_[slot] = PeerRecord{};
         observed_[slot].used = true;
         std::memcpy(observed_[slot].node_id, beacon.header.src_id, 8);
         std::memcpy(observed_[slot].ed_pub, beacon.ed_pub, 32);
@@ -459,7 +468,7 @@ inline Status build_link_probe(const NodeIdentity& id,
     return Status::Ok;
 }
 
-/// Stateful anti-replay overload for `LINK_CONTROL` neighbor probes (`FIND-05`).
+/// Stateful anti-replay overload for `LINK_CONTROL` neighbor probes.
 /// Tracks strictly monotonic `(last_link_epoch, last_link_seq)` per peer inside `ks`
 /// and rejects replayed probes after Ed25519 verification.
 template <std::size_t MaxPinned, std::size_t MaxObserved>

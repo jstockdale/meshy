@@ -586,7 +586,7 @@ extern "C" void app_main(void) {
             clearIrq(irq);
             uint32_t t_ms = nowMs();
             if (!spi_ok) {
-                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
+                std::printf("# SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
             } else if (hdr_bad || crc_bad) {
                 if (hdr_bad) ++hdr_err; else ++crc_err;
                 std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,

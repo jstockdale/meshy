@@ -32,7 +32,6 @@
 
 #include <meshy/meshy.h>
 
-#include "bootloader_random.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
@@ -241,7 +240,6 @@ bool radioInit() {
         std::printf("RADIO errors after STDBY_XOSC with DIO3 TCXO 1.8 V: 0x%04x\n", getErrors());
     }
     cmd({0x80, 0x00});
-    cmd({0x96, 0x01});                                  // SetRegulatorMode(DC-DC), data sheet 13.1.4
     cmd({0x9D, 0x01});                                  // SetDIO2AsRfSwitchCtrl(enable)
     cmd({0x89, 0x7F});                                  // Calibrate(all)
     waitBusy(500);
@@ -316,15 +314,8 @@ int radioTransmit(const MeshRadioConfig& c, const uint8_t* frame, size_t len, in
     cmd({0x80, 0x00});                                                   // standby
     cmd({0x8C, (uint8_t)(c.preamble_length >> 8), (uint8_t)c.preamble_length, 0x00, (uint8_t)len, 0x01, 0x00});
     if (!writeBuffer(frame, len)) return 0;
-    // Data sheet 15.1: clear bit 2 of 0x0889 for 500 kHz LoRa BW; set for all other BWs.
-    uint8_t q = 0;
-    if (readReg(0x0889, &q, 1)) {
-        q = (c.bandwidth_khz >= 499.0f) ? (uint8_t)(q & ~0x04) : (uint8_t)(q | 0x04);
-        writeReg(0x0889, &q, 1);
-    }
+    uint8_t q = 0; readReg(0x0889, &q, 1); q |= 0x04; writeReg(0x0889, &q, 1);   // datasheet: set for any LoRa BW other than 500 kHz
     cmd({0x95, 0x04, 0x07, 0x00, 0x01});                                 // SetPaConfig: SX1262, up to +22 dBm
-    const uint8_t ocp_140ma = 0x38;                                      // data sheet Table 12-1 / 13.1.14: 140 mA OCP
-    writeReg(0x08E7, &ocp_140ma, 1);
     cmd({0x8E, (uint8_t)dbm, 0x04});                                     // SetTxParams: power, 200 us ramp
     uint8_t clamp = 0; readReg(0x08D8, &clamp, 1); clamp |= 0x1E; writeReg(0x08D8, &clamp, 1);   // datasheet: TX clamp for antenna mismatch
     const uint16_t mask = 0x0001 | 0x0200;                               // TxDone | Timeout
@@ -372,9 +363,6 @@ void startSession(MeshModemPreset preset, uint32_t node) {
 } // namespace
 
 extern "C" void app_main(void) {
-    // Enable hardware TRNG entropy source for LoRa-only builds where Wi-Fi/BT
-    // RF subsystems are disabled so PKI keygen and packet IDs get true entropy.
-    bootloader_random_enable();
 #if MESHY_DEVICE_ALLOW_TX
     std::printf("\n=== meshy listener with test transmit (digit keys 1-%d send a fixed text broadcast) ===\n", kMessageCount);
 #else
@@ -459,7 +447,7 @@ extern "C" void app_main(void) {
             clearIrq(irq);
             uint32_t t_ms = nowMs();
             if (!spi_ok) {
-                std::printf("ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
+                std::printf("SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
             } else if (hdr_bad || crc_bad) {
                 if (hdr_bad) ++hdr_err; else ++crc_err;
                 std::printf("ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,

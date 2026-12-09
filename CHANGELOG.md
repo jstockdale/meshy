@@ -47,9 +47,29 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   `meshy::dispatch(...)` (existing three-handler `dispatch` stays intact),
   `examples/06_three_protocols.cpp`, 4 Kestrel identification vectors in
   `tests/test_vectors/protocol_identification.json`, checked-in official
-  Kestrel conformance packs in `tests/kestrel/vectors/`, 8 Kestrel
+  Kestrel conformance packs in `tests/kestrel/vectors/`, 19 Kestrel
   security mutations (`mutation_check.py --backend kestrel`), and mode 11
   Kestrel decoder fuzzing in `tests/fuzz_rx.cpp`.
+- **Kestrel v1 hardening (`meshy::kestrel`)**:
+  - `DmSession`: inbound `ACK_RECEIPT` replay window (`epoch, seq` + 64-bit
+    sliding bitmap), single-use `NoiseHandshake::write_msg1` phase guard,
+    candidate-state isolation in `read_msg1`/`read_msg2`, `send_step == 0xFFFF`
+    exhaustion refusal, bounded skipped-key staging buffer, and crossing-DH
+    reconciliation preserved across interleaved ACKs.
+  - `KeyStore` & `verify_link_probe`: stateful mutable-`KeyStore` overload of
+    `verify_link_probe` tracks monotonic `(last_link_epoch, last_link_seq)` on
+    `PeerRecord` (carried over on `pin_peer`, zeroed on FIFO eviction; not
+    persisted across restarts unless saved by the caller); canonical Ed25519
+    `y < 2^255 - 19` enforcement across Monocypher and OpenSSL backends;
+    failed `pin_peer` on a full pinned table preserves the observed entry.
+  - Wire, group, gateway, and BLE piconet: `build_relay` enforces Axiom G3
+    (`VIA_BRIDGE` consent) and takes an optional 7th `max_mtu` argument
+    (defaulting to `kMaxLoraFrameLen = 255`; pass `kMaxBleFrameLen = 512` for
+    BLE piconet relays); `GroupChannel` rejects empty CBOR maps and forbidden
+    DM-only ports; `validate_gateway_envelope` range-checks enum fields;
+    `BleChunkFramer::init` resets `ready_` on error and `BleChunkReassembler`
+    rejects `total_len < kHeaderLen`, full-without-END chunks, and backwards
+    clocks.
 - **Monocypher linkage note**: because `MESHY_BUILD_KESTREL` defaults to
   `AUTO`, which builds it, and its backend to Monocypher, default builds now
   compile Monocypher 4.0.3 (`src/monocypher/`) even when the MeshCore side
@@ -64,7 +84,7 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) states their licence
   (Apache-2.0 or MIT).
 - **`make kestrel-check`** (part of `make check`) runs every backend and
-  sanitizer configuration and then the eight Kestrel mutations, each of
+  sanitizer configuration and then the 19 Kestrel mutations, each of
   which takes one security check out and must fail the test. CI job
   `kestrel` does the same. The mutations existed before this and were not
   run by `make` or by CI.
