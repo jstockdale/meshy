@@ -54,6 +54,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-If you ship a binary that includes the MeshCore side built on mbedTLS (any
-ESP-IDF firmware that uses it), include the notice above in your
-documentation or other materials, as the second condition says.
+If you ship a binary that includes the MeshCore side built on mbedTLS or the
+Kestrel side built on Monocypher (including any ESP-IDF firmware that uses
+either), include the notice above in your documentation or other materials,
+as the second condition says.
