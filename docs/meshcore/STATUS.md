@@ -7,11 +7,17 @@ OpenSSL and on mbedTLS, with no warnings and no sanitizer findings.
 mbedTLS 3.6 has no Ed25519; that backend's comes from Monocypher, and it
 reproduces OpenSSL's keys and signatures byte for byte.
 
-**Not yet done: any exchange with a real MeshCore device.** Every check
-so far compares this code with the written specification, the author's
-vectors and the author's Python reference. That establishes that the code
-matches the specification. It does not establish that the specification
-matches the firmware in the field. 0.9.0 exists so that can be tested;
+**Not yet done: any exchange with a real MeshCore device.** Nearly every
+check so far compares this code with the written specification, the
+author's vectors and the author's Python reference. That establishes that
+the code matches the specification. It does not establish that the
+specification matches the firmware in the field. A first piece of that
+now exists: 216 frames from a live network decode as the reference says
+they should, and the 17 ADVERTs among them carry signatures that verify,
+so the envelope and the ADVERT are what real devices send
+([../VALIDATION.md](../VALIDATION.md)). Nothing encrypted has been
+compared, and one ADVERT of ours was sent with no sign yet that a device
+received it. 0.9.0 exists so that can be tested;
 1.0.0 will be cut when it has been.
 
 ```

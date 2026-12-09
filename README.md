@@ -8,7 +8,7 @@ which one a received frame belongs to.
 | Side | Speaks | State | Builds as |
 |---|---|---|---|
 | Meshtastic-compatible | a subset of the Meshtastic® protocol, sufficient to participate as a CLIENT, CLIENT_MUTE, or ROUTER_LATE node | released; validated on a device and on the air | header-only, mbedtls |
-| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, and has decoded the envelopes of frames from a live network; it has not yet exchanged a packet with a real device | headers plus source files; OpenSSL 3, or mbedTLS 3.x with Monocypher for Ed25519 |
+| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, reads a live network's frames as the reference parser does and verifies the signatures on its ADVERTs; it has not yet exchanged a packet with a real device | headers plus source files; OpenSSL 3, or mbedTLS 3.x with Monocypher for Ed25519 |
 
 The first is the original library and everything below up to
 [Two protocols](#two-protocols) is about it. It has not moved: a program

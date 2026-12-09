@@ -21,8 +21,8 @@ fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 ## SDR and T3-S3 checks, 2026-12-08
 
 The first time the MeshCore side met real radios, the first frames from a
-live MeshCore network, and the first run of either side on an ESP32-S3. Two
-instruments: an RTL-SDR dongle with the SDR tool in `tools/meshcore`,
+live MeshCore network, the first frame of ours sent on one, and the first
+run of either side on an ESP32-S3. Two instruments: an RTL-SDR dongle with the SDR tool in `tools/meshcore`,
 receive only, and a LilyGO T3-S3 (ESP32-S3 with an SX1262) running
 `tests/device/t3_s3_radio`. The T-Display-P4 took no part: it was in use
 for other work, so its new sniffer firmware was built and not run.
@@ -40,20 +40,23 @@ for other work, so its new sniffer firmware was built and not run.
 | T3-S3 transmitting MeshCore frames off-network, SDR receiving: 921.000 MHz, 62.5 kHz, SF7, -9 dBm, two runs of 32 frames | every frame transmitted (64 of 64 `tx_done`, no radio errors); the SDR detected all 64 and decoded 62 byte for byte, 31 in each run, a different frame lost in each, so each of the 32 was received intact at least once; meshy's decoder and the reference parser agree on all 62 |
 | The three frames built on the T3-S3 | a channel message and a direct message decrypt on the desktop under the test keys to the text that was sent; the acknowledgement for the direct message, built after the board decrypted it with the other test identity, matches |
 | T3-S3 on the live Meshtastic channel after those tests: 913.125 MHz, 250 kHz, SF9, 237 s | 34 frames with good CRC, 1 CRC error; 30 decrypted, all 30 on the public channel, 4 on other channels; device and desktop agree on all 34 (0 `MESH` lines differ); 19 relay frames identical byte for byte; 10 duplicates flagged of 10 expected; no relay decision breaks the rule; `processRx` median 521 us |
-| Listening on the US MeshCore setting, 910.525 MHz 62.5 kHz SF7 | T3-S3: **4 frames** in about 59 minutes of listening over six runs, each with a good CRC under sync word 0x12, RSSI -91 to -95 dBm, SNR -3.75 to -5.5 dB; one more arrived with a failed CRC and was not used. SDR: nothing in 300 s twice and 1,800 s once; signals that weak are below what it decodes. |
-| Those 4 frames, decoded on the board and on the desktop | one ANON_REQ, one REQ and two GRP_TXT, all flood-routed, with 9, 10, 11 and 12 hops of 3-, 1-, 2- and 3-byte path hashes; every length consistent with the frame's; meshy's decoder and the reference parser agree on all four. None decrypts: no keys for those channels or those destinations. |
+| Listening on the US MeshCore setting, 910.525 MHz 62.5 kHz SF7: first attempts | T3-S3: 4 frames in about 59 minutes over six runs. The receiver was deaf for nearly all of that time, which was found later the same day; see "The receiver that went deaf". SDR: nothing in 300 s twice and 1,800 s once. |
+| The same, with the receiver watchdog | T3-S3: **154 frames with a good CRC in 17.9 minutes** over two runs (89 in 10 minutes, 65 in 8), 2 with a CRC error and 1 with a header error. Reception was restarted 113 times and the receiver was deaf 3% of the time. RSSI -89 to -95 dBm, SNR -8.25 to -1.25 dB with a median of -3.5: all of it at or below the noise floor. |
+| Every live MeshCore frame captured that day, through meshy on the desktop and the reference parser | 217 frames, each a different packet. **216 decode and the two decoders agree on every one**; the other has a header byte the specification does not define (payload version 3) and both refuse it. No disagreement. Eight payload types: PATH 59, GRP_TXT 53, TXT_MSG 27, REQ 26, ANON_REQ 23, ADVERT 17, RESPONSE 10, ACK 1. All flood-routed; path hashes of 1, 2 and 3 bytes (75, 86 and 55 frames); 2 to 35 hops, median 7; 22 to 170 bytes. None decrypts: no keys for those channels or nodes. |
+| ADVERTs from real devices | 17, signed by 14 different keys (10 from repeaters, 4 from chat nodes, 3 from room servers). **Every signature verifies**: by meshy on the desktop (OpenSSL), by the `cryptography` package with no meshy code involved, and, for the 9 that arrived after the firmware learned to check them, on the board (Monocypher), in 45.7 ms each. |
+| One real ADVERT sent on that setting, with the owner's go for that run | a signed ADVERT for a chat node named `meshy-test`, flood-routed, 113 bytes, sent once at +22 dBm (`tx_done`, 401 ms on the air, no radio errors), after the bytes had passed three checks on the desktop. The SDR decoded it off the air byte for byte, signature valid, both decoders agreeing. No repeater was heard passing it on in the 300 s that followed, which says nothing either way: the receiver was deaf for most of them. |
 | Other MeshCore settings, SDR only: 915.000 MHz 250 kHz SF10 (180 s); 927.875 and 907.875 MHz SF7, 923.125 and 920.250 MHz SF8, all 62.5 kHz (120 s each) | no preamble on any |
-| ESP-IDF v5.4.1 builds | esp32p4: the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the T3-S3 firmware, receive-only and with its test transmitter. No warnings. |
+| ESP-IDF v5.4.1 builds | esp32p4: the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the T3-S3 firmware, receive-only, with its test transmitter, and as the one-ADVERT build. No warnings. |
 
 ### Setup
 
 | | |
 |---|---|
-| SDR | RTL-SDR Blog V4 (RTL2832U, USB 0bda:2838), 1 MS/s, tuner gain 40 dB for listening and 20 dB for the transmit test, no frequency correction applied |
+| SDR | RTL-SDR Blog V4 (RTL2832U, USB 0bda:2838), 1 MS/s, tuner gain 40 dB for listening, 20 dB for the transmit test and 0 dB for the ADVERT at full power, no frequency correction applied |
 | Demodulator | rfcensus at its v0.7.16 commit with the narrow-bandwidth patch in `tools/meshcore/rfcensus-patches`, rebuilt from source |
 | Decoders on the desktop | `mc-inspect` built from this tree with the OpenSSL backend, cross-checked by the tool against the specification author's Python reference |
 | Board | LilyGO T3-S3, ESP32-S3 revision v0.2 with 4 MB flash, SX1262 module with a TCXO; pins from LilyGO's hardware page for the board |
-| Firmware | `tests/device/t3_s3_radio`, ESP-IDF v5.4.1, mbedTLS backend for the MeshCore side; the transmit test used the build with `MESHY_DEVICE_ALLOW_TX=1` and the board was reflashed receive-only afterwards |
+| Firmware | `tests/device/t3_s3_radio`, ESP-IDF v5.4.1, mbedTLS backend for the MeshCore side; the transmit test used the build with `MESHY_DEVICE_ALLOW_TX=1`, the ADVERT the build with `MESHY_DEVICE_ALLOW_NET_ADVERT=1` alone, and the board was reflashed receive-only after each |
 | Host | arm64 Linux, the machine the earlier entries used |
 | meshy | the two-protocol branch, 425 of 425 vectors, MeshCore support 0.9.1 |
 
@@ -95,51 +98,143 @@ What the SDR tool got wrong, at an SNR of 17 to 22 dB:
 
 ### Frames from a live network
 
-After the transmit test the board, back on its receive-only build, listened
-on the setting public listings give for MeshCore in the United States. It
-received four frames, each with a good LoRa CRC under sync word 0x12, at
--91 to -95 dBm and an SNR of -3.75 to -5.5 dB, which is near the limit for
-SF7. The SDR, listening at the same time for one of them, detected nothing:
-signals that weak are below what it decodes from where it stood.
+The board, on its receive-only build, listened on the setting public
+listings give for MeshCore in the United States. Once its receiver stayed
+awake (next section) it heard a busy network: 154 frames with a good LoRa
+CRC under sync word 0x12 in 17.9 minutes, about one every seven seconds,
+all of them weak, at or below the noise floor. With the frames caught
+during the experiments that led there, 217 were captured that day, and
+each is a different packet.
 
 These are the first frames from another implementation that this code has
-seen. What they show is narrow and worth having: the envelope of the
-specification's section 6 (header byte, path-length byte with its hash-size
-code, path, payload) describes what a real network sends, with path hashes
-of all three sizes (1, 2 and 3 bytes) and paths of up to 12 hops, and
-meshy's decoder and the specification author's reference parser read them
-identically. What they do not show is anything about payloads: none of the
-four could be decrypted, so no channel hash, MAC, plaintext layout or
-signature from a real device has been checked.
+seen, and there are now enough of them to say something:
 
-Two things limit what the listening figures mean. The first is not
-understood; the second is, and is the host's doing:
+- **The envelope of the specification's section 6 describes what a real
+  network sends.** meshy's decoder and the specification author's
+  reference parser read 216 frames identically, with path hashes of all
+  three sizes and paths of 2 to 35 hops, across eight payload types. The
+  one frame they both refuse has a header byte (0xF8: a reserved payload
+  type, payload version 3) that the specification does not define; what
+  sent it is a question for its author.
+- **The ADVERT of sections 11.7 and 13 is what real devices send, and the
+  signature is over what the specification says.** All 17 ADVERTs heard,
+  from 14 different keys, verify: under meshy with OpenSSL, under a Python
+  library that shares nothing with meshy, and, where the board checked
+  them, under Monocypher on an ESP32-S3. This is the first thing above the
+  envelope to have been checked against a real device, and the first
+  signature from one that the board's Ed25519 has met.
+- **Clocks on the network are not to be trusted**, as the specification
+  warns: 8 of the 17 ADVERTs carry a time more than a day from the true
+  one. A receiver that refused ADVERTs by wall-clock time would have
+  dropped half of them; the specification's rule, newer than the last one
+  from the same key and nothing else, does not.
 
-- The board's instantaneous RSSI reads -77 dBm continuously on this
-  frequency, against -93 dBm at 921 MHz on the same board and -85 to
-  -88 dBm on the Meshtastic channel. Something raises the floor near
-  910.5 MHz here, at this place or on this board. The four frames came
-  through it; weaker ones will not have.
-- Captures longer than a few minutes were cut short by the host, not the
-  board: the kernel log shows the machine's USB hub chain disconnecting
-  and re-enumerating four times that evening while a capture was running,
-  which ends the capture and power-cycles the board (it then starts again
-  on its test frequency). The sixth run, meant to be 30 minutes, was cut
-  the same way after 17. Listening time above is counted only up to each
-  cut. `capture.py` does not yet reconnect after such a drop.
+What they do not show is anything encrypted. None of the frames could be
+decrypted, so no channel hash, MAC or plaintext layout from a real device
+has been checked. The SDR, at the same place, heard none of this network:
+signals this weak are below what it decodes.
+
+### The receiver that went deaf
+
+The first six listening runs gave 4 frames in 59 minutes, and the board's
+instantaneous RSSI read -77 dBm throughout. That was put down to something
+raising the floor near 910.5 MHz. It was the receiver.
+
+Measured on the board, receive only, on that setting:
+
+| | |
+|---|---|
+| Floor just after tuning | -91 to -92 dBm |
+| What happens | between two readings 5 ms apart it steps to -77 dBm and stays there. No interrupt is pending, no device error is set, and the chip still reports receive mode. Sometimes a detected preamble is left latched, more often not. |
+| How often | every few seconds: 113 times in 17.9 minutes |
+| Frames received while it lasts | almost none: none in the first minute of one run, against 28 in the three minutes after the watchdog was switched on in the same run |
+| `SetRx` again | no change: still -77 dBm |
+| `SetStandby`, then `SetRx` | -92 dBm at once, with either kind of standby |
+| On 921.000 MHz, where nothing transmits | not seen: the floor stayed at -91 to -93 dBm |
+| `SetLoRaSymbNumTimeout(8)`, the data sheet's answer to false detections | not a remedy in continuous receive: the chip raises Timeout and drops to standby about every 23 ms, whenever that many symbols pass with nothing detected |
+
+The data sheet does not describe this. Its section 13.4.9 says the LoRa
+modem locks as soon as it detects a symbol, which may be a false
+detection, and that fits a receiver that stops hearing after something
+arrives; the cause was not established beyond that. The step is the same
+size each time and nothing strong precedes it in readings taken every
+5 ms.
+
+The test firmware now watches for it: when the floor has sat 8 dB above
+the quietest seen on the tuning for about 0.3 s with no frame arriving, or
+a preamble was detected and nothing followed in the time the longest frame
+takes, it restarts reception through standby. With that the receiver was
+deaf for 3% of the time instead of nearly all of it, and the rate went
+from 4 frames an hour to more than 8 a minute.
+
+Two things follow. The first listening figures in this entry, and the
+remark that the SDR and the board heard nothing on other settings, were
+taken with a receiver in this state and should not be read as a quiet
+band. And anything that listens with this radio for long needs such a
+restart; meshy has no radio driver, so this lives in
+[tests/device](../tests/device/README.md), and the T-Display-P4 firmware,
+which has the same radio and no watchdog yet, should be assumed to need
+it.
+
+### One ADVERT on the network
+
+With the owner's go for that one run, the board sent a single real frame
+on the network's setting: a signed ADVERT for a chat node named
+`meshy-test`, flood-routed, with an empty path and no position, at
++22 dBm.
+
+It was built on the board, by meshy's MeshCore side under mbedTLS with
+Monocypher's Ed25519, with an identity generated there for that one frame
+and a timestamp from the host's clock; the seed was wiped as soon as the
+frame was signed. Before anything was transmitted the board printed the
+bytes and the desktop checked them three ways that share no code: the
+layout by hand, the signature with the `cryptography` package, and
+meshy's desktop decoder against the reference parser. The driver that
+does this refused eleven deliberately wrong frames in a test of its own
+before it was trusted with a real one. Then the frame went out once.
+
+What is known: the radio reported the transmission complete after 401 ms;
+the SDR, a different receiver sharing no code with the board, decoded the
+frame off the air byte for byte, read its signature as valid, and the
+reference parser agreed. So a correct ADVERT, as far as the specification
+and its author's own parser can tell, was on the air on the network's
+frequency at full power.
+
+What is not known: whether any device received it. In the 300 s that
+followed the board heard one unrelated frame and no copy of the ADVERT
+behind a longer path, which is what a repeater passing it on would look
+like. But the receiver went deaf within about two seconds of the
+transmission and stayed so for the rest of the listen, and finding that
+out is what led to the previous section. A frame that arrived a second
+after the transmission was received; anything later would have been
+missed. The signals from this network also reach the board at or below
+its noise floor, so a repeater hearing the board is not a given either.
+The test needs running again, with the watchdog, to say anything about
+that; it has not been, because each transmission needs its own go.
+
+Captures longer than a few minutes were cut short earlier in the day by
+the host, not the board: the kernel log shows the machine's USB host
+controller being removed and registered again four times while a capture
+was running, which ends the capture and power-cycles the board. The
+figures in this entry count listening time only up to each cut. The
+later runs, including both with the watchdog and the ADVERT run, were
+not interrupted. `capture.py` does not reconnect after such a drop.
 
 ### What these checks do not show
 
-- **Nothing has been exchanged with a real MeshCore device.** Four of a
-  live network's frames were decoded as far as the envelope. No payload of
-  theirs has been decrypted, and no frame of ours has been decoded by
-  another implementation: both ends of the transmit test are meshy's work
-  or its tools'.
-- Nothing has been transmitted on a setting a MeshCore network uses.
+- **Nothing has been exchanged with a real MeshCore device.** meshy has
+  read 216 of a live network's frames and verified the signatures on its
+  ADVERTs. It has sent one ADVERT there. No device is known to have
+  received it, and no reply to anything of ours has been seen.
+- Nothing encrypted from a real device has been decrypted: there were no
+  keys for any channel or node heard. Channel messages, direct messages
+  and acknowledgements have so far been exchanged only between meshy and
+  its own tools.
+- One frame was sent on a network's setting, and only an ADVERT. Nothing
+  else has been.
 - Nothing ran on the ESP32-P4 in this entry.
-- Ed25519 on the board was checked against known answers and against
-  itself, not against a signature from a real device: no ADVERT was among
-  the frames received.
+- Why the receiver goes deaf is not established, only how to see it and
+  how to recover.
 - The Meshtastic-compatible side was received on the T3-S3, not
   transmitted from it.
 
@@ -147,8 +242,10 @@ understood; the second is, and is the host's doing:
 
 The recordings and the per-frame files from this session are kept outside
 the repository. The figures above are counts and signal measurements;
-nothing here identifies a node or quotes anyone's message. The text quoted
-from the transmit test is the test's own.
+nothing here identifies a node or quotes anyone's message, and the names
+and positions in the ADVERTs heard were counted, not recorded here. The
+text quoted from the transmit test is the test's own, and the one node
+named is ours.
 
 ### Reproducing this
 
@@ -163,7 +260,7 @@ meshy-meshcore-sdr listen --rtl-sdr --preset us-ca --gain 40 --max-runtime 300 \
 
 The first `listen` needs a busy Meshtastic channel in range; substitute the
 frequency, bandwidth and spreading factor of yours. The T3-S3 runs,
-including the transmit test, are in
+including the transmit test and the one-ADVERT run, are in
 [tests/device/README.md](../tests/device/README.md).
 
 ## Run after the security review, 2026-12-07

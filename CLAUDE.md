@@ -22,8 +22,9 @@ testing. BSD-3-Clause. GitHub: `jstockdale/meshy`.
   through a backend table: OpenSSL 3, mbedTLS 3.x, or none. It is a
   pre-release (its support level is in `MESHY_MESHCORE_VERSION_*`): every
   vector from the specification's author passes, it runs on an ESP32-S3,
-  and it has decoded the envelopes of a few frames from a live network. It
-  has not yet exchanged a packet with a real device. On mbedTLS its
+  and it reads a live network's frames as the reference parser does and
+  verifies the signatures on its ADVERTs. One ADVERT of ours has been sent
+  there; nothing has yet been exchanged with a real device. On mbedTLS its
   Ed25519 is Monocypher's, vendored in `src/monocypher/`.
 - **The front door** (`<meshy/protocols.h>`): `meshy::identify` answers
   from the radio's sync word or from the bytes, and hands back the frame
@@ -331,5 +332,13 @@ Known test gaps worth closing when you're nearby:
 - Transmitting needs a yes for each test, never a standing one. Firmware
   that can transmit is built only when asked for. Boards and radios are
   shared with other work: ask before flashing or opening a serial port.
+  On a frequency a network uses, only real frames, and only through
+  `tests/device/tools/net_advert.py`, which checks the frame on the
+  desktop before it is sent; leave the board on its receive-only build
+  afterwards.
+- An SX1262 left in continuous receive goes deaf on a busy band
+  (`tests/device/README.md`, "The receiver watchdog"). Before reading
+  anything into a quiet capture, look at the `# STAT` line's floor and
+  restart counts.
 - Nothing goes to the MeshCore specification's author except through the
   user.

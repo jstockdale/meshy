@@ -668,12 +668,37 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
     `tests/test_cmake_deps.sh` (`make cmake-deps`) holds the three cases
     on any machine, and the `mbedtls3` job checks the real one.
 
+18. **The first frame on a real network is an ADVERT, sent once, behind a
+    gate.** The owner agreed the run on 2026-12-08: one signed ADVERT for
+    a chat node named `meshy-test` on the US MeshCore setting at +22 dBm.
+    The firmware option for it (`MESHY_DEVICE_ALLOW_NET_ADVERT`) is
+    separate from the test transmitter's, sends one frame per boot, wants
+    a real clock, and wipes the identity's seed once the frame is signed;
+    `tests/device/tools/net_advert.py` checks the built bytes on the
+    desktop three independent ways before it lets them go. An ADVERT was
+    chosen because it is what a node sends unasked, it needs no key from
+    anyone, and a repeater passing it on can be recognised by its
+    unchanged payload. Sending anything else there, or this again, is a
+    new decision each time.
+
+19. **The receiver watchdog is in the test firmware, not in meshy.** An
+    SX1262 in continuous receive on a busy band goes deaf every few
+    seconds until reception is restarted through standby
+    (`docs/VALIDATION.md`, "The receiver that went deaf"). meshy has no
+    radio driver, so there is nowhere in the library for the cure to go;
+    it is in `tests/device/t3_s3_radio` and described in
+    `tests/device/README.md` for anyone writing a driver. The first
+    listening results of that day, 4 frames in an hour, were this defect
+    and were recorded as a quiet band; the notes now say so.
+
 ### What was run
 
 | | Result |
 |---|---|
 | Ed25519 on both MeshCore backends | RFC 8032's five vectors; 128 OpenSSL-made key pairs and signatures reproduced byte for byte by the mbedTLS build; 255 broken signatures refused by both; 12 of 12 mutations of the glue caught. Matrix 31 / 31 / 20 / 31 / 31 with nothing skipped, 8,142 assertions on each real backend. |
 | LilyGO T3-S3 (ESP32-S3, SX1262), first run of either side on that chip | MeshCore side: backend known-answer checks 5 of 5 on the device; 32 frames transmitted off-network and received byte for byte by an SDR, with the decoders agreeing on every one. Meshtastic-compatible side: 34 live frames, device and desktop agree on all of them. Details in [docs/VALIDATION.md](docs/VALIDATION.md). |
+| A live MeshCore network, received on the T3-S3 | 217 frames, each a different packet: 216 decode and meshy and the reference parser agree on all of them, one with an undefined header is refused by both. 17 ADVERTs from 14 keys, every signature valid on the desktop, by an independent library, and (9 of them) on the board. Nothing decrypted: no keys. |
+| One ADVERT sent on that network | sent once at +22 dBm after three desktop checks; an SDR decoded it off the air byte for byte with a valid signature. Not known to have been received by any device: no repeater was heard passing it on, and the board's receiver was deaf for most of that listen. |
 | The Meshtastic-compatible side on OpenSSL 3.5 | 425 of 425 vectors with gcc and clang and under ASan + UBSan; fuzz corpus replay clean; 12 header checks; 13 of 13 mutations of the OpenSSL branches caught; against mbedtls 3.6, 2,859 generated cases and 400 CCM round trips in each direction with no disagreement; CMake build, install and `find_package` consumer with `MESHY_CRYPTO_BACKEND=OPENSSL` |
 | `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
 | MeshCore matrix | OpenSSL, OpenSSL + ASan + UBSan, no crypto, clang, mbedTLS 3.6: 0 warnings, 0 failures on each |
@@ -689,11 +714,17 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
   2.28.
 - **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
   refuses to compile on 2.x.
-- **Nothing has been exchanged with a real MeshCore device.** Four frames
-  from a live network were received and their envelopes decoded, in
-  agreement with the reference parser; none could be decrypted, for want
-  of keys. The frames meshy sends have so far been received only by
-  meshy's own tools, and none has been sent on a setting a network uses.
+- **Nothing has been exchanged with a real MeshCore device.** meshy reads
+  a live network's frames as the reference parser does (216 of them) and
+  verifies the signatures on its ADVERTs, and it has sent one ADVERT
+  there. No device is known to have received that, nothing encrypted from
+  a real device has been decrypted, for want of keys, and the other
+  frames meshy sends have been received only by meshy's own tools.
+- **The on-network ADVERT test needs running again**, now that the
+  receiver stays awake, to see whether a repeater passes the frame on.
+  Each transmission needs the owner's go.
+- **The T-Display-P4 firmware has no receiver watchdog.** It uses the same
+  radio and should be assumed to go deaf the same way.
 
 ## Version labels in the docs (2026-12-01)
 

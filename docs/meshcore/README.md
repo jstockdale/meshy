@@ -12,12 +12,13 @@ from meshy's root. To tell its frames from the other side's, see
 > it is used here only to say which protocol this module implements.
 
 - **Status**: 0.9.1, a pre-release for testing. All 55 conformance
-  vectors pass on both backends. It has decoded the envelopes of four
-  frames from a live MeshCore network, in agreement with the reference
-  parser, and has transmitted its own frames to an SDR. **It has not yet
-  exchanged a packet with a real MeshCore device**: nothing of theirs has
-  been decrypted and nothing of ours has been sent to them. 1.0.0 follows
-  that.
+  vectors pass on both backends. It reads the frames of a live MeshCore
+  network as the reference parser does (216 of 216 that either accepts)
+  and verifies the signatures on that network's ADVERTs, and it has sent
+  one ADVERT there, which an SDR confirmed on the air. **It has not yet
+  exchanged a packet with a real MeshCore device**: nothing encrypted of
+  theirs has been decrypted, and nothing of ours is known to have been
+  received by one. 1.0.0 follows that.
   See [STATUS.md](STATUS.md).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Linux builds (g++ 13, clang 18)
   are supported for development and testing.

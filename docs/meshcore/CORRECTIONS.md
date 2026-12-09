@@ -245,15 +245,42 @@ What was done, and where it departs from the ruling's sketch:
 
 ### First frames from a live network (2026-12-08)
 
-Four frames were received on 910.525 MHz, 62.5 kHz, SF7 by a LilyGO T3-S3
-running `tests/device/t3_s3_radio`: one ANON_REQ, one REQ and two GRP_TXT,
-all flood-routed, with 9, 10, 11 and 12 hops of 3-, 1-, 2- and 3-byte path
-hashes. This implementation and Agent A's reference parser decode all four
-the same way and neither reports anything malformed. None could be
-decrypted (no keys for those channels or those destinations), so nothing
-beyond the envelope of section 6 has been compared with a real device
-yet. No change to the specification or the code follows from them. The
-frames are kept outside the repository.
+217 frames, each a different packet, were received on 910.525 MHz,
+62.5 kHz, SF7 by a LilyGO T3-S3 running `tests/device/t3_s3_radio`. What
+they are evidence of, and what follows:
+
+- **Section 6, the envelope.** This implementation and Agent A's
+  reference parser decode 216 of them the same way and neither reports
+  anything malformed: eight payload types (PATH, GRP_TXT, TXT_MSG, REQ,
+  ANON_REQ, ADVERT, RESPONSE, ACK), all flood-routed, path hashes of 1, 2
+  and 3 bytes, 2 to 35 hops. No change follows.
+- **Sections 11.7 and 13, the ADVERT.** The 17 ADVERTs, from 14 keys,
+  verify under the signed message of section 11.7 as this implementation
+  builds it (`pubkey || timestamp || app_data`), with OpenSSL, with an
+  independent Python library, and with Monocypher on a device. Their
+  app data decodes under section 13 with nothing left over: types
+  repeater, chat and room server, all with a name, 16 of 17 with a
+  position. No change follows.
+- **R3.Q3, no wall-clock check on ADVERT timestamps.** 8 of the 17 carry
+  a time more than a day from the true one. The ruling's reason, clocks
+  in the field being wrong, is what was observed. No change follows.
+- **One frame neither decoder accepts.** A 135-byte frame with a good
+  LoRa CRC under sync word 0x12 and header byte 0xF8: route type 0,
+  payload type 0x0E (reserved), payload version 3. Both refuse it for the
+  version. Whether a MeshCore device sent it, and what version 3 would
+  be, is a question for Agent A; it has not been sent. Nothing changes
+  until it is answered.
+
+Nothing could be decrypted (no keys for any channel or node heard), so
+PAIR-ENC, CHAN-ENC and ANON-ENC have still not been compared with a real
+device. The frames hold other people's names, positions and messages and
+are kept outside the repository; for that reason none of them has become
+a test vector, and the counts above stand in for them.
+
+One frame went the other way: a signed ADVERT built by this
+implementation, sent once on that setting with the project owner's
+agreement. An SDR received it and the reference parser accepts it. No
+device is known to have received it.
 
 ### Sources consulted outside Agent A's documents
 
@@ -265,7 +292,7 @@ Recorded so the cleanroom claim can be checked.
 | 2026-11-29 | Public trademark registers and news coverage | Whether "MeshCore" is a registered trademark, for naming | No protocol content. |
 | 2026-11-29 | rfcensus (BSD-3, same owner) | LoRa demodulator and IQ-source code reused by the SDR test tool | Contains no MeshCore material. |
 | 2026-11-30 | meshy (BSD-3, same owner; Meshtastic-compatible) | Repository layout, naming and documentation conventions for this module | Searched for MeshCore references before reading; none found. |
-| 2026-12-08 | Semtech SX1261/2 data sheet, Rev. 1.2 | LoRa bandwidth codes, image calibration values, sync-word and gain registers, for the sniffer and T3-S3 firmware | Hardware documentation; no protocol content. |
+| 2026-12-08 | Semtech SX1261/2 data sheet, Rev. 1.2 | LoRa bandwidth codes, image calibration values, sync-word and gain registers, transmit power settings, and sections 9.6, 13.1.5, 13.1.6 and 13.4.9 on receive timeouts and false detection, for the sniffer and T3-S3 firmware | Hardware documentation; no protocol content. |
 | 2026-12-08 | LilyGO's hardware page for the T3-S3 with SX1262 | Radio pin numbers | Hardware documentation; no protocol content. |
 | 2026-12-08 | RFC 8032 | Ed25519 test vectors, section 7.1 | A public standard. |
 | 2026-12-08 | Monocypher 4.0.3 release archive, and the licence statements of the other Ed25519 candidates at their own sites | Vendoring and the licence comparison above | General-purpose cryptography; none is a MeshCore implementation. Only licence files and headers of the candidates not chosen were read. |
