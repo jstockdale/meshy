@@ -292,7 +292,25 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         if(MESHY_MESHCORE_BUILD_TESTS)
             include(CTest)
             if(BUILD_TESTING)
-                add_subdirectory(tests/meshcore)
+                # These tests generate their vector headers with Python 3.
+                # The plain `cmake -S . -B build` is also what a machine set
+                # up for the Meshtastic-compatible side alone runs, and that
+                # side needs no Python, so under AUTO a missing interpreter
+                # leaves the tests out and says so. Asking for the MeshCore
+                # side by name keeps the hard error in tests/meshcore, so
+                # its tests cannot go missing quietly from a build that is
+                # there to run them. tests/test_cmake_deps.sh holds all
+                # three cases.
+                find_package(Python3 COMPONENTS Interpreter QUIET)
+                if(Python3_Interpreter_FOUND OR MESHY_BUILD_MESHCORE STREQUAL "ON")
+                    add_subdirectory(tests/meshcore)
+                else()
+                    message(WARNING
+                        "meshy: MeshCore tests not built: they generate their vector headers "
+                        "with Python 3 and no interpreter was found. The meshy::meshcore "
+                        "library and its example are still built. Install python3 to run the "
+                        "tests; -DMESHY_MESHCORE_BUILD_TESTS=OFF silences this.")
+                endif()
             endif()
         endif()
         if(MESHY_MESHCORE_BUILD_EXAMPLES)

@@ -652,6 +652,22 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
     mbedTLS backend. PSA is not tried first, so there is one path and it
     is the tested one.
 
+17. **The default CMake build does not need Python.** The MeshCore tests
+    generate their vector headers with it, and at first their
+    `CMakeLists.txt` stopped the configure when it was missing. With
+    `MESHY_BUILD_MESHCORE=AUTO` that turned a missing Python into a failed
+    build for anyone with mbedTLS 3.x or OpenSSL 3 installed, including
+    people who only want the Meshtastic-compatible side and had built it
+    with CMake before. CI's `mbedtls3` job, a container with no Python in
+    it, found this on the first run of the workflow on this work; every
+    desktop used during development had Python. Now, under `AUTO`, the
+    configure warns, leaves those tests out, and still builds the library
+    and its example; under `ON` it stops as before, so the build matrix
+    cannot lose its tests quietly. This follows decision 6: `AUTO` means
+    the plain build never asks for more than it used to.
+    `tests/test_cmake_deps.sh` (`make cmake-deps`) holds the three cases
+    on any machine, and the `mbedtls3` job checks the real one.
+
 ### What was run
 
 | | Result |

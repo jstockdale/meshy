@@ -131,7 +131,9 @@ Added this way, only the library is built; tests and examples are built
 when meshy is the top-level project. `MESHY_BUILD_MESHCORE` is `AUTO` by
 default: this side is built when OpenSSL 3 or mbedTLS 3.x is found, and
 left out with a message when neither is. Set it to `ON` to make a missing
-crypto library an error.
+crypto library an error. The same goes for Python, which only this side's
+tests need: with `AUTO` they are left out with a warning where there is no
+interpreter, and with `ON` that is an error.
 
 ### Use from ESP-IDF
 

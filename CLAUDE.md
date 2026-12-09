@@ -104,10 +104,14 @@ one protocol does not compile into the other's decoder), `make tamper`
 (changing any `expected...` value in any vector must fail the runner),
 `make mutation` (putting a known bug back into the headers must fail a
 vector), `make fuzz-replay` (the checked-in fuzz corpus under ASan and
-UBSan), `make openssl-check` (the same vectors with OpenSSL in place of
-mbedtls, the two libraries compared with each other, and the mutations of
-the OpenSSL branches; skipped with a message where OpenSSL's headers are
-not installed) and `make meshcore-check`.
+UBSan), `make third-party` (vendored files are as released), `make
+cmake-deps` (the plain CMake build still configures, builds and passes on
+a machine with no Python, which only the MeshCore tests need; skipped
+with a message where cmake is not installed), `make openssl-check` (the
+same vectors with OpenSSL in place of mbedtls, the two libraries compared
+with each other, and the mutations of the OpenSSL branches; skipped with
+a message where OpenSSL's headers are not installed) and `make
+meshcore-check`.
 
 The MeshCore side has its own tests under `tests/meshcore/`, built with
 CMake:
@@ -133,12 +137,17 @@ CMake builds everything: `cmake -S . -B build && cmake --build build &&
 ctest --test-dir build`. Options are `MESHY_BUILD_TESTS` (on),
 `MESHY_BUILD_EXAMPLES` (off), `MESHY_BUILD_MESHCORE` (`AUTO`: built when
 a crypto library for it is found) and `MESHY_MESHCORE_CRYPTO_BACKEND`
-(`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`).
+(`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`). Under `AUTO` a machine without
+Python gets the MeshCore library and a warning that its tests were left
+out; under `ON` that is an error. Nothing but those tests may need Python
+in the default build: a fork that builds the Meshtastic-compatible side
+with CMake must not have to install anything it did not need before.
 
 CI (`.github/workflows/ci.yml`) runs gcc and clang with `-Werror`, an
 mbedtls 3.x build in an Ubuntu 26.04 container, an ESP-IDF v5.4.1 build
 of `tests/idf_smoke` for esp32p4 and esp32s3, ASan + UBSan, a libFuzzer
-run, a CMake install plus `find_package(meshy)` consumer, everything in
+run, a CMake install plus `find_package(meshy)` consumer, the default
+CMake build without Python (`tests/test_cmake_deps.sh`), everything in
 `make check` (the MeshCore matrix and its mutation check are the jobs
 `meshcore` and `meshcore-mutation`), runner strictness tests
 (`tests/test_runner.sh`), a docs

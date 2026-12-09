@@ -99,9 +99,19 @@ jobs:
           for e in examples/build/*; do "$e" > /dev/null; done
       - name: Header hygiene against mbedtls 3.x
         run: tests/test_headers.sh include
-      - name: CMake build against mbedtls 3.x
+      - name: CMake build against mbedtls 3.x, in a container with no Python
         run: |
-          cmake -S . -B build
+          # This container has what the Meshtastic-compatible side asks for
+          # and nothing more: no Python, no OpenSSL. The MeshCore library is
+          # built here all the same, on mbedTLS; its tests need Python and
+          # must step aside with a message, not stop the configure. The two
+          # greps keep this job from quietly becoming a different test if
+          # the image ever changes. tests/test_cmake_deps.sh checks the same
+          # thing on any machine.
+          cmake -S . -B build > cmake-configure.log 2>&1 || { cat cmake-configure.log; exit 1; }
+          cat cmake-configure.log
+          grep -q 'crypto backend = MBEDTLS' cmake-configure.log
+          grep -q 'MeshCore tests not built' cmake-configure.log
           cmake --build build
           ctest --test-dir build --output-on-failure
 
@@ -291,12 +301,14 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev cmake
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev cmake libssl-dev
       - name: Configure, build, ctest
         run: |
           cmake -S . -B build -DMESHY_BUILD_EXAMPLES=ON
           cmake --build build
           ctest --test-dir build --output-on-failure
+      - name: The default build does not need Python
+        run: MESHY_TEST_REQUIRE_MESHCORE=1 tests/test_cmake_deps.sh . "$RUNNER_TEMP/cmake-deps"
       - name: Install and consume via find_package
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/prefix"

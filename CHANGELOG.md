@@ -120,7 +120,10 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   `MESHY_MESHCORE_CRYPTO_BACKEND` (`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`);
   new targets `meshy::meshcore` and `meshy::meshcore_headers`. With `AUTO`
   the MeshCore side is built when OpenSSL 3 or mbedTLS 3.x is found, and a
-  build that finds neither is the build it was before.
+  build that finds neither is the build it was before. That side's tests
+  need Python 3; with `AUTO` a machine without it gets a warning and
+  everything else, and with `ON` an error
+  (`tests/test_cmake_deps.sh`, `make cmake-deps`).
 - The cleanroom rule and its hook now cover MeshCore: see
   [CONTRIBUTING.md](CONTRIBUTING.md).
 

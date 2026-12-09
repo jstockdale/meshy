@@ -19,7 +19,8 @@ HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.
 
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
         meshcore-check meshcore-mutation \
-        test-openssl cross-backend mutation-openssl openssl-check third-party
+        test-openssl cross-backend mutation-openssl openssl-check third-party \
+        cmake-deps
 
 all: $(TESTS_BIN)
 
@@ -58,11 +59,21 @@ headers:
 # Everything above plus the vectors. Use before opening a pull request.
 # meshcore-check is part of it when the MeshCore side can be built here
 # (cmake and OpenSSL development files present); see below.
-check: test headers tamper mutation fuzz-replay third-party openssl-check meshcore-check
+check: test headers tamper mutation fuzz-replay third-party cmake-deps openssl-check meshcore-check
 
 # Vendored code is byte for byte what its project released.
 third-party:
 	tests/check_third_party.sh .
+
+# The plain CMake build on a machine with no Python: the MeshCore tests need
+# one to generate their vector headers, and nothing else may. Under AUTO the
+# configure leaves those tests out and says so; under ON it stops.
+cmake-deps:
+	@if ! command -v cmake >/dev/null 2>&1; then \
+	    echo "cmake-deps: SKIPPED, cmake not found"; \
+	else \
+	    tests/test_cmake_deps.sh .; \
+	fi
 
 # ---- OpenSSL as the crypto library of the Meshtastic-compatible side --------
 #
