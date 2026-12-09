@@ -20,12 +20,12 @@ fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 
 ## SDR and T3-S3 checks, 2026-12-08
 
-The first time the MeshCore side met real radios, and the first run of
-either side on an ESP32-S3. Two instruments: an RTL-SDR dongle with the SDR
-tool in `tools/meshcore`, receive only, and a LilyGO T3-S3 (ESP32-S3 with an
-SX1262) running `tests/device/t3_s3_radio`. The T-Display-P4 took no part:
-it was in use for other work, so its new sniffer firmware was built and not
-run.
+The first time the MeshCore side met real radios, the first frames from a
+live MeshCore network, and the first run of either side on an ESP32-S3. Two
+instruments: an RTL-SDR dongle with the SDR tool in `tools/meshcore`,
+receive only, and a LilyGO T3-S3 (ESP32-S3 with an SX1262) running
+`tests/device/t3_s3_radio`. The T-Display-P4 took no part: it was in use
+for other work, so its new sniffer firmware was built and not run.
 
 ### Summary
 
@@ -35,11 +35,14 @@ run.
 | SDR on a channel known to be busy: 913.125 MHz, 250 kHz, SF9, 180 s | 9 frames, every one with a good LoRa CRC and sync word 0x2B, coding rate 4/5, SNR 14.3 to 21.6 dB, carrier offset 0.45 ppm |
 | Those 9 frames through meshy on the desktop | 9 of 9 identified as Meshtastic from the sync word and well formed; 9 of 9 identified as Meshtastic from the bytes alone, none ambiguous; 8 decrypted with the default channel key (4 telemetry, 2 position, 2 node info), the ninth being on another channel |
 | The same 9 frames offered to the MeshCore decoders | rejected by meshy's decoder and by the reference parser alike |
-| T3-S3 start-up | known-answer checks of the MeshCore side's mbedTLS backend 5 of 5 (SHA-256, HMAC-SHA-256, AES-128 both ways, random source); no Ed25519, as expected; radio answers, TCXO found on DIO3, no device errors after calibration; sync-word registers read back as written on every tune |
+| Ed25519 on the T3-S3 (Monocypher, under the mbedTLS backend) | 7 of 7 start-up checks: RFC 8032's first vector verifies; the public keys of the pack's two test identities come out of their seeds; a signature made on the board verifies there and is refused for a changed message and for another key; an ADVERT is signed, verified, and refused with a later timestamp. Public key 14.6 ms, sign 29.3 ms, verify 45.4 ms. |
+| T3-S3 start-up | known-answer checks of the MeshCore side's mbedTLS backend 5 of 5 (SHA-256, HMAC-SHA-256, AES-128 both ways, random source); radio answers, TCXO found on DIO3, no device errors after calibration; sync-word registers read back as written on every tune |
 | T3-S3 transmitting MeshCore frames off-network, SDR receiving: 921.000 MHz, 62.5 kHz, SF7, -9 dBm, two runs of 32 frames | every frame transmitted (64 of 64 `tx_done`, no radio errors); the SDR detected all 64 and decoded 62 byte for byte, 31 in each run, a different frame lost in each, so each of the 32 was received intact at least once; meshy's decoder and the reference parser agree on all 62 |
 | The three frames built on the T3-S3 | a channel message and a direct message decrypt on the desktop under the test keys to the text that was sent; the acknowledgement for the direct message, built after the board decrypted it with the other test identity, matches |
 | T3-S3 on the live Meshtastic channel after those tests: 913.125 MHz, 250 kHz, SF9, 237 s | 34 frames with good CRC, 1 CRC error; 30 decrypted, all 30 on the public channel, 4 on other channels; device and desktop agree on all 34 (0 `MESH` lines differ); 19 relay frames identical byte for byte; 10 duplicates flagged of 10 expected; no relay decision breaks the rule; `processRx` median 521 us |
-| Listening for MeshCore networks: 910.525 MHz 62.5 kHz SF7 (SDR 300 s twice, T3-S3 285 s); 915.000 MHz 250 kHz SF10 (SDR 180 s); 927.875 and 907.875 MHz SF7, 923.125 and 920.250 MHz SF8, all 62.5 kHz (SDR 120 s each) | no preamble on the SDR and no frame on the T3-S3, on any |
+| Listening on the US MeshCore setting, 910.525 MHz 62.5 kHz SF7 | T3-S3: **3 frames** in about 42 minutes of listening over five runs, each with a good CRC under sync word 0x12, RSSI about -91 dBm, SNR -4 to -5.5 dB. SDR: nothing in 300 s twice and 1,800 s once; signals that weak are below what it decodes. |
+| Those 3 frames, decoded on the board and on the desktop | one ANON_REQ and two GRP_TXT, all flood-routed, with 9, 11 and 12 hops of 3-, 2- and 3-byte path hashes; every length consistent with the frame's; meshy's decoder and the reference parser agree on all three. None decrypts: no keys for those channels or that destination. |
+| Other MeshCore settings, SDR only: 915.000 MHz 250 kHz SF10 (180 s); 927.875 and 907.875 MHz SF7, 923.125 and 920.250 MHz SF8, all 62.5 kHz (120 s each) | no preamble on any |
 | ESP-IDF v5.4.1 builds | esp32p4: the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer. esp32s3: the T3-S3 firmware, receive-only and with its test transmitter. No warnings. |
 
 ### Setup
@@ -90,18 +93,52 @@ What the SDR tool got wrong, at an SNR of 17 to 22 dB:
   belong to the patched demodulator in rfcensus, not to meshy, and the
   recordings are kept for it.
 
+### Frames from a live network
+
+After the transmit test the board, back on its receive-only build, listened
+on the setting public listings give for MeshCore in the United States. It
+received three frames, each with a good LoRa CRC under sync word 0x12, at
+about -91 dBm and an SNR of -4 to -5.5 dB, which is near the limit for SF7.
+The SDR, listening at the same time for one of them, detected nothing:
+signals that weak are below what it decodes from where it stood.
+
+These are the first frames from another implementation that this code has
+seen. What they show is narrow and worth having: the envelope of the
+specification's section 6 (header byte, path-length byte with its hash-size
+code, path, payload) describes what a real network sends, including 2- and
+3-byte path hashes and paths of up to 12 hops, and meshy's decoder and the
+specification author's reference parser read them identically. What they
+do not show is anything about payloads: none of the three could be
+decrypted, so no channel hash, MAC, plaintext layout or signature from a
+real device has been checked.
+
+Two things limit what the listening figures mean. The first is not
+understood; the second is, and is the host's doing:
+
+- The board's instantaneous RSSI reads -77 dBm continuously on this
+  frequency, against -93 dBm at 921 MHz on the same board and -85 to
+  -88 dBm on the Meshtastic channel. Something raises the floor near
+  910.5 MHz here, at this place or on this board. The three frames came
+  through it; weaker ones will not have.
+- Captures longer than a few minutes were cut short by the host, not the
+  board: the kernel log shows the machine's USB hub chain disconnecting
+  and re-enumerating three times that evening, which ends the capture and
+  power-cycles the board (it then starts again on its test frequency).
+  Listening time above is counted only up to each cut. `capture.py` does
+  not yet reconnect after such a drop.
+
 ### What these checks do not show
 
-- **No MeshCore frame from another implementation has been decoded, and no
-  other implementation has decoded one of ours.** Both ends of the transmit
-  test are meshy's work or its tools'. The frames are the ones the
-  specification says to send; that a stock device agrees is the next thing
-  to find out, and nothing was heard on the settings tried.
+- **Nothing has been exchanged with a real MeshCore device.** Three of a
+  live network's frames were decoded as far as the envelope. No payload of
+  theirs has been decrypted, and no frame of ours has been decoded by
+  another implementation: both ends of the transmit test are meshy's work
+  or its tools'.
 - Nothing has been transmitted on a setting a MeshCore network uses.
 - Nothing ran on the ESP32-P4 in this entry.
-- Ed25519 is still absent on a device: the board cannot create an identity
-  or check an ADVERT's signature, and the test identities' public keys came
-  from the pack, not from the board.
+- Ed25519 on the board was checked against known answers and against
+  itself, not against a signature from a real device: no ADVERT was among
+  the frames received.
 - The Meshtastic-compatible side was received on the T3-S3, not
   transmitted from it.
 
