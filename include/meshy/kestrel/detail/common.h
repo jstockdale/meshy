@@ -54,6 +54,7 @@ struct byte_span {
 };
 
 inline void secure_zero(void* p, std::size_t n) noexcept {
+    if (p == nullptr || n == 0u) return;
     volatile std::uint8_t* v = static_cast<volatile std::uint8_t*>(p);
     while (n != 0) {
         *v = 0;

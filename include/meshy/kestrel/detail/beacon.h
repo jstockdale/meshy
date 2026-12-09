@@ -35,6 +35,8 @@ struct PeerRecord {
     bool          pinned            = false;
     std::uint16_t last_beacon_epoch = 0;
     std::uint32_t last_beacon_seq   = 0;
+    std::uint16_t last_link_epoch   = 0;
+    std::uint32_t last_link_seq     = 0;
 };
 
 enum class KeyStoreStatus : int {
@@ -51,6 +53,20 @@ template <std::size_t MaxPinned = 16, std::size_t MaxObserved = 32>
 class KeyStore {
 public:
     KeyStore() noexcept = default;
+
+    PeerRecord* get_mut(const std::uint8_t node_id[8]) noexcept {
+        for (std::size_t i = 0; i < MaxPinned; ++i) {
+            if (pinned_[i].used && ct_equal(pinned_[i].node_id, node_id, 8)) {
+                return &pinned_[i];
+            }
+        }
+        for (std::size_t i = 0; i < MaxObserved; ++i) {
+            if (observed_[i].used && ct_equal(observed_[i].node_id, node_id, 8)) {
+                return &observed_[i];
+            }
+        }
+        return nullptr;
+    }
 
     const PeerRecord* get(const std::uint8_t node_id[8]) const noexcept {
         for (std::size_t i = 0; i < MaxPinned; ++i) {
@@ -77,6 +93,9 @@ public:
                                   const std::uint8_t x_pub[32],
                                   std::uint16_t      last_beacon_epoch,
                                   std::uint32_t      last_beacon_seq) noexcept {
+        if (!is_canonical_ed25519_y(ed_pub) || is_small_order_ed25519_pubkey(ed_pub)) {
+            return KeyStoreStatus::NodeIdMismatch;
+        }
         std::uint8_t derived[8];
         if (derive_node_id(ed_pub, derived) != Status::Ok ||
             !ct_equal(derived, node_id, 8)) {
@@ -104,6 +123,19 @@ public:
             }
         }
 
+        // Security (FIND-08): check pinned capacity BEFORE mutating observed_ so a full
+        // pinned table never destroys an existing observed peer record.
+        std::size_t free_idx = MaxPinned;
+        for (std::size_t i = 0; i < MaxPinned; ++i) {
+            if (!pinned_[i].used) {
+                free_idx = i;
+                break;
+            }
+        }
+        if (free_idx == MaxPinned) {
+            return KeyStoreStatus::PinnedStoreFull;
+        }
+
         std::uint16_t ep  = last_beacon_epoch;
         std::uint32_t seq = last_beacon_seq;
         const PeerRecord* existing = get(node_id);
@@ -114,22 +146,25 @@ public:
         }
         remove_observed(node_id);
 
-        for (std::size_t i = 0; i < MaxPinned; ++i) {
-            if (!pinned_[i].used) {
-                pinned_[i].used = true;
-                std::memcpy(pinned_[i].node_id, node_id, 8);
-                std::memcpy(pinned_[i].ed_pub, ed_pub, 32);
-                std::memcpy(pinned_[i].x_pub, x_pub, 32);
-                pinned_[i].pinned            = true;
-                pinned_[i].last_beacon_epoch = ep;
-                pinned_[i].last_beacon_seq   = seq;
-                return KeyStoreStatus::Ok;
-            }
-        }
-        return KeyStoreStatus::PinnedStoreFull;
+        pinned_[free_idx].used = true;
+        std::memcpy(pinned_[free_idx].node_id, node_id, 8);
+        std::memcpy(pinned_[free_idx].ed_pub, ed_pub, 32);
+        std::memcpy(pinned_[free_idx].x_pub, x_pub, 32);
+        pinned_[free_idx].pinned            = true;
+        pinned_[free_idx].last_beacon_epoch = ep;
+        pinned_[free_idx].last_beacon_seq   = seq;
+        return KeyStoreStatus::Ok;
     }
 
     KeyStoreStatus observe_beacon(const VerifiedBeacon& beacon) noexcept {
+        if (!is_canonical_ed25519_y(beacon.ed_pub) || is_small_order_ed25519_pubkey(beacon.ed_pub)) {
+            return KeyStoreStatus::NodeIdMismatch;
+        }
+        std::uint8_t derived[8];
+        if (derive_node_id(beacon.ed_pub, derived) != Status::Ok ||
+            !ct_equal(derived, beacon.header.src_id, 8)) {
+            return KeyStoreStatus::NodeIdMismatch;
+        }
         if (is_low_order_x25519(beacon.x_pub)) {
             return KeyStoreStatus::WeakX25519Key;
         }
@@ -421,6 +456,55 @@ inline Status build_link_probe(const NodeIdentity& id,
     out.data[kHeaderLen] = role_byte;
     std::memcpy(out.data + kHeaderLen + 1u, sig, 64);
     if (out_len != nullptr) *out_len = total;
+    return Status::Ok;
+}
+
+/// Stateful anti-replay overload for `LINK_CONTROL` neighbor probes (`FIND-05`).
+/// Tracks strictly monotonic `(last_link_epoch, last_link_seq)` per peer inside `ks`
+/// and rejects replayed probes after Ed25519 verification.
+template <std::size_t MaxPinned, std::size_t MaxObserved>
+inline Status verify_link_probe(const_byte_span                  frame,
+                                KeyStore<MaxPinned, MaxObserved>& ks,
+                                FrameHeader&                     hdr_out,
+                                std::uint8_t&                    role_out) noexcept {
+    Frame parsed{};
+    Status st = decode_frame(frame, parsed, kMaxLoraFrameLen);
+    if (st != Status::Ok) return st;
+    if (parsed.header.frame_type != FrameType::LinkControl ||
+        parsed.header.hop_start != 0u || parsed.header.hop_limit != 0u) {
+        return Status::WrongFrameType;
+    }
+    if (parsed.body.size != 65u) {
+        return Status::TruncatedFrame;
+    }
+    PeerRecord* peer = ks.get_mut(parsed.header.src_id);
+    if (peer == nullptr) {
+        return Status::NodeIdMismatch;
+    }
+    const bool fresher = (parsed.header.epoch > peer->last_link_epoch) ||
+                         (parsed.header.epoch == peer->last_link_epoch &&
+                          parsed.header.seq > peer->last_link_seq);
+    if (!fresher) {
+        return Status::ReplayOrMissingKey;
+    }
+    const std::uint8_t role_byte = parsed.body.data[0];
+    std::uint8_t sig[64];
+    std::memcpy(sig, parsed.body.data + 1u, 64);
+
+    static constexpr std::uint8_t kDomain[15] = {
+        'k','e','s','t','r','e','l','-','v','1','-','l','i','n','k'
+    };
+    std::uint8_t sig_buf[15 + 20 + 1];
+    std::memcpy(sig_buf + 0,  kDomain, 15);
+    std::memcpy(sig_buf + 15, parsed.immutable_header.data, kImmutableHeaderLen);
+    sig_buf[35] = role_byte;
+
+    st = ed25519_verify_checked(peer->ed_pub, sig, const_byte_span{ sig_buf, sizeof sig_buf });
+    if (st != Status::Ok) return st;
+    peer->last_link_epoch = parsed.header.epoch;
+    peer->last_link_seq   = parsed.header.seq;
+    hdr_out  = parsed.header;
+    role_out = role_byte;
     return Status::Ok;
 }
 

@@ -83,10 +83,13 @@ public:
             if (written != nullptr) *written = pt.size;
             return Status::Ok;
         }
+        if (n_ == 0xFFFFFFFFFFFFFFFFull) {
+            return Status::InvalidHandshakeState;
+        }
         std::uint8_t nonce[12] = {};
         write_le64(nonce + 4, n_);
         const Status st = aead_encrypt_detached(k_, nonce, ad, pt, out, written);
-        if (st == Status::Ok && n_ != 0xFFFFFFFFFFFFFFFFull) {
+        if (st == Status::Ok) {
             ++n_;
         }
         return st;
@@ -101,10 +104,13 @@ public:
             if (written != nullptr) *written = ct.size;
             return Status::Ok;
         }
+        if (n_ == 0xFFFFFFFFFFFFFFFFull) {
+            return Status::InvalidHandshakeState;
+        }
         std::uint8_t nonce[12] = {};
         write_le64(nonce + 4, n_);
         const Status st = aead_decrypt_detached(k_, nonce, ad, ct, out, written);
-        if (st == Status::Ok && n_ != 0xFFFFFFFFFFFFFFFFull) {
+        if (st == Status::Ok) {
             ++n_;
         }
         return st;
@@ -220,12 +226,17 @@ public:
         }
         skipped_len_     = 0;
         has_prev_dh_     = false;
+        has_stepped_dh_  = false;
         dh_send_acked_   = true;
         dh_step_epoch_   = 0u;
         dh_step_seq_     = 0u;
         has_last_ack_tx_ = false;
         last_ack_epoch_  = 0u;
         last_ack_seq_    = 0u;
+        ack_rx_has_state_ = false;
+        ack_rx_max_epoch_ = 0u;
+        ack_rx_max_seq_   = 0u;
+        ack_rx_bitmap_    = 0u;
         initialized_     = false;
     }
 
@@ -317,12 +328,18 @@ public:
             std::memcpy(r_hdr + 4, new_pub, 32);
             r_len = 36u;
         } else {
+            // Security (FIND-07): refuse wrapping 16-bit send_step_ without a DH ratchet step.
+            if (cand_send_step == 0xFFFFu) {
+                zero_cands();
+                return Status::InvalidHandshakeState;
+            }
             // Re-attach the active DH public key on every outbound frame of a
             // stepped generation until the peer confirms receipt (via ACK or
             // non-crossing peer DH step), so losing the first DH-carrying frame
             // over LoRa does not kill the receive direction.
             const bool repeat_dh =
-                (!dh_send_acked_ && dh_gen_send_ != 0u) &&
+                (!dh_send_acked_ && has_stepped_dh_) &&
+                (payload_cbor.size <= kMaxLoraFrameLen) &&
                 (kHeaderLen + 36u + payload_cbor.size + kAeadTagLen <= kMaxLoraFrameLen) &&
                 (out.data != nullptr &&
                  kHeaderLen + 36u + payload_cbor.size + kAeadTagLen <= out.size);
@@ -340,6 +357,10 @@ public:
             }
         }
 
+        if (payload_cbor.size > kMaxLoraFrameLen) {
+            zero_cands();
+            return Status::FrameTooLarge;
+        }
         const std::size_t total = kHeaderLen + r_len + payload_cbor.size + kAeadTagLen;
         if (total > kMaxLoraFrameLen || out.data == nullptr || total > out.size) {
             zero_cands();
@@ -405,10 +426,11 @@ public:
         if (stepping_dh) {
             std::memcpy(prev_dh_priv_,  dh_priv_,  32);
             std::memcpy(prev_root_key_, root_key_, 32);
-            has_prev_dh_   = true;
-            dh_send_acked_ = false;
-            dh_step_epoch_ = epoch;
-            dh_step_seq_   = seq;
+            has_prev_dh_    = true;
+            has_stepped_dh_ = true;
+            dh_send_acked_  = false;
+            dh_step_epoch_  = epoch;
+            dh_step_seq_    = seq;
             std::memcpy(root_key_, cand_root,    32);
             std::memcpy(dh_priv_,  cand_dh_priv, 32);
             std::memcpy(dh_pub_,   cand_dh_pub,  32);
@@ -553,7 +575,9 @@ public:
                 return Status::SkipLimitExceeded;
             }
 
-            SkippedKey staged[kMaxSkipAdvance] = {};
+            // Embedded stack optimization (FIND-15): keep only the newest kMaxSkippedKeys
+            // staged entries (matching push_skipped capacity) to halve stack usage.
+            SkippedKey staged[kMaxSkippedKeys] = {};
             std::size_t staged_len = 0;
             for (std::uint16_t s = cand_recv_step; s < msg_step; ++s) {
                 std::uint8_t next_ck[32];
@@ -561,6 +585,13 @@ public:
                 step_chain(cand_ck, next_ck, skipped_mk);
                 std::memcpy(cand_ck, next_ck, 32);
                 secure_zero(next_ck, sizeof next_ck);
+                if (staged_len == kMaxSkippedKeys) {
+                    secure_zero(staged[0].mk, sizeof staged[0].mk);
+                    for (std::size_t k = 1; k < kMaxSkippedKeys; ++k) {
+                        staged[k - 1] = staged[k];
+                    }
+                    staged_len = kMaxSkippedKeys - 1u;
+                }
                 staged[staged_len].used   = true;
                 staged[staged_len].dh_gen = cand_dh_gen;
                 staged[staged_len].step   = s;
@@ -735,6 +766,12 @@ public:
             return Status::AddressMismatch;
         }
 
+        // Security (FIND-05): check 64-entry ACK replay window before decrypting,
+        // and commit ONLY after AEAD authentication succeeds.
+        if (is_ack_replayed(parsed.header.epoch, parsed.header.seq)) {
+            return Status::ReplayOrMissingKey;
+        }
+
         std::uint8_t aad[14 + 20 + 8 + 36];
         std::size_t  aad_len = 0;
         st = detail::build_unicast_aad(parsed.immutable_header, local_node_id_,
@@ -758,19 +795,25 @@ public:
             return Status::InvalidAckPayload;
         }
 
+        commit_ack_replay(parsed.header.epoch, parsed.header.seq);
         out.header        = parsed.header;
         out.acked_epoch   = read_le16(pt + 0);
         out.acked_seq     = read_le32(pt + 2);
         out.status_code   = pt[6];
         out.hops_observed = pt[7];
         // If peer ACKed a frame sent in our current stepped DH generation, we
-        // no longer need to repeat dh_pub_ on subsequent frames of this gen.
+        // no longer need to repeat dh_pub_ or retain prev_dh_priv_/prev_root_key_.
         if (!dh_send_acked_) {
             const bool acked_current_gen =
                 (out.acked_epoch > dh_step_epoch_) ||
                 (out.acked_epoch == dh_step_epoch_ && out.acked_seq >= dh_step_seq_);
             if (acked_current_gen) {
                 dh_send_acked_ = true;
+                if (has_prev_dh_) {
+                    secure_zero(prev_dh_priv_,  sizeof prev_dh_priv_);
+                    secure_zero(prev_root_key_, sizeof prev_root_key_);
+                    has_prev_dh_ = false;
+                }
             }
         }
         return Status::Ok;
@@ -833,6 +876,38 @@ private:
         skipped_[skipped_len_].used = false;
     }
 
+    bool is_ack_replayed(std::uint16_t epoch, std::uint32_t seq) const noexcept {
+        if (epoch == 0u || seq == 0u) return true;
+        if (!ack_rx_has_state_) return false;
+        if (epoch > ack_rx_max_epoch_) return false;
+        if (epoch < ack_rx_max_epoch_) return true;
+        if (seq > ack_rx_max_seq_) return false;
+        const std::uint32_t diff = ack_rx_max_seq_ - seq;
+        if (diff >= 64u) return true;
+        return ((ack_rx_bitmap_ >> diff) & 1ull) != 0ull;
+    }
+
+    void commit_ack_replay(std::uint16_t epoch, std::uint32_t seq) noexcept {
+        if (!ack_rx_has_state_ || epoch > ack_rx_max_epoch_) {
+            ack_rx_has_state_ = true;
+            ack_rx_max_epoch_ = epoch;
+            ack_rx_max_seq_   = seq;
+            ack_rx_bitmap_    = 1ull;
+            return;
+        }
+        if (epoch < ack_rx_max_epoch_) return;
+        if (seq > ack_rx_max_seq_) {
+            const std::uint32_t shift = seq - ack_rx_max_seq_;
+            ack_rx_bitmap_ = (shift >= 64u) ? 1ull : ((ack_rx_bitmap_ << shift) | 1ull);
+            ack_rx_max_seq_ = seq;
+        } else {
+            const std::uint32_t diff = ack_rx_max_seq_ - seq;
+            if (diff < 64u) {
+                ack_rx_bitmap_ |= (1ull << diff);
+            }
+        }
+    }
+
     bool          initialized_        = false;
     std::uint8_t  local_node_id_[8]   = {};
     std::uint8_t  remote_node_id_[8]  = {};
@@ -850,12 +925,17 @@ private:
     bool          has_prev_dh_        = false;
     std::uint8_t  prev_dh_priv_[32]   = {};
     std::uint8_t  prev_root_key_[32]  = {};
+    bool          has_stepped_dh_     = false;
     bool          dh_send_acked_      = true;
     std::uint16_t dh_step_epoch_      = 0u;
     std::uint32_t dh_step_seq_        = 0u;
     bool          has_last_ack_tx_    = false;
     std::uint16_t last_ack_epoch_     = 0u;
     std::uint32_t last_ack_seq_       = 0u;
+    bool          ack_rx_has_state_   = false;
+    std::uint16_t ack_rx_max_epoch_   = 0u;
+    std::uint32_t ack_rx_max_seq_     = 0u;
+    std::uint64_t ack_rx_bitmap_      = 0u;
     std::uint8_t  dh_gen_send_        = 0;
     std::uint8_t  dh_gen_recv_        = 0;
     std::uint16_t send_step_          = 0;
@@ -877,6 +957,7 @@ public:
         has_psk_     = false;
         has_re_pub_  = false;
         initialized_ = false;
+        phase_       = Phase::Uninit;
     }
 
     Status init(const NodeIdentity& local,
@@ -942,122 +1023,182 @@ public:
         initiator_   = initiator;
         has_re_pub_  = false;
         initialized_ = true;
+        phase_       = Phase::Ready;
         return Status::Ok;
     }
 
     Status write_msg1(const_byte_span payload, byte_span out, std::size_t* out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
-        if (!initialized_ || !initiator_) return Status::InvalidHandshakeState;
-        if (out.data == nullptr || out.size < 32u + 48u + payload.size + 16u) {
+        if (!initialized_ || !initiator_ || phase_ != Phase::Ready) {
+            return Status::InvalidHandshakeState;
+        }
+        if ((payload.data == nullptr && payload.size > 0u) ||
+            payload.size > kMaxLoraFrameLen ||
+            out.data == nullptr || out.size < 32u + 48u + payload.size + 16u) {
             return Status::FrameTooLarge;
         }
 
+        detail::SymmetricState cand_ss = ss_;
         std::memcpy(out.data, e_pub_, 32);
-        ss_.mix_hash(const_byte_span{ e_pub_, 32 });
+        cand_ss.mix_hash(const_byte_span{ e_pub_, 32 });
         if (has_psk_) {
-            ss_.mix_key(const_byte_span{ e_pub_, 32 });
+            cand_ss.mix_key(const_byte_span{ e_pub_, 32 });
         }
         std::uint8_t es[32];
         Status st = x25519_dh_checked(e_priv_, remote_x_pub_, es);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ es, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ es, 32 });
         secure_zero(es, sizeof es);
 
         std::size_t s_len = 0;
-        st = ss_.encrypt_and_hash(const_byte_span{ local_x_pub_, 32 },
-                                  byte_span{ out.data + 32, out.size - 32 }, &s_len);
-        if (st != Status::Ok) return st;
+        st = cand_ss.encrypt_and_hash(const_byte_span{ local_x_pub_, 32 },
+                                      byte_span{ out.data + 32, out.size - 32 }, &s_len);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
 
         std::uint8_t ss_dh[32];
         st = x25519_dh_checked(local_x_priv_, remote_x_pub_, ss_dh);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ ss_dh, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ ss_dh, 32 });
         secure_zero(ss_dh, sizeof ss_dh);
 
         std::size_t p_len = 0;
-        st = ss_.encrypt_and_hash(payload,
-                                  byte_span{ out.data + 32 + s_len, out.size - 32 - s_len },
-                                  &p_len);
-        if (st != Status::Ok) return st;
+        st = cand_ss.encrypt_and_hash(payload,
+                                      byte_span{ out.data + 32 + s_len, out.size - 32 - s_len },
+                                      &p_len);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        ss_    = cand_ss;
+        phase_ = Phase::Msg1Done;
+        cand_ss.clear();
         if (out_len != nullptr) *out_len = 32u + s_len + p_len;
         return Status::Ok;
     }
 
     Status read_msg1(const_byte_span msg, byte_span payload_out, std::size_t* out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
-        if (!initialized_ || initiator_ || msg.data == nullptr || msg.size < 32u + 48u + 16u) {
+        if (!initialized_ || initiator_ || phase_ != Phase::Ready ||
+            msg.data == nullptr || msg.size < 32u + 48u + 16u) {
             return Status::InvalidHandshakeState;
         }
         std::uint8_t re[32];
         std::memcpy(re, msg.data, 32);
         if (is_low_order_x25519(re)) return Status::WeakX25519Key;
 
-        std::memcpy(re_pub_, re, 32);
-        has_re_pub_ = true;
-        ss_.mix_hash(const_byte_span{ re, 32 });
+        // Security (FIND-01): stage into candidate SymmetricState and commit ONLY after
+        // BOTH AEAD tags and remote static-key equality succeed.
+        detail::SymmetricState cand_ss = ss_;
+        cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {
-            ss_.mix_key(const_byte_span{ re, 32 });
+            cand_ss.mix_key(const_byte_span{ re, 32 });
         }
 
         std::uint8_t es[32];
         Status st = x25519_dh_checked(local_x_priv_, re, es);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ es, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ es, 32 });
         secure_zero(es, sizeof es);
 
         std::uint8_t rs_dec[32];
         std::size_t  n_rs = 0;
-        st = ss_.decrypt_and_hash(msg.subspan(32u, 48u), byte_span{ rs_dec, 32 }, &n_rs);
-        if (st != Status::Ok) return st;
+        st = cand_ss.decrypt_and_hash(msg.subspan(32u, 48u), byte_span{ rs_dec, 32 }, &n_rs);
+        if (st != Status::Ok) {
+            secure_zero(rs_dec, sizeof rs_dec);
+            cand_ss.clear();
+            return st;
+        }
         if (n_rs != 32u || !ct_equal(rs_dec, remote_x_pub_, 32)) {
+            secure_zero(rs_dec, sizeof rs_dec);
+            cand_ss.clear();
             return Status::StaticKeyMismatch;
         }
 
         std::uint8_t ss_dh[32];
         st = x25519_dh_checked(local_x_priv_, rs_dec, ss_dh);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ ss_dh, 32 });
+        secure_zero(rs_dec, sizeof rs_dec);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ ss_dh, 32 });
         secure_zero(ss_dh, sizeof ss_dh);
 
-        return ss_.decrypt_and_hash(msg.subspan(80u, msg.size - 80u), payload_out, out_len);
+        st = cand_ss.decrypt_and_hash(msg.subspan(80u, msg.size - 80u), payload_out, out_len);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        std::memcpy(re_pub_, re, 32);
+        has_re_pub_ = true;
+        ss_         = cand_ss;
+        phase_      = Phase::Msg1Done;
+        cand_ss.clear();
+        return Status::Ok;
     }
 
     Status write_msg2(const_byte_span payload, byte_span out,
                       std::size_t* out_len, DmSession& session_out) noexcept {
         if (out_len != nullptr) *out_len = 0;
-        if (!initialized_ || initiator_ || !has_re_pub_) {
+        if (!initialized_ || initiator_ || phase_ != Phase::Msg1Done || !has_re_pub_) {
             return Status::InvalidHandshakeState;
         }
-        if (out.data == nullptr || out.size < 32u + payload.size + 16u) {
+        if ((payload.data == nullptr && payload.size > 0u) ||
+            payload.size > kMaxLoraFrameLen ||
+            out.data == nullptr || out.size < 32u + payload.size + 16u) {
             return Status::FrameTooLarge;
         }
 
+        detail::SymmetricState cand_ss = ss_;
         std::memcpy(out.data, e_pub_, 32);
-        ss_.mix_hash(const_byte_span{ e_pub_, 32 });
+        cand_ss.mix_hash(const_byte_span{ e_pub_, 32 });
         if (has_psk_) {
-            ss_.mix_key(const_byte_span{ e_pub_, 32 });
+            cand_ss.mix_key(const_byte_span{ e_pub_, 32 });
         }
 
         std::uint8_t ee[32];
         Status st = x25519_dh_checked(e_priv_, re_pub_, ee);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ ee, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ ee, 32 });
         secure_zero(ee, sizeof ee);
 
         std::uint8_t se[32];
         st = x25519_dh_checked(e_priv_, remote_x_pub_, se);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ se, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ se, 32 });
         secure_zero(se, sizeof se);
 
         if (has_psk_) {
-            ss_.mix_key_and_hash(const_byte_span{ psk_, 32 });
+            cand_ss.mix_key_and_hash(const_byte_span{ psk_, 32 });
         }
 
         std::size_t p_len = 0;
-        st = ss_.encrypt_and_hash(payload, byte_span{ out.data + 32, out.size - 32 }, &p_len);
-        if (st != Status::Ok) return st;
+        st = cand_ss.encrypt_and_hash(payload, byte_span{ out.data + 32, out.size - 32 }, &p_len);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
 
+        ss_ = cand_ss;
+        cand_ss.clear();
         split_into(session_out);
         clear();
         if (out_len != nullptr) *out_len = 32u + p_len;
@@ -1067,40 +1208,55 @@ public:
     Status read_msg2(const_byte_span msg, byte_span payload_out,
                      std::size_t* out_len, DmSession& session_out) noexcept {
         if (out_len != nullptr) *out_len = 0;
-        if (!initialized_ || !initiator_ || msg.data == nullptr || msg.size < 32u + 16u) {
+        if (!initialized_ || !initiator_ || phase_ != Phase::Msg1Done ||
+            msg.data == nullptr || msg.size < 32u + 16u) {
             return Status::InvalidHandshakeState;
         }
 
         std::uint8_t re[32];
         std::memcpy(re, msg.data, 32);
         if (is_low_order_x25519(re)) return Status::WeakX25519Key;
-        std::memcpy(re_pub_, re, 32);
-        has_re_pub_ = true;
 
-        ss_.mix_hash(const_byte_span{ re, 32 });
+        // Security (FIND-01): stage into candidate SymmetricState so forged Msg2 packets
+        // leave the in-flight handshake completely intact for the genuine peer's Msg2.
+        detail::SymmetricState cand_ss = ss_;
+        cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {
-            ss_.mix_key(const_byte_span{ re, 32 });
+            cand_ss.mix_key(const_byte_span{ re, 32 });
         }
 
         std::uint8_t ee[32];
         Status st = x25519_dh_checked(e_priv_, re, ee);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ ee, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ ee, 32 });
         secure_zero(ee, sizeof ee);
 
         std::uint8_t se[32];
         st = x25519_dh_checked(local_x_priv_, re, se);
-        if (st != Status::Ok) return st;
-        ss_.mix_key(const_byte_span{ se, 32 });
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
+        cand_ss.mix_key(const_byte_span{ se, 32 });
         secure_zero(se, sizeof se);
 
         if (has_psk_) {
-            ss_.mix_key_and_hash(const_byte_span{ psk_, 32 });
+            cand_ss.mix_key_and_hash(const_byte_span{ psk_, 32 });
         }
 
-        st = ss_.decrypt_and_hash(msg.subspan(32u, msg.size - 32u), payload_out, out_len);
-        if (st != Status::Ok) return st;
+        st = cand_ss.decrypt_and_hash(msg.subspan(32u, msg.size - 32u), payload_out, out_len);
+        if (st != Status::Ok) {
+            cand_ss.clear();
+            return st;
+        }
 
+        std::memcpy(re_pub_, re, 32);
+        has_re_pub_ = true;
+        ss_         = cand_ss;
+        cand_ss.clear();
         split_into(session_out);
         clear();
         return Status::Ok;
@@ -1161,7 +1317,10 @@ private:
         secure_zero(sas_full, sizeof sas_full);
     }
 
+    enum class Phase : std::uint8_t { Uninit = 0, Ready = 1, Msg1Done = 2 };
+
     bool                   initialized_       = false;
+    Phase                  phase_             = Phase::Uninit;
     std::uint8_t           local_node_id_[8]  = {};
     std::uint8_t           remote_node_id_[8] = {};
     std::uint8_t           local_x_priv_[32]  = {};
