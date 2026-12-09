@@ -85,13 +85,62 @@ transmit.
 
 A capture of a public mesh contains other people's node names, messages and
 positions. Keep capture files out of version control and out of bug
-reports; share the output of `analyze.py` instead.
+reports; share the output of `analyze.py` instead. That holds for both
+radio projects here.
+
+## `t_display_p4_meshcore/`: a MeshCore frame sniffer
+
+For the same board. It tunes the SX1262 to a MeshCore network's settings and
+prints every frame it receives, with what `meshy::identify` and
+`meshy::meshcore::decode_frame` made of it. It has no transmit code at all,
+under any build flag.
+
+```sh
+cd tests/device/t_display_p4_meshcore
+idf.py set-target esp32p4
+idf.py -p /dev/ttyACM0 flash
+KEYS="5:2" python ../tools/capture.py /dev/ttyACM0 capture.log 600
+```
+
+The sync word, preamble length, CRC and header mode are the ones every
+MeshCore node shares (the specification's section 5, through
+`meshy/meshcore/detail/radio.h`). Frequency, bandwidth and spreading factor
+differ from network to network, so the digit keys choose among settings:
+`1` is the specification's default (915.000 MHz, 250 kHz, SF10) and what the
+firmware starts on; `2` to `7` are regional settings from public community
+listings, the same ones `meshy-meshcore-sdr list-presets` prints
+(`2` is `us-ca`: 910.525 MHz, 62.5 kHz, SF7). `KEYS="5:2"` above presses `2`
+five seconds after boot. `i` and `e` select the antenna, `n` prints the noise
+floor. A frequency outside 863–870 and 902–928 MHz, or a bandwidth other
+than 62.5, 125, 250 or 500 kHz, is refused and the radio stays where it was.
+
+Every console line begins with `# ` except the one line per frame with a
+good CRC, which is JSON. That makes a capture readable by the desktop tool
+in `tools/meshcore`:
+
+```sh
+tr -d '\r' < capture.log | grep '^{' > frames.jsonl
+meshy-meshcore-sdr decode-hex --file frames.jsonl            # add --keys to decrypt
+grep -E '^# (KAT|RADIO|STAT)' capture.log
+```
+
+`# KAT` lines are known-answer checks of the crypto backend run once at
+boot (SHA-256, HMAC-SHA-256 and AES-128 against the values in FIPS 180-4,
+RFC 4231 and FIPS 197), and whether the backend has Ed25519. `# MC` lines
+give each frame's route type, payload type, hop count, lengths and packet
+hash, and what `meshy::identify` would have said from the bytes alone. The
+`# RADIO tuned` line reads the sync-word registers back; it must end
+`readback 1424 (ok)`.
+
+Nothing is decrypted on the device. The frames it prints are still other
+people's traffic: the rule above applies.
 
 ## `common/meshy/`
 
-An ESP-IDF component wrapper that points at this checkout's `include/`, so
-the projects above always build the working tree. `tests/idf_smoke` is the
-test that builds meshy through its real component manifest.
+An ESP-IDF component wrapper that points at this checkout's `include/` and
+compiles `src/meshcore_impl.cpp` with the mbedTLS backend, so the projects
+above always build the working tree. `tests/idf_smoke` is the test that
+builds meshy through its real component manifest.
 
 ## `tools/`
 
