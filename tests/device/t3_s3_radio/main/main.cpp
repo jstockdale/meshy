@@ -246,6 +246,7 @@ bool radioInit() {
         std::printf("# RADIO errors after STDBY_XOSC with DIO3 TCXO 1.8 V: 0x%04x\n", getErrors());
     }
     cmd({0x80, 0x00});
+    cmd({0x96, 0x01});                                  // SetRegulatorMode(DC-DC), data sheet 13.1.4
     cmd({0x9D, 0x01});                                  // SetDIO2AsRfSwitchCtrl(enable)
     cmd({0x89, 0x7F});                                  // Calibrate(all)
     waitBusy(500);
@@ -293,20 +294,31 @@ struct RxWatch {
     int      n = 0;                     // readings in the block being gathered
     uint32_t last_sample_ms = 0;
     int      high_blocks = 0;
+    int      deaf_start_blocks = 0;     // consecutive steady blocks with baseline above kWatchDeafFloorDb
     uint32_t preamble_ms = 0;           // when a preamble was first seen without an end; 0 = none
     uint32_t restarts_floor = 0, restarts_preamble = 0;
     uint32_t deaf_ms = 0;               // time spent with the floor up, watchdog on or off
 };
 RxWatch g_watch;
 
-constexpr int   kWatchBlock     = 30;   // readings per block, one every 5 ms
-constexpr float kWatchRiseDb    = 8.0f;
-constexpr float kWatchSteadyDb  = 4.0f; // a block whose readings spread more than this is not a floor
+constexpr int   kWatchBlock       = 30;     // readings per block, one every 5 ms
+constexpr float kWatchRiseDb      = 8.0f;
+constexpr float kWatchSteadyDb    = 4.0f;   // a block whose readings spread more than this is not a floor
+constexpr float kWatchDeafFloorDb = -82.0f; // a steady floor warmer than this on 62.5-250 kHz indicates a deaf-start lockup
 
 void watchNewTuning() {
     RxWatch fresh;
     fresh.on = g_watch.on;
     g_watch = fresh;
+}
+
+// Clear in-progress block / preamble accumulators while preserving the learned
+// quiet noise-floor baseline (used when returning to RX right after a TX).
+void watchResetTransient() {
+    g_watch.sum = 0.0f; g_watch.lo = 0.0f; g_watch.hi = -200.0f; g_watch.n = 0;
+    g_watch.high_blocks = 0;
+    g_watch.deaf_start_blocks = 0;
+    g_watch.preamble_ms = 0;
 }
 
 // Time on the air of the longest frame (255 bytes) on this tuning, with a
@@ -331,6 +343,7 @@ void restartReceive(const char* why, float level, bool print) {
     cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
     g_watch.sum = 0.0f; g_watch.lo = 0.0f; g_watch.hi = -200.0f; g_watch.n = 0;
     g_watch.high_blocks = 0;
+    g_watch.deaf_start_blocks = 0;
     g_watch.preamble_ms = 0;
 }
 
@@ -360,8 +373,20 @@ void watchReceiver(const Tuning& t, uint16_t irq) {
     float avg = w.sum / (float)w.n;
     bool steady = (w.hi - w.lo) <= kWatchSteadyDb;
     w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0;
-    if (!steady) { w.high_blocks = 0; return; }
+    if (!steady) { w.high_blocks = 0; w.deaf_start_blocks = 0; return; }
     if (w.baseline == 0.0f || avg < w.baseline) w.baseline = avg;
+    // Guard against a tuning that started already latched deaf (baseline > -82 dBm):
+    // after 3 consecutive steady blocks above the sanity ceiling, restart RX and
+    // re-learn the true quiet floor.
+    if (w.baseline > kWatchDeafFloorDb) {
+        w.deaf_ms += (uint32_t)(kWatchBlock * 5);
+        if (++w.deaf_start_blocks >= 3 && w.on) {
+            w.baseline = 0.0f;
+            restartReceive("high_baseline", avg, ++w.restarts_floor <= 5);
+        }
+        return;
+    }
+    w.deaf_start_blocks = 0;
     if (avg < w.baseline + kWatchRiseDb) { w.high_blocks = 0; return; }
 
     w.deaf_ms += (uint32_t)(kWatchBlock * 5);
@@ -423,6 +448,23 @@ void printHex(const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) std::
 bool sameBytes(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcmp(a, b, n) == 0; }
 
 #if MESHY_DEVICE_CAN_TRANSMIT
+// Fast return to continuous receive on the same tuning after TX finishes (< 1 ms):
+// avoids re-running CalibrateImage/sleepMs(5) while nearby repeaters may already
+// be starting their retransmission, and preserves the watchdog's learned noise-floor
+// baseline so a post-TX deaf latch is still caught immediately.
+bool radioResumeRx(const Tuning& t) {
+    cmd({0x80, 0x00});                                  // SetStandby(STDBY_RC)
+    cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, 0xFF, 0x01, 0x00});
+    const uint16_t mask = 0x0002 | 0x0020 | 0x0040;     // RxDone | HeaderErr | CrcErr
+    const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid
+    cmd({0x08, (uint8_t)(status_mask >> 8), (uint8_t)status_mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
+    clearIrq(0xFFFF);
+    cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
+    watchResetTransient();
+    uint8_t st = getStatus();
+    return ((st >> 4) & 7) == 5;
+}
+
 // Transmit one frame on tuning `t` at `dbm`, then return to continuous
 // receive there. This routine has no say in what may be sent where: each of
 // the two callers below has its own rule and checks it first, and nothing
@@ -457,6 +499,8 @@ int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t d
     q = (t.bw_hz == 500000u) ? (uint8_t)(q & ~0x04) : (uint8_t)(q | 0x04);
     writeReg(0x0889, &q, 1);
     cmd({0x95, 0x04, 0x07, 0x00, 0x01});                                 // SetPaConfig: SX1262
+    const uint8_t ocp_140ma = 0x38;                                      // data sheet Table 12-1 / 13.1.14: 140 mA OCP for +22 dBm PA
+    writeReg(0x08E7, &ocp_140ma, 1);
     cmd({0x8E, (uint8_t)dbm, 0x04});                                     // SetTxParams: power, 200 us ramp
     uint8_t clamp = 0; readReg(0x08D8, &clamp, 1); clamp |= 0x1E; writeReg(0x08D8, &clamp, 1);   // data sheet 15.2: TX clamp
     const uint16_t mask = 0x0001 | 0x0200;                               // TxDone | Timeout
@@ -469,9 +513,10 @@ int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t d
     int64_t u1 = esp_timer_get_time();
     uint16_t errs = getErrors();
     clearIrq(0xFFFF);
+    // Return to RX immediately before printing over USB-CDC so no early repeater echo is missed.
+    if (!radioResumeRx(t)) radioListen(t);
     std::printf("# TXDONE irq=0x%04x %s on_air_ms=%" PRId64 " power_dbm=%d errors=0x%04x\n", irq,
                 (irq & 0x0001) ? "tx_done" : "TIMEOUT", (u1 - u0) / 1000, dbm, errs);
-    radioListen(t);
     return (irq & 0x0001) ? 1 : 0;
 }
 #endif // MESHY_DEVICE_CAN_TRANSMIT
@@ -809,6 +854,19 @@ MeshSession  g_session;
 MeshRxResult g_rx;
 uint8_t      g_frame[256];
 
+// Public user-documented default MeshCore "#Public" channel PSK (base64
+// "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept strictly in this
+// device test tool (never in the protocol library); see docs/meshcore/CORRECTIONS.md.
+// Used only to verify CHAN-ENC decryption metadata on live #Public GRP_TXT
+// frames — decrypted message text is immediately wiped and never logged.
+constexpr uint8_t kPublicChannelPsk[16] = {
+    0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
+    0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
+};
+uint8_t g_pub_secret[32] = {0};
+uint8_t g_pub_hash       = 0;
+bool    g_pub_ready      = false;
+
 // Fill in a Meshtastic tuning from a session set to that preset's default channel.
 void fillMeshtasticTuning(Tuning& t, MeshModemPreset preset, uint32_t node) {
     MeshSession s;
@@ -850,6 +908,13 @@ extern "C" void app_main(void) {
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
                 meshy::kSyncWordMeshtastic, meshy::kSyncWordMeshCore);
     knownAnswers();
+    {
+        mc::const_byte_span psk{ kPublicChannelPsk, sizeof(kPublicChannelPsk) };
+        g_pub_ready = mc::channel_secret_from_psk(psk, g_pub_secret) == mc::Status::Ok
+                   && mc::channel_hash_from_psk(psk, g_pub_hash) == mc::Status::Ok;
+        std::printf("# PUBLIC_CH ready=%d hash=0x%02x (metadata-only decrypt check; text never logged)\n",
+                    g_pub_ready ? 1 : 0, g_pub_hash);
+    }
 
     uint8_t mac[6] = {0};
     esp_efuse_mac_get_default(mac);
@@ -879,7 +944,7 @@ extern "C" void app_main(void) {
 #endif
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, mc_ok = 0, mc_bad = 0, mt_parsed = 0, mt_dec = 0, last_stat = nowMs();
-    uint32_t adv_valid = 0, adv_not_valid = 0;
+    uint32_t adv_valid = 0, adv_not_valid = 0, grp_pub_ok = 0, grp_pub_fail = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
         if (ch == 'n') {
@@ -994,6 +1059,29 @@ extern "C" void app_main(void) {
                             if (sig_ok) ++adv_valid; else ++adv_not_valid;
                             std::printf("# ADV n=%" PRIu32 " decode=%s signature=%s verify_us=%" PRId64 "\n", seq, mc::to_string(as),
                                         sig_ok ? "valid" : "NOT_VALID", v1 - v0);
+                        } else if (g_pub_ready && f.payload_type == static_cast<uint8_t>(mc::PayloadType::GrpTxt)) {
+                            mc::ChanEncEnvelope env;
+                            if (mc::decode_chan_enc_envelope(f.payload, env) == mc::Status::Ok
+                                && env.channel_hash == g_pub_hash) {
+                                uint8_t pt[mc::kMaxPacketPayload];
+                                size_t  pt_len = 0;
+                                mc::Status ds = mc::chan_enc_decrypt(g_pub_secret, f.payload,
+                                                                     mc::byte_span{ pt, sizeof(pt) }, &pt_len);
+                                if (ds == mc::Status::Ok) {
+                                    mc::TxtMsgPlaintext msg;
+                                    mc::Status ts = mc::decode_txt_msg_plaintext(mc::const_byte_span{ pt, pt_len }, msg);
+                                    ++grp_pub_ok;
+                                    std::printf("# GRP_DEC n=%" PRIu32 " ch_hash=0x%02x decrypt=ok txt=%s body_len=%u ts=%" PRIu32 "\n",
+                                                seq, env.channel_hash, mc::to_string(ts),
+                                                ts == mc::Status::Ok ? (unsigned)msg.body.size : 0u,
+                                                ts == mc::Status::Ok ? msg.timestamp : 0u);
+                                } else {
+                                    ++grp_pub_fail;
+                                    std::printf("# GRP_DEC n=%" PRIu32 " ch_hash=0x%02x decrypt=%s\n",
+                                                seq, env.channel_hash, mc::to_string(ds));
+                                }
+                                mc::secure_zero(pt, sizeof(pt));
+                            }
                         }
 #if MESHY_DEVICE_ALLOW_NET_ADVERT
                         if (isOurAdvert(f)) {
@@ -1025,9 +1113,10 @@ extern "C" void app_main(void) {
             last_stat = nowMs();
             std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
                         " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
-                        " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32
+                        " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
                         mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus(), (double)g_watch.baseline, g_watch.on ? "on" : "off",
-                        g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid);
+                        g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail);
         }
         sleepMs(2);
     }

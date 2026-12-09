@@ -240,6 +240,7 @@ bool radioInit() {
         sleepMs(10);
     }
     cmd({0x80, 0x00});
+    cmd({0x96, 0x01});                                  // SetRegulatorMode(DC-DC), data sheet 13.1.4
     cmd({0x9D, 0x01});                                  // SetDIO2AsRfSwitchCtrl(enable)
     cmd({0x89, 0x7F});                                  // Calibrate(all)
     waitBusy(500);
@@ -249,6 +250,101 @@ bool radioInit() {
     writeReg(0x08AC, &boosted, 1);
     std::printf("# RADIO oscillator: %s; errors after calibration: 0x%04x\n", g_radio.tcxo ? "TCXO on DIO3" : "crystal", getErrors());
     return true;
+}
+
+// ---------------- Receiver watchdog ----------------
+// Ported from tests/device/t3_s3_radio (docs/VALIDATION.md): recovers from
+// SX1262 continuous-RX deaf lockups where GetRssiInst jumps ~15 dB and stays
+// stuck with no IRQ pending, or a false preamble latches without ending.
+struct RxWatch {
+    bool     on = true;
+    float    baseline = 0.0f;
+    float    sum = 0.0f, lo = 0.0f, hi = -200.0f;
+    int      n = 0;
+    uint32_t last_sample_ms = 0;
+    int      high_blocks = 0;
+    int      deaf_start_blocks = 0;
+    uint32_t preamble_ms = 0;
+    uint32_t restarts_floor = 0, restarts_preamble = 0;
+    uint32_t deaf_ms = 0;
+};
+RxWatch g_watch;
+
+constexpr int   kWatchBlock       = 30;
+constexpr float kWatchRiseDb      = 8.0f;
+constexpr float kWatchSteadyDb    = 4.0f;
+constexpr float kWatchDeafFloorDb = -82.0f;
+
+void watchNewTuning() {
+    RxWatch fresh;
+    fresh.on = g_watch.on;
+    g_watch = fresh;
+}
+
+uint32_t maxAirtimeMs(const Tuning& t) {
+    uint32_t symbol_us = (uint32_t)(((uint64_t)1000000u << t.sf) / t.bw_hz);
+    uint32_t de = (symbol_us >= 16380u) ? 2u : 0u;
+    uint32_t num = 8u * 255u + 28u + 16u - 4u * t.sf;
+    uint32_t den = 4u * (t.sf - de);
+    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * mc::kDefaultCodingRate;
+    uint64_t us = (uint64_t)(mc::kLoRaPreambleSymbols + 5u + payload_symbols) * symbol_us;
+    return (uint32_t)(us * 5u / 4000u) + 100u;
+}
+
+void restartReceive(const char* why, float level, bool print) {
+    if (print) {
+        std::printf("# RXRESTART t=%" PRIu32 " reason=%s level=%.1f baseline=%.1f\n",
+                    nowMs(), why, (double)level, (double)g_watch.baseline);
+    }
+    clearIrq(0xFFFF);
+    cmd({0x80, 0x00});                                  // SetStandby(STDBY_RC)
+    cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
+    g_watch.sum = 0.0f; g_watch.lo = 0.0f; g_watch.hi = -200.0f; g_watch.n = 0;
+    g_watch.high_blocks = 0;
+    g_watch.deaf_start_blocks = 0;
+    g_watch.preamble_ms = 0;
+}
+
+void watchReceiver(const Tuning& t, uint16_t irq) {
+    RxWatch& w = g_watch;
+    uint32_t now = nowMs();
+    bool in_frame = (irq & (0x0004 | 0x0010)) != 0 && (irq & (0x0002 | 0x0020 | 0x0040)) == 0;
+
+    if (in_frame) { if (w.preamble_ms == 0) w.preamble_ms = now ? now : 1; }
+    else          w.preamble_ms = 0;
+    if (w.on && w.preamble_ms != 0 && now - w.preamble_ms > maxAirtimeMs(t)) {
+        restartReceive("preamble_without_frame", rssiInst(), ++w.restarts_preamble <= 5);
+        return;
+    }
+
+    if (now - w.last_sample_ms < 5) return;
+    w.last_sample_ms = now;
+    float r = rssiInst();
+    if (in_frame) { w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0; return; }
+    w.sum += r;
+    if (r < w.lo) w.lo = r;
+    if (r > w.hi) w.hi = r;
+    if (++w.n < kWatchBlock) return;
+    float avg = w.sum / (float)w.n;
+    bool steady = (w.hi - w.lo) <= kWatchSteadyDb;
+    w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0;
+    if (!steady) { w.high_blocks = 0; w.deaf_start_blocks = 0; return; }
+    if (w.baseline == 0.0f || avg < w.baseline) w.baseline = avg;
+    if (w.baseline > kWatchDeafFloorDb) {
+        w.deaf_ms += (uint32_t)(kWatchBlock * 5);
+        if (++w.deaf_start_blocks >= 3 && w.on) {
+            w.baseline = 0.0f;
+            restartReceive("high_baseline", avg, ++w.restarts_floor <= 5);
+        }
+        return;
+    }
+    w.deaf_start_blocks = 0;
+    if (avg < w.baseline + kWatchRiseDb) { w.high_blocks = 0; return; }
+
+    w.deaf_ms += (uint32_t)(kWatchBlock * 5);
+    if (++w.high_blocks < 2) return;
+    if (!w.on) return;
+    restartReceive("floor", avg, ++w.restarts_floor <= 5);
 }
 
 // Data sheet Table 13-48, LoRa ModParam2: the code for each bandwidth this
@@ -306,13 +402,15 @@ bool radioListen(const Tuning& t) {
     writeReg(0x0740, sw, 2);
     uint8_t iq = 0; readReg(0x0736, &iq, 1); iq |= 0x04; writeReg(0x0736, &iq, 1);   // section 15.4: bit 2 set for standard IQ
     const uint16_t mask = 0x0002 | 0x0020 | 0x0040;     // RxDone | HeaderErr | CrcErr
-    cmd({0x08, (uint8_t)(mask >> 8), (uint8_t)mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
+    const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid for the watchdog
+    cmd({0x08, (uint8_t)(status_mask >> 8), (uint8_t)status_mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
     clearIrq(0xFFFF);
     cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
     sleepMs(5);
     uint8_t back[2] = {0}; readReg(0x0740, back, 2);
     uint8_t st = getStatus();
     bool sync_ok = back[0] == sw[0] && back[1] == sw[1] && back[0] == 0x14 && back[1] == 0x24;
+    watchNewTuning();
     std::printf("# RADIO tuned '%s' %" PRIu32 " Hz (frf=0x%08" PRIx32 ") bw=%" PRIu32 " Hz (code 0x%02x) sf=%u symbol=%" PRIu32 " us ldro=%u preamble=%u "
                 "sync=0x%02x->reg %02x%02x readback %02x%02x (%s) image_cal=%02x %02x; status=0x%02x (mode %u, 5 = RX) errors=0x%04x\n",
                 t.name, t.freq_hz, frf, t.bw_hz, bw, t.sf, symbol_us, ldro, preamble, sync, sw[0], sw[1], back[0], back[1],
@@ -395,6 +493,18 @@ void knownAnswers() {
 
 uint8_t g_frame[256];
 
+// Public user-documented default MeshCore "#Public" channel PSK (base64
+// "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept strictly in this
+// device test tool (never in the protocol library); see docs/meshcore/CORRECTIONS.md.
+// Used only for metadata-only CHAN-ENC verification; text is wiped and never logged.
+constexpr uint8_t kPublicChannelPsk[16] = {
+    0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
+    0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
+};
+uint8_t g_pub_secret[32] = {0};
+uint8_t g_pub_hash       = 0;
+bool    g_pub_ready      = false;
+
 } // namespace
 
 extern "C" void app_main(void) {
@@ -403,6 +513,13 @@ extern "C" void app_main(void) {
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
                 (unsigned)mc::kMaxFrameSize, (unsigned)mc::kMaxPacketPayload, (unsigned)mc::kMaxPath, (unsigned)sizeof(mc::Frame));
     knownAnswers();
+    {
+        mc::const_byte_span psk{ kPublicChannelPsk, sizeof(kPublicChannelPsk) };
+        g_pub_ready = mc::channel_secret_from_psk(psk, g_pub_secret) == mc::Status::Ok
+                   && mc::channel_hash_from_psk(psk, g_pub_hash) == mc::Status::Ok;
+        std::printf("# PUBLIC_CH ready=%d hash=0x%02x (metadata-only decrypt check; text never logged)\n",
+                    g_pub_ready ? 1 : 0, g_pub_hash);
+    }
 
     if (!boardInit() || !radioInit()) { std::printf("# SNIFF init failed\n# === SNIFF ABORT ===\n"); return; }
 
@@ -410,13 +527,19 @@ extern "C" void app_main(void) {
     if (!radioListen(*tuning)) { std::printf("# SNIFF radio did not enter RX\n# === SNIFF ABORT ===\n"); return; }
     std::printf("# SNIFF ready. keys:");
     for (int i = 0; i < kTuningCount; ++i) std::printf(" %c=%s", kTunings[i].key, kTunings[i].name);
-    std::printf(", i/e antenna, n noise floor\n");
+    std::printf(", i/e antenna, n noise floor, w watchdog off/on, r restart rx\n");
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, well_formed = 0, malformed = 0, ambiguous = 0, last_stat = nowMs();
+    uint32_t adv_valid = 0, adv_not_valid = 0, grp_pub_ok = 0, grp_pub_fail = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
         if (ch == 'i' || ch == 'e') { setAntenna(ch == 'i'); }
-        else if (ch == 'n') {
+        else if (ch == 'w') {
+            g_watch.on = !g_watch.on;
+            std::printf("# WATCHDOG %s\n", g_watch.on ? "on" : "off");
+        } else if (ch == 'r') {
+            restartReceive("key", rssiInst(), true);
+        } else if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
             for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
             std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm\n", (double)lo, (double)(sum / 50), (double)hi);
@@ -489,17 +612,55 @@ extern "C" void app_main(void) {
                         if (hs == mc::Status::Ok) printHex(h, 8); else std::printf("(%s)", mc::to_string(hs));
                         std::printf(" by_bytes=%s%s us=%" PRId64 "\n", meshy::to_string(by_bytes.protocol()),
                                     by_bytes.ambiguous() ? "(ambiguous)" : "", u1 - u0);
+                        if (f.payload_type == static_cast<uint8_t>(mc::PayloadType::Advert)) {
+                            mc::Advert adv;
+                            mc::Status as = mc::decode_advert(f.payload, adv);
+                            int64_t v0 = esp_timer_get_time();
+                            bool sig_ok = as == mc::Status::Ok && mc::verify_advert(adv);
+                            int64_t v1 = esp_timer_get_time();
+                            if (sig_ok) ++adv_valid; else ++adv_not_valid;
+                            std::printf("# ADV n=%" PRIu32 " decode=%s signature=%s verify_us=%" PRId64 "\n",
+                                        seq, mc::to_string(as), sig_ok ? "valid" : "NOT_VALID", v1 - v0);
+                        } else if (g_pub_ready && f.payload_type == static_cast<uint8_t>(mc::PayloadType::GrpTxt)) {
+                            mc::ChanEncEnvelope env;
+                            if (mc::decode_chan_enc_envelope(f.payload, env) == mc::Status::Ok
+                                && env.channel_hash == g_pub_hash) {
+                                uint8_t pt[mc::kMaxPacketPayload];
+                                size_t  pt_len = 0;
+                                mc::Status ds = mc::chan_enc_decrypt(g_pub_secret, f.payload,
+                                                                     mc::byte_span{ pt, sizeof(pt) }, &pt_len);
+                                if (ds == mc::Status::Ok) {
+                                    mc::TxtMsgPlaintext msg;
+                                    mc::Status ts = mc::decode_txt_msg_plaintext(mc::const_byte_span{ pt, pt_len }, msg);
+                                    ++grp_pub_ok;
+                                    std::printf("# GRP_DEC n=%" PRIu32 " ch_hash=0x%02x decrypt=ok txt=%s body_len=%u ts=%" PRIu32 "\n",
+                                                seq, env.channel_hash, mc::to_string(ts),
+                                                ts == mc::Status::Ok ? (unsigned)msg.body.size : 0u,
+                                                ts == mc::Status::Ok ? msg.timestamp : 0u);
+                                } else {
+                                    ++grp_pub_fail;
+                                    std::printf("# GRP_DEC n=%" PRIu32 " ch_hash=0x%02x decrypt=%s\n",
+                                                seq, env.channel_hash, mc::to_string(ds));
+                                }
+                                mc::secure_zero(pt, sizeof(pt));
+                            }
+                        }
                     },
                     [&](const meshy::Identified&) {
                         std::printf("# MC n=%" PRIu32 " unexpected: not identified on a MeshCore sync word\n", seq);
                     });
             }
         }
+        watchReceiver(*tuning, irq);
         if (nowMs() - last_stat >= 30000) {
             last_stat = nowMs();
             std::printf("# STAT t=%" PRIu32 " preset=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " well_formed=%" PRIu32 " malformed=%" PRIu32
-                        " ambiguous_by_bytes=%" PRIu32 " rssi_inst=%.1f status=0x%02x\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
-                        well_formed, malformed, ambiguous, (double)rssiInst(), getStatus());
+                        " ambiguous_by_bytes=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
+                        " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32
+                        " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        well_formed, malformed, ambiguous, (double)rssiInst(), getStatus(), (double)g_watch.baseline,
+                        g_watch.on ? "on" : "off", g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms,
+                        adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail);
         }
         sleepMs(2);
     }
