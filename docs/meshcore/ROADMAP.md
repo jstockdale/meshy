@@ -10,24 +10,19 @@ optional for it.
 
 ### On-air verification
 
-Receive real traffic with the SDR listener in `tools/meshcore/` (built,
-self-tested, and shown on an RTL-SDR to receive live LoRa frames
-correctly; it has heard no MeshCore traffic yet, see
-[../VALIDATION.md](../VALIDATION.md)) or with the sniffer firmware in
-`tests/device/t_display_p4_meshcore`, decode it with this library, and
-compare against the Python reference. Then transmit:
+Receive real traffic and compare this library's decoding with the Python
+reference. A start has been made: a T3-S3 running
+`tests/device/t3_s3_radio` has received three frames from a live network
+and both decoders agree on them ([../VALIDATION.md](../VALIDATION.md)).
+That is the envelope only. What is needed is volume, and frames whose
+keys we hold, so that payloads are compared too: a stock device set to
+known channel keys, or a network whose public channel key is known. The
+SDR listener in `tools/meshcore/` receives strong signals correctly and
+was not sensitive enough for that network from where it stood. Then
+transmit:
 have a stock device accept an ADVERT, a text message and an ACK produced
 by this code, and route through a stock repeater. Every disagreement
 becomes a vector and a question for the specification's author.
-
-### Ed25519 on ESP-IDF
-
-Stock mbedTLS 3.6 has no Ed25519, so an ESP32 build cannot create an
-identity, sign an ADVERT or verify one. Add a small Ed25519
-implementation with a compatible licence behind the existing backend
-interface (ruling R4.Q8), selected when PSA reports the algorithm
-missing. The backend interface and `ed25519_available()` are already
-shaped for this; the bootstrap vectors will cover it.
 
 ### ESP32-P4 build and run
 

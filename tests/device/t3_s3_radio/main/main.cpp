@@ -65,9 +65,11 @@
 #include <cstdlib>
 #include <cstring>
 
-#if MESHY_DEVICE_ALLOW_TX
+// The specification author's synthetic frames and the pack's test identities
+// and channel key, generated at build time (make_frames.py). Data only: the
+// receive-only build uses the identities for its start-up checks and has no
+// code that could send the frames.
 #include "test_frames.inc"
-#endif
 
 namespace {
 
@@ -481,7 +483,41 @@ void knownAnswers() {
     uint8_t r1[16] = {0}, r2[16] = {0};
     ok = be->random_secure(r1, sizeof r1) && be->random_secure(r2, sizeof r2);
     check("random source answers, twice differently", ok && !sameBytes(r1, r2, 16));
-    std::printf("# KAT %-34s %s\n", "Ed25519 in this backend", mc::ed25519_available() ? "yes" : "no");
+    // Ed25519. mbedTLS has none; this backend's comes from Monocypher.
+    // ed25519_available() verifies RFC 8032's first test vector. The pack's
+    // two test identities give known public keys for known seeds. Then a
+    // signature made here must verify here, and stop verifying when the
+    // message changes; and the same through an ADVERT.
+    check("Ed25519 verifies RFC 8032 test 1", mc::ed25519_available());
+    uint8_t pub[32] = {0}, sig[64] = {0};
+    int64_t u0 = esp_timer_get_time();
+    ok = be->ed25519_pubkey_from_seed(kTestAliceSeed, pub);
+    int64_t u1 = esp_timer_get_time();
+    check("Ed25519 public key, test identity 1", ok && sameBytes(pub, kTestAlicePub, 32));
+    ok = be->ed25519_pubkey_from_seed(kTestBobSeed, pub);
+    check("Ed25519 public key, test identity 2", ok && sameBytes(pub, kTestBobPub, 32));
+    static const uint8_t msg[] = "meshy on a device";
+    int64_t u2 = esp_timer_get_time();
+    ok = be->ed25519_sign(kTestAliceSeed, msg, sizeof(msg) - 1, sig);
+    int64_t u3 = esp_timer_get_time();
+    bool verified = be->ed25519_verify(kTestAlicePub, sig, msg, sizeof(msg) - 1);
+    int64_t u4 = esp_timer_get_time();
+    check("Ed25519 sign, then verify", ok && verified);
+    check("Ed25519 refuses a changed message", !be->ed25519_verify(kTestAlicePub, sig, msg, sizeof(msg) - 2));
+    check("Ed25519 refuses another key", !be->ed25519_verify(kTestBobPub, sig, msg, sizeof(msg) - 1));
+    {
+        static const uint8_t app_data[5] = { 0x01, 't', 'e', 's', 't' };
+        mc::Advert adv;
+        std::memcpy(adv.pubkey, kTestAlicePub, 32);
+        adv.timestamp = 1765238400u;
+        adv.app_data  = mc::const_byte_span{ app_data, sizeof(app_data) };
+        bool signed_ok = mc::sign_advert(kTestAliceSeed, adv) == mc::Status::Ok;
+        bool good = signed_ok && mc::verify_advert(adv);
+        adv.timestamp += 1;
+        check("ADVERT signed and verified; a later timestamp refused", good && !mc::verify_advert(adv));
+    }
+    std::printf("# KAT Ed25519 timing on this device: public key %" PRId64 " us, sign %" PRId64 " us, verify %" PRId64 " us\n",
+                u1 - u0, u3 - u2, u4 - u3);
     std::printf("# KAT summary: %d ok, %d failed\n", pass, fail);
 }
 

@@ -4,13 +4,13 @@
 //
 // mbedTLS 3.x backend for the meshy-meshcore crypto vtable.  Selected
 // at compile time via `#define MESHY_MESHCORE_CRYPTO_USE_MBEDTLS`.  Uses the
-// PSA Crypto API throughout, since (a) PSA is the future-proof
-// surface in mbedTLS 4.x and (b) PSA is the only API that exposes
-// Ed25519 / X25519 in mbedTLS 3.x.
+// PSA Crypto API for hashing, HMAC, AES, key agreement and random
+// numbers, since PSA is the future-proof surface in mbedTLS 4.x.  Ed25519
+// is the exception: mbedTLS has none, and it comes from Monocypher (see
+// the Ed25519 section below).
 //
-// The wrapper requires mbedTLS 3.x.  On 2.x the compile aborts with a
-// clear `#error`; the legacy 2.28 LTS desktop install does not have
-// Ed25519 / X25519 support of any kind and cannot drive this backend.
+// The wrapper requires mbedTLS 3.x.  On 2.x the compile stops with a
+// clear `#error`.
 //
 // As with the OpenSSL backend, no function here calls abort.  A PSA call
 // that fails (PSA not initialised, no key slot free, allocation failure,
@@ -23,6 +23,7 @@
 #define MESHY_MESHCORE_DETAIL_CRYPTO_MBEDTLS_H
 
 #include "meshy/meshcore/detail/crypto_backend.h"
+#include "meshy/meshcore/detail/ed25519_monocypher.h"
 
 // ---------------------------------------------------------------------------
 // Implementation block.  Active only in the single TU that defined
@@ -167,82 +168,38 @@ inline bool aes128_ecb_decrypt(const std::uint8_t key[16],
 
 // ---- Ed25519 sign / verify --------------------------------------------
 //
-// IMPORTANT: stock mbedTLS 3.6.x declares the PSA EdDSA identifiers but
-// ships no implementation behind them, so on such a build
-// psa_import_key() for a twisted-Edwards key returns
-// PSA_ERROR_NOT_SUPPORTED.  All three functions below then return false
-// (never abort), which the codec reports as Status::BackendNotAvailable
-// for sign / pubkey derivation.  For verify, "unsupported" is
-// indistinguishable from "bad signature" at this interface, so callers
-// should check ed25519_available() (identity.h) once at start-up.
-// A build whose PSA layer does implement EdDSA works unchanged.
+// mbedTLS 3.6.x declares the PSA EdDSA identifiers and ships no
+// implementation behind them, so there is no Ed25519 to call in the
+// library.  These three go to Monocypher instead, a third-party library
+// vendored unchanged in src/monocypher/ and compiled by
+// src/meshcore_monocypher.cpp and src/meshcore_ed25519_monocypher.cpp
+// (see detail/ed25519_monocypher.h for what it provides).  A build on
+// this backend must compile those two files as well as the one that
+// defines MESHY_MESHCORE_IMPLEMENTATION; forgetting them is a link error
+// naming monocypher_ed25519_*.
+//
+// PSA is not tried first.  One path that is tested on every run is worth
+// more here than a second that would only start to be taken, untested,
+// the day a library update brings EdDSA with it.
+//
+// Up to 0.9.0 these returned false on stock mbedTLS, and a device could
+// neither make an identity nor check an ADVERT.
 
 inline bool ed25519_sign(const std::uint8_t  seed[32],
                          const std::uint8_t* msg, std::size_t msg_len,
                          std::uint8_t        sig[64]) noexcept {
-    if (!psa_init_once()) return false;
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
-    psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
-    psa_set_key_type(&attr,
-        PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS));
-    psa_set_key_bits(&attr, 255);
-
-    psa_key_id_t kid = 0;
-    if (psa_import_key(&attr, seed, 32, &kid) != PSA_SUCCESS) return false;
-
-    std::size_t outlen = 0;
-    const psa_status_t st = psa_sign_message(
-        kid, PSA_ALG_PURE_EDDSA, msg, msg_len, sig, 64, &outlen);
-    psa_destroy_key(kid);
-    return st == PSA_SUCCESS && outlen == 64;
+    return monocypher_ed25519_sign(seed, msg, msg_len, sig);
 }
 
 inline bool ed25519_verify(const std::uint8_t  pubkey[32],
                            const std::uint8_t  sig[64],
                            const std::uint8_t* msg, std::size_t msg_len) noexcept {
-    if (!psa_init_once()) return false;
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
-    psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
-    psa_set_key_type(&attr,
-        PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_TWISTED_EDWARDS));
-    psa_set_key_bits(&attr, 255);
-
-    psa_key_id_t kid = 0;
-    psa_status_t st = psa_import_key(&attr, pubkey, 32, &kid);
-    if (st != PSA_SUCCESS) {
-        // Malformed pubkey, or no EdDSA in this PSA build: verify-fail.
-        return false;
-    }
-    st = psa_verify_message(kid, PSA_ALG_PURE_EDDSA,
-                            msg, msg_len, sig, 64);
-    psa_destroy_key(kid);
-    return st == PSA_SUCCESS;
+    return monocypher_ed25519_verify(pubkey, sig, msg, msg_len);
 }
 
 inline bool ed25519_pubkey_from_seed(const std::uint8_t seed[32],
                                      std::uint8_t       pubkey[32]) noexcept {
-    if (!psa_init_once()) return false;
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    // EXPORT is required for psa_export_public_key to be allowed; the
-    // attribute applies to public-key derivation from the imported
-    // keypair regardless of the SIGN_MESSAGE flag.
-    psa_set_key_usage_flags(&attr,
-        PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_EXPORT);
-    psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
-    psa_set_key_type(&attr,
-        PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS));
-    psa_set_key_bits(&attr, 255);
-
-    psa_key_id_t kid = 0;
-    if (psa_import_key(&attr, seed, 32, &kid) != PSA_SUCCESS) return false;
-
-    std::size_t outlen = 0;
-    const psa_status_t st = psa_export_public_key(
-        kid, pubkey, 32, &outlen);
-    psa_destroy_key(kid);
-    return st == PSA_SUCCESS && outlen == 32;
+    return monocypher_ed25519_pubkey_from_seed(seed, pubkey);
 }
 
 // ---- X25519 ECDH from Ed25519 (the load-bearing transposition) --------

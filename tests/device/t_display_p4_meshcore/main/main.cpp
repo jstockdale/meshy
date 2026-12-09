@@ -387,9 +387,9 @@ void knownAnswers() {
     ok = be->random_secure(r1, sizeof r1) && be->random_secure(r2, sizeof r2);
     check("random source answers, twice differently", ok && !sameBytes(r1, r2, 16));
 
-    // Ed25519 is reported, not required: stock mbedTLS 3.6 has none, and
-    // nothing a sniffer does needs it.
-    std::printf("# KAT %-34s %s\n", "Ed25519 in this backend", mc::ed25519_available() ? "yes" : "no (ADVERT signatures cannot be checked on the device)");
+    // Ed25519: mbedTLS has none, so this backend's comes from Monocypher.
+    // ed25519_available() verifies RFC 8032's first test vector with it.
+    check("Ed25519 verifies RFC 8032 test 1", mc::ed25519_available());
     std::printf("# KAT summary: %d ok, %d failed\n", pass, fail);
 }
 

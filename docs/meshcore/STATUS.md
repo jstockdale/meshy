@@ -3,11 +3,9 @@
 ## Result
 
 **All 55 conformance vectors from the specification's author pass** on
-OpenSSL, with no warnings and no sanitizer findings. On mbedTLS the same
-vectors pass except the parts that need Ed25519 (two sign/verify vectors,
-one negative vector, and ADVERT signature checks), which stock mbedTLS
-3.6 cannot do; there the tests assert that the library reports the gap
-instead.
+OpenSSL and on mbedTLS, with no warnings and no sanitizer findings.
+mbedTLS 3.6 has no Ed25519; that backend's comes from Monocypher, and it
+reproduces OpenSSL's keys and signatures byte for byte.
 
 **Not yet done: any exchange with a real MeshCore device.** Every check
 so far compares this code with the written specification, the author's
@@ -19,25 +17,27 @@ matches the firmware in the field. 0.9.0 exists so that can be tested;
 ```
 $ cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
 $ ctest --test-dir build
-100% tests passed, 0 tests failed out of 28
+100% tests passed, 0 tests failed out of 31
 ```
 
 | Build | ctest | Assertions | Warnings |
 |---|---|---|---|
-| OpenSSL 3 | 28 passed | 7,323 | 0 |
-| mbedTLS 3.6 | 27 passed, 1 skipped (example needs Ed25519) | 7,208 | 0 |
-| NULL | 18 passed | 3,348 | 0 |
-| OpenSSL + ASan + UBSan | 28 passed | 7,323 | 0 |
+| OpenSSL 3 | 31 passed | 8,142 | 0 |
+| mbedTLS 3.6 | 31 passed, none skipped | 8,142 | 0 |
+| NULL | 20 passed | 3,348 | 0 |
+| OpenSSL + ASan + UBSan | 31 passed | 8,142 | 0 |
 | Mutation fuzzer, ASan + UBSan | 35,000,000 iterations (10,000,000 on the released tree) | 0 invariant violations, 0 reports | 0 |
 
-The counts fell by nine at 0.9.1: ten tests that each checked one NULL
-backend primitive called `abort()` became one test,
-`test_backend_failure`, that checks every primitive refuses and every
-call site fails closed (157 assertions on a real backend).
+The counts changed at 0.9.1. Ten tests that each checked one NULL backend
+primitive called `abort()` became one test, `test_backend_failure`, that
+checks every primitive refuses and every call site fails closed (157
+assertions on a real backend). `test_ed25519` and two Python checks of
+its packs were added (789 assertions). The mbedTLS column now equals the
+OpenSSL one: with Ed25519 on that backend nothing is skipped or replaced.
 
 The table is the default build. With `-DMESHY_MESHCORE_BUILD_TOOLS=ON`
 and `-DMESHY_MESHCORE_BUILD_FUZZ=ON` two more ctests run (the SDR tool's
-end-to-end self-test and a short fuzz pass), 30 in all, and the SDR
+end-to-end self-test and a short fuzz pass), 33 in all, and the SDR
 tool's own pytest suite has 81 tests.
 
 ## How it was checked
@@ -67,6 +67,9 @@ What that review found, and what was done:
 
 Evidence that the tests can fail:
 
+- The code around Monocypher on the mbedTLS backend was broken in twelve
+  ways (a refusal believed, a length off by one, the wrong seed, a key not
+  copied out); `test_ed25519` and its neighbours fail for every one.
 - The pipeline rules, and each check of a crypto backend result, were
   each removed or broken in turn (119 mutations: 73 and 46),
   re-run against the final tree. 118 make a test or a compile-time
@@ -113,9 +116,9 @@ on hardware.
 
 1. **No on-air verification.** See above. The SDR listener in `tools/meshcore/`
    and a hardware run are the plan.
-2. **No Ed25519 on stock mbedTLS**, so an ESP32 build cannot create an
-   identity or verify an ADVERT. Needs a vendored Ed25519 behind the
-   backend interface (R4.Q8).
+2. ~~No Ed25519 on stock mbedTLS.~~ Done at 0.9.1: the mbedTLS backend
+   uses Monocypher 4.0.3, vendored unchanged (R4.Q8; see CORRECTIONS.md
+   for the choice and its licence).
 3. **Open questions with the specification's author** (Round 5): the
    PATH plaintext limit, the TRACE size budget, DISCOVER_REQ lengths, and
    others where the specification and the rulings disagree. The library's

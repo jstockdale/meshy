@@ -38,6 +38,14 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   a real device yet. Its tests are in `tests/meshcore/`, its tools (a
   frame inspector and a receive-only SDR instrument) in `tools/meshcore/`,
   its documents in `docs/meshcore/`.
+- **Ed25519 for the MeshCore side on mbedTLS**, which has none, from
+  Monocypher 4.0.3, vendored unchanged in `src/monocypher/` under its
+  2-clause BSD licence; the first third-party code in the tree
+  ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). An ESP-IDF build can
+  now create MeshCore identities and sign and verify ADVERTs. It is not
+  compiled into builds that use OpenSSL, and nothing on the
+  Meshtastic-compatible side uses it. `tests/check_third_party.sh` holds
+  the vendored files to their released hashes.
 - **`<meshy/protocol.h>`**: `meshy::Protocol`; the LoRa sync words
   `meshy::kSyncWordMeshtastic` (0x2B) and `meshy::kSyncWordMeshCore`
   (0x12); `protocol_for_sync_word`, `sync_word_for`; and
@@ -99,10 +107,11 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
 
 ### Changed by the addition
 
-- **The ESP-IDF component compiles one source file**
-  (`src/meshcore_impl.cpp`, with the mbedTLS backend). The
+- **The ESP-IDF component compiles three source files**
+  (`src/meshcore_impl.cpp` with the mbedTLS backend, and two that compile
+  Monocypher). The
   Meshtastic-compatible side is still header-only, and the linker drops
-  the file's contents from a program that does not use the MeshCore side.
+  their contents from a program that does not use the MeshCore side.
   A component directory made by copying only `include/`, `CMakeLists.txt`
   and `idf_component.yml` is still registered header-only, as before;
   copy `src/` as well to have the MeshCore side.

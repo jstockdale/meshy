@@ -8,8 +8,28 @@ Its version is independent of meshy's.
 
 ## [0.9.1] — unreleased
 
-The crypto backends fail closed instead of aborting. First change made
-inside the meshy tree; see meshy's own `CHANGELOG.md` for the move.
+The crypto backends fail closed instead of aborting, and the mbedTLS
+backend has Ed25519. First changes made inside the meshy tree; see meshy's
+own `CHANGELOG.md` for the move.
+
+### Added
+
+- **Ed25519 on the mbedTLS backend**, which mbedTLS 3.6 lacks. It comes
+  from Monocypher 4.0.3, vendored unchanged in `src/monocypher/` under its
+  2-clause BSD licence and compiled into its own namespace. On that
+  backend `ed25519_available()` is now true, identities can be created,
+  ADVERTs signed and verified, and no test is skipped. A build on mbedTLS
+  compiles two more source files, `src/meshcore_monocypher.cpp` and
+  `src/meshcore_ed25519_monocypher.cpp`.
+- `test_ed25519`, on both real backends: the five Ed25519 vectors of
+  RFC 8032 section 7.1; 128 key pairs and signatures made with OpenSSL,
+  which each backend must reproduce byte for byte; 255 broken signatures
+  that OpenSSL refuses, which each backend must refuse. Two packs of
+  meshy's own under `tests/meshcore/vectors/` with their generator, and
+  two Python checks that hold the packs to OpenSSL.
+- 12 mutation entries for the code around Monocypher
+  (`mutation_check.py --mbedtls`), all caught. `tests/check_third_party.sh`
+  holds the vendored files to their released hashes.
 
 ### Changed
 

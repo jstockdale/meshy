@@ -637,10 +637,26 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
     use on hardware, and it meant the Meshtastic-compatible side could be
     checked on the same board straight after the MeshCore tests.
 
+16. **Monocypher for Ed25519 on mbedTLS, used as released.** The owner
+    chose it (2-clause BSD) from the options on 2026-12-08;
+    `docs/meshcore/CORRECTIONS.md` has the licence of each candidate as
+    read at its source. Its four files are in `src/monocypher/`
+    unchanged, held to their hashes by `tests/check_third_party.sh`, and
+    the functions called are its RFC 8032 ones
+    (`crypto_ed25519_*`, SHA-512), not its `crypto_eddsa_*` (BLAKE2b). It
+    is compiled as C++ into namespace `meshy_meshcore_monocypher`, a
+    switch Monocypher provides, so an application's own Monocypher does
+    not collide. No signature logic of ours surrounds it: the glue turns
+    a seed into Monocypher's key form, calls it and wipes. The price is a
+    second SHA-512 in such builds and two more source files for the
+    mbedTLS backend. PSA is not tried first, so there is one path and it
+    is the tested one.
+
 ### What was run
 
 | | Result |
 |---|---|
+| Ed25519 on both MeshCore backends | RFC 8032's five vectors; 128 OpenSSL-made key pairs and signatures reproduced byte for byte by the mbedTLS build; 255 broken signatures refused by both; 12 of 12 mutations of the glue caught. Matrix 31 / 31 / 20 / 31 / 31 with nothing skipped, 8,142 assertions on each real backend. |
 | LilyGO T3-S3 (ESP32-S3, SX1262), first run of either side on that chip | MeshCore side: backend known-answer checks 5 of 5 on the device; 32 frames transmitted off-network and received byte for byte by an SDR, with the decoders agreeing on every one. Meshtastic-compatible side: 34 live frames, device and desktop agree on all of them. Details in [docs/VALIDATION.md](docs/VALIDATION.md). |
 | The Meshtastic-compatible side on OpenSSL 3.5 | 425 of 425 vectors with gcc and clang and under ASan + UBSan; fuzz corpus replay clean; 12 header checks; 13 of 13 mutations of the OpenSSL branches caught; against mbedtls 3.6, 2,859 generated cases and 400 CCM round trips in each direction with no disagreement; CMake build, install and `find_package` consumer with `MESHY_CRYPTO_BACKEND=OPENSSL` |
 | `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
@@ -655,17 +671,13 @@ is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
   device or on the air**, and does not need to: devices use mbedtls. It
   has also only been compared with mbedtls 3.6 here; CI compares it with
   2.28.
-- **Ed25519 on the mbedTLS backend.** Stock mbedTLS 3.6 has none, so on a
-  device the MeshCore side cannot create an identity or check an ADVERT's
-  signature. The specification's author recommends vendoring a small
-  implementation; which one is a licensing decision that has not been
-  made.
 - **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
   refuses to compile on 2.x.
-- **No MeshCore frame from another implementation has been decoded**, and
-  none of ours has been decoded by one. Nothing was heard on the settings
-  tried, on an SDR or on the T3-S3; see the validation notes. The frames
-  meshy sends have so far been received only by meshy's own tools.
+- **Nothing has been exchanged with a real MeshCore device.** Three frames
+  from a live network were received and their envelopes decoded, in
+  agreement with the reference parser; none could be decrypted, for want
+  of keys. The frames meshy sends have so far been received only by
+  meshy's own tools, and none has been sent on a setting a network uses.
 
 ## Version labels in the docs (2026-12-01)
 

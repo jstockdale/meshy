@@ -8,7 +8,7 @@ which one a received frame belongs to.
 | Side | Speaks | State | Builds as |
 |---|---|---|---|
 | Meshtastic-compatible | a subset of the Meshtastic® protocol, sufficient to participate as a CLIENT, CLIENT_MUTE, or ROUTER_LATE node | released; validated on a device and on the air | header-only, mbedtls |
-| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, and has not yet exchanged a packet with a real device | headers plus one source file; OpenSSL 3 or mbedTLS 3.x |
+| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, runs on an ESP32-S3, and has decoded the envelopes of frames from a live network; it has not yet exchanged a packet with a real device | headers plus source files; OpenSSL 3, or mbedTLS 3.x with Monocypher for Ed25519 |
 
 The first is the original library and everything below up to
 [Two protocols](#two-protocols) is about it. It has not moved: a program
@@ -37,7 +37,10 @@ as before. The second has its own documentation in
   2.28+ (off-target via compat shim), or OpenSSL 3 on a desktop
   (`-DMESH_CRYPTO_USE_OPENSSL=1`); for the MeshCore side, OpenSSL 3 or
   mbedTLS 3.x. A desktop program can run both sides on OpenSSL alone.
-- **License**: BSD-3-Clause.
+  mbedTLS has no Ed25519, which MeshCore identities need, so that
+  combination also compiles Monocypher, vendored unchanged under its
+  2-clause BSD licence ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+- **License**: BSD-3-Clause for everything of meshy's.
 
 ## What's implemented
 
@@ -152,8 +155,9 @@ dependencies:
 Then add `meshy` to `REQUIRES` (or `PRIV_REQUIRES`) in the
 `idf_component_register()` call of whichever component includes it.
 It pulls in IDF's own mbedtls. The Meshtastic-compatible side is
-header-only; the component also compiles the MeshCore side's one source
-file, which the linker leaves out of a program that does not use it.
+header-only; the component also compiles the MeshCore side's three source
+files (its implementation, and Monocypher for Ed25519), which the linker
+leaves out of a program that does not use that side.
 
 ### Use from desktop CMake
 

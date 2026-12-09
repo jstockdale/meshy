@@ -45,8 +45,8 @@ asked to build something that cannot fit.
 
 `BackendNotAvailable` is what any function that needs a crypto primitive
 returns when the crypto library could not do its part: a build with the
-NULL backend, an algorithm the backend lacks (Ed25519 on stock mbedTLS),
-or a failure inside the library such as an allocation. Nothing aborts.
+NULL backend, an algorithm the backend lacks, or a failure inside the
+library such as an allocation. Nothing aborts.
 The function has produced nothing: output buffers are zeroed or left as
 they were, never half written, and a failure while checking a tag is
 never reported as `MacMismatch`. `compute_transport_code`, which returns
@@ -106,8 +106,11 @@ bool    is_small_order_pubkey(const uint8_t pubkey[32]);
 
 `generate_identity` draws seeds until the public key's first byte is
 neither 0x00 nor 0xFF, and wipes rejected seeds. `ed25519_available()`
-reports whether the linked crypto library can do Ed25519 at all; when it
-cannot, identity functions return `BackendNotAvailable`.
+reports whether the backend can do Ed25519 at all, by verifying RFC 8032's
+first test vector; when it cannot, identity functions return
+`BackendNotAvailable`. It is true on the OpenSSL backend and, since 0.9.1,
+on the mbedTLS backend (through Monocypher); it is false on the NULL
+backend.
 
 ## `composite.h` (§3)
 

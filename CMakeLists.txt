@@ -9,7 +9,9 @@
 # source file, src/meshcore_impl.cpp, which holds its crypto backend; on
 # ESP-IDF that is the mbedTLS (PSA) backend. A project that never includes
 # <meshy/meshcore/meshcore.h> pays nothing for it: the linker drops the
-# unreferenced object.
+# unreferenced object.  Two more files compile Monocypher (src/monocypher/,
+# third-party, 2-clause BSD), which gives that backend the Ed25519 that
+# mbedTLS lacks.
 #
 # A component directory made by copying include/, CMakeLists.txt and
 # idf_component.yml, as was enough before the MeshCore side existed, has no
@@ -21,6 +23,8 @@
 if(ESP_PLATFORM)
     if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/meshcore_impl.cpp")
         idf_component_register(SRCS "src/meshcore_impl.cpp"
+                                    "src/meshcore_monocypher.cpp"
+                                    "src/meshcore_ed25519_monocypher.cpp"
                                INCLUDE_DIRS "include"
                                REQUIRES mbedtls)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_MESHCORE_CRYPTO_USE_MBEDTLS)
@@ -237,6 +241,12 @@ if(_meshy_meshcore_build)
         message(STATUS "meshy: MeshCore mbedTLS crypto  = ${MESHY_MESHCORE_MBEDTLS_CRYPTO_LIB}")
         target_include_directories(meshy_meshcore_impl PUBLIC "${MESHY_MESHCORE_MBEDTLS_INCLUDE_DIR}")
         target_link_libraries(meshy_meshcore_impl PUBLIC "${MESHY_MESHCORE_MBEDTLS_CRYPTO_LIB}")
+        # mbedTLS has no Ed25519. Monocypher (src/monocypher/, third-party,
+        # vendored unchanged, 2-clause BSD) provides it, compiled as C++ in
+        # a namespace of its own by these two files.
+        target_sources(meshy_meshcore_impl PRIVATE
+            src/meshcore_monocypher.cpp
+            src/meshcore_ed25519_monocypher.cpp)
     endif()
 endif()
 

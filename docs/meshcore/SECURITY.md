@@ -81,8 +81,17 @@ peer, and has been raised with the specification's author.
   only when the backend is otherwise working. `compute_transport_code`
   returns 0x0000, which matches no frame. Up to 0.9.0 these failures
   called `abort()`, which on a device is a reboot.
-- **Stock mbedTLS cannot verify ADVERTs** (no Ed25519). On that backend
-  every ADVERT is rejected, which fails closed.
+- **Ed25519 on the mbedTLS backend is Monocypher's**, not mbedTLS's,
+  which has none. Monocypher describes itself as running in constant
+  time, with no secret-dependent branches or indices, and excludes from
+  that claim processors that do not multiply in constant time; that has
+  not been measured on an ESP32. Its verification refuses a signature
+  whose S is not below the group order and a public key or R that is not
+  on the curve, and accepts non-canonical encodings of the public key and
+  of R (which name the same points). OpenSSL's differs in such corner
+  cases at most; on the 255 broken signatures of the differential pack
+  the two agree. Small-order public keys are refused by this module
+  before either library is asked.
 
 ## Reporting
 

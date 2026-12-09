@@ -30,6 +30,10 @@ set(_synthetic_json  "${_vec_dir}/meshcore_lite_synthetic_vectors.json")
 set(_bootstrap_json  "${_vec_dir}/meshcore_lite_bootstrap_vectors.json")
 set(_keepalive_json  "${_vec_dir}/meshcore_lite_keepalive_vectors.json")
 set(_crosscheck_json "${_vec_dir}/meshcore_lite_crosscheck_vectors.json")
+# meshy's own Ed25519 packs: RFC 8032 section 7.1, and a differential pack
+# made with OpenSSL (scripts/gen_ed25519_vectors.py).
+set(_ed25519_rfc_json  "${_vec_dir}/ed25519_rfc8032_vectors.json")
+set(_ed25519_diff_json "${_vec_dir}/ed25519_differential_vectors.json")
 
 # ---- Generated vector headers -------------------------------------------
 #
@@ -72,6 +76,8 @@ meshy_meshcore_generate_inc(bootstrap_vectors gen_bootstrap_vectors_inc.py
     "${_bootstrap_json}")
 meshy_meshcore_generate_inc(keepalive_vectors gen_keepalive_vectors_inc.py
     "${_keepalive_json}")
+meshy_meshcore_generate_inc(ed25519_vectors gen_ed25519_inc.py
+    "${_ed25519_rfc_json}" "${_ed25519_diff_json}")
 
 # meshy_meshcore_add_test(<target> <source> [<generated header name>...])
 function(meshy_meshcore_add_test target source)
@@ -148,6 +154,8 @@ add_test(NAME gen_bootstrap_vectors_selftest
 if(NOT MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     # Every primitive against the bootstrap pack.
     meshy_meshcore_add_test(test_crypto_primitives test_crypto_primitives.cpp bootstrap_vectors)
+    # Ed25519 against RFC 8032 and against what OpenSSL signs and refuses.
+    meshy_meshcore_add_test(test_ed25519 test_ed25519.cpp ed25519_vectors)
     # Frame envelope and packet hash (SHA-256) for every synthetic frame.
     meshy_meshcore_add_test(test_wire test_wire.cpp synthetic_envelope)
     # One-shot encrypt/decrypt entry points from fixture seeds, plus the
@@ -163,13 +171,12 @@ if(NOT MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     meshy_meshcore_add_test(test_payload_anon_req test_payload_anon_req.cpp payload_vectors crosscheck_vectors)
     meshy_meshcore_add_test(test_payload_path     test_payload_path.cpp     payload_vectors crosscheck_vectors)
 
-    # OpenSSL always has Ed25519; a build where ed25519_available() says
-    # otherwise is broken and fails these tests.
-    if(MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "OPENSSL")
-        foreach(_t test_identity test_crypto_primitives test_envelope_e2e)
-            target_compile_definitions(${_t} PRIVATE MESHY_MESHCORE_TEST_EXPECT_ED25519=1)
-        endforeach()
-    endif()
+    # Every real backend has Ed25519: OpenSSL its own, mbedTLS through
+    # Monocypher. A build where ed25519_available() says otherwise is
+    # broken and fails these tests.
+    foreach(_t test_identity test_crypto_primitives test_envelope_e2e)
+        target_compile_definitions(${_t} PRIVATE MESHY_MESHCORE_TEST_EXPECT_ED25519=1)
+    endforeach()
 endif()
 
 # ---- Mutation fuzzer (tests/fuzz) ----------------------------------------
@@ -228,6 +235,18 @@ add_test(NAME py_crosscheck_regen
             "${_synthetic_json}" --check "${_crosscheck_json}")
 _meshy_meshcore_need_py_module(py_crosscheck_regen cryptography cryptography)
 _meshy_meshcore_need_py_module(py_crosscheck_regen nacl         pynacl)
+
+# The two Ed25519 packs agree with OpenSSL (every positive derives, signs
+# and verifies as stated; every negative is refused), and the differential
+# pack is what its script generates.
+add_test(NAME py_ed25519_packs
+    COMMAND "${Python3_EXECUTABLE}" "${_script_dir}/gen_ed25519_vectors.py" verify
+            "${_ed25519_rfc_json}" "${_ed25519_diff_json}")
+_meshy_meshcore_need_py_module(py_ed25519_packs cryptography cryptography)
+add_test(NAME py_ed25519_regen
+    COMMAND "${Python3_EXECUTABLE}" "${_script_dir}/gen_ed25519_vectors.py" differential
+            --check "${_ed25519_diff_json}")
+_meshy_meshcore_need_py_module(py_ed25519_regen cryptography cryptography)
 
 # Re-derive the small-order Ed25519 encodings from the curve equation and
 # compare with the table in identity.h.  Standard library only.

@@ -19,7 +19,7 @@ HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.
 
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
         meshcore-check meshcore-mutation \
-        test-openssl cross-backend mutation-openssl openssl-check
+        test-openssl cross-backend mutation-openssl openssl-check third-party
 
 all: $(TESTS_BIN)
 
@@ -58,7 +58,11 @@ headers:
 # Everything above plus the vectors. Use before opening a pull request.
 # meshcore-check is part of it when the MeshCore side can be built here
 # (cmake and OpenSSL development files present); see below.
-check: test headers tamper mutation fuzz-replay openssl-check meshcore-check
+check: test headers tamper mutation fuzz-replay third-party openssl-check meshcore-check
+
+# Vendored code is byte for byte what its project released.
+third-party:
+	tests/check_third_party.sh .
 
 # ---- OpenSSL as the crypto library of the Meshtastic-compatible side --------
 #
@@ -132,6 +136,11 @@ meshcore-check:
 # job (`meshcore-mutation`); run it here after changing a rule or a check.
 meshcore-mutation:
 	python3 tests/meshcore/mutation_check.py $(MESHCORE_BUILD)-mutation
+	@if [ -n "$(MBEDTLS_DIR)" ]; then \
+	    python3 tests/meshcore/mutation_check.py --mbedtls=$(MBEDTLS_DIR) $(MESHCORE_BUILD)-mutation-mbedtls; \
+	else \
+	    echo "meshcore-mutation: the mbedTLS backend's Ed25519 glue was not run (set MBEDTLS_DIR to an mbedTLS 3.x prefix)"; \
+	fi
 
 FUZZ_CXX     ?= clang++
 FUZZ_SECONDS ?= 60
@@ -156,4 +165,4 @@ fuzz-replay: tests/build/fuzz_replay
 
 clean:
 	rm -f $(TESTS_BIN)
-	rm -rf examples/build tests/build $(MESHCORE_BUILD) $(MESHCORE_BUILD)-mutation
+	rm -rf examples/build tests/build $(MESHCORE_BUILD) $(MESHCORE_BUILD)-mutation $(MESHCORE_BUILD)-mutation-mbedtls

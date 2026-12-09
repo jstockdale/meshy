@@ -5,7 +5,7 @@
 # backend results (composite.h, transport_code.h, wire.h, payload_chan_enc.h,
 # payload_txt_msg.h, identity.h, crypto_null.h).
 #
-#   tests/meshcore/mutation_check.py <scratch dir> [path to the meshy tree]
+#   tests/meshcore/mutation_check.py [--mbedtls[=PREFIX]] <scratch dir> [path to the meshy tree]
 #
 # The tree defaults to the one this script is in.  Copies the parts of it
 # the MeshCore build needs to the scratch directory, then applies one source mutation
@@ -14,7 +14,7 @@
 # when a test fails or the code no longer compiles (a static_assert).  It
 # prints one line per mutation and a list of survivors.
 #
-# Expected on 0.9.1: 119
+# Expected on 0.9.1, main list (built on OpenSSL): 119
 # mutations (73 on the pipeline, 46 on the fail-closed crypto checks); 116
 # caught by a failing test; 2 caught at compile time by a
 # static_assert in the tests (printed as "does not compile", and listed on
@@ -25,6 +25,8 @@
 # no test protects: add the test.  The exit status says the same: 0 only
 # when nothing but the equivalent mutation survived.
 #
+# With --mbedtls: 12 mutations of the Ed25519 glue, all caught, no survivor.
+#
 # A mutation whose search text no longer matches the source is reported as
 # a pattern failure: update the mutation when you change that code, and add
 # a mutation for every new rule you add (CONTRIBUTING.md, "Test discipline").
@@ -32,8 +34,23 @@
 # rebuilds for every mutation.
 import os, shutil, subprocess, sys
 
-WORK = sys.argv[1]          # scratch dir
-SRC = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
+# --mbedtls[=PREFIX] runs the mutations of the mbedTLS backend's Ed25519 glue
+# instead of the main list, in a build on mbedTLS (PREFIX is its install
+# prefix; /usr when omitted).  The main list is built on OpenSSL, where that
+# code is not compiled at all.
+MBEDTLS_PREFIX = None
+_args = []
+for _a in sys.argv[1:]:
+    if _a == '--mbedtls':
+        MBEDTLS_PREFIX = '/usr'
+    elif _a.startswith('--mbedtls='):
+        MBEDTLS_PREFIX = _a.split('=', 1)[1]
+    else:
+        _args.append(_a)
+if not _args:
+    sys.exit('usage: mutation_check.py [--mbedtls[=PREFIX]] <scratch dir> [path to the meshy tree]')
+WORK = _args[0]             # scratch dir
+SRC = _args[1] if len(_args) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 inc = 'include/meshy/meshcore/detail/'
 P, D, A, M, C = inc + 'pipeline.h', inc + 'dedup.h', inc + 'payload_ack.h', inc + 'payload_multipart.h', inc + 'payload_control.h'
 
@@ -185,6 +202,39 @@ for prim, tail, zero in [
 
 TESTS = ['test_pipeline', 'test_routing', 'test_payload_multipart', 'test_payload_control', 'test_payload_keepalive',
          'test_backend_failure']
+BACKEND_ARGS = ['-DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL']
+EQUIVALENT = {'drr: no self_pk null guard'}
+
+# ---- Ed25519 on the mbedTLS backend (0.9.1) --------------------------------
+#
+# The signature arithmetic is Monocypher's, vendored unchanged and held to
+# its release by a hash check (tests/check_third_party.sh); it is not
+# mutated here.  What is meshy's is the glue around it: the seed handed in,
+# the key copied out, the lengths passed on, the result believed.  Each of
+# these breaks one of those, and test_ed25519 (RFC 8032's vectors, and what
+# OpenSSL signs and refuses) must notice.
+G = 'src/meshcore_ed25519_monocypher.cpp'
+MB = inc + 'crypto_mbedtls.h'
+MUT_MBEDTLS = [
+ ('ed: verify believes a refusal', G, "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len) == 0;", "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len) <= 0;"),
+ ('ed: verify result inverted', G, "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len) == 0;", "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len) != 0;"),
+ ('ed: verify drops the last message byte', G, "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len) == 0;", "    return mono::crypto_ed25519_check(sig, pubkey, msg, msg_len ? msg_len - 1 : 0) == 0;"),
+ ('ed: every seed treated as zeros', G, "    std::memcpy(seed_copy, seed, 32);\n    mono::crypto_ed25519_key_pair(secret_key, pubkey, seed_copy);", "    std::memset(seed_copy, 0, 32);\n    mono::crypto_ed25519_key_pair(secret_key, pubkey, seed_copy);"),
+ ('ed: public key never copied out', G, "    expand_seed(seed, secret_key, pub);\n    std::memcpy(pubkey, pub, 32);\n", "    expand_seed(seed, secret_key, pub);\n"),
+ ('ed: sign drops the last message byte', G, "    mono::crypto_ed25519_sign(sig, secret_key, msg, msg_len);", "    mono::crypto_ed25519_sign(sig, secret_key, msg, msg_len ? msg_len - 1 : 0);"),
+ ('ed: sign commits to a public key of zeros', G, "    mono::crypto_ed25519_sign(sig, secret_key, msg, msg_len);", "    std::memset(secret_key + 32, 0, 32);\n    mono::crypto_ed25519_sign(sig, secret_key, msg, msg_len);"),
+ ('ed: sign reports failure', G, "    mono::crypto_wipe(secret_key, sizeof secret_key);\n    return true;\n}\n\nbool monocypher_ed25519_verify", "    mono::crypto_wipe(secret_key, sizeof secret_key);\n    return false;\n}\n\nbool monocypher_ed25519_verify"),
+ ('ed: backend sign never reaches Monocypher', MB, "    return monocypher_ed25519_sign(seed, msg, msg_len, sig);", "    (void)seed; (void)msg; (void)msg_len; (void)sig; return true;"),
+ ('ed: backend verify always refuses', MB, "    return monocypher_ed25519_verify(pubkey, sig, msg, msg_len);", "    (void)pubkey; (void)sig; (void)msg; (void)msg_len; return false;"),
+ ('ed: backend verify always accepts', MB, "    return monocypher_ed25519_verify(pubkey, sig, msg, msg_len);", "    (void)pubkey; (void)sig; (void)msg; (void)msg_len; return true;"),
+ ('ed: backend public key from another seed', MB, "    return monocypher_ed25519_pubkey_from_seed(seed, pubkey);", "    static const std::uint8_t other[32] = { 1 };\n    (void)seed; return monocypher_ed25519_pubkey_from_seed(other, pubkey);"),
+]
+if MBEDTLS_PREFIX is not None:
+    MUT = MUT_MBEDTLS
+    TESTS = ['test_ed25519', 'test_crypto_primitives', 'test_identity', 'test_payload_advert']
+    BACKEND_ARGS = ['-DMESHY_MESHCORE_CRYPTO_BACKEND=MBEDTLS', '-DMBEDTLS_DIR=' + MBEDTLS_PREFIX]
+    EQUIVALENT = set()
+    os.environ['LD_LIBRARY_PATH'] = MBEDTLS_PREFIX + '/lib:' + os.environ.get('LD_LIBRARY_PATH', '')
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -200,7 +250,7 @@ for part in ('include', 'src', os.path.join('tests', 'meshcore'), os.path.join('
     shutil.copytree(os.path.join(SRC, part), os.path.join(tree, part),
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 r = run(['cmake', '-S', tree, '-B', bld, '-G', 'Ninja', '-DMESHY_BUILD_TESTS=OFF',
-         '-DMESHY_BUILD_MESHCORE=ON', '-DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL',
+         '-DMESHY_BUILD_MESHCORE=ON', *BACKEND_ARGS,
          '-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1'])
 assert r.returncode == 0, r.stderr
 r = run(['cmake', '--build', bld, '--target'] + TESTS)
@@ -237,7 +287,6 @@ print('\nsurvivors:', survivors if survivors else 'none', f'({len(MUT)} mutation
 # is known to change nothing (see the header); it must survive, and if it
 # stops surviving this list is out of date.  Anything else that survives, and
 # any pattern that no longer matches, fails the run.
-EQUIVALENT = {'drr: no self_pk null guard'}
 real = [s for s in survivors if not s.endswith(' (no compile)')]
 unexpected = sorted(s for s in real if s not in EQUIVALENT)
 now_caught = sorted(s for s in EQUIVALENT if s not in real)

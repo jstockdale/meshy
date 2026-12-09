@@ -21,13 +21,6 @@ remove the duplication and give one place to add a third library. It
 means restructuring the released side's crypto calls, so it should come
 with a device re-validation.
 
-### Ed25519 on the mbedTLS backend of the MeshCore side
-
-Stock mbedTLS 3.6 has no Ed25519, so on a device the MeshCore side cannot
-create an identity or verify an ADVERT. This is the first condition of
-that side's 1.0 and is described in its roadmap. Which implementation to
-use is a licensing decision.
-
 ### mbedTLS 2.28 for the MeshCore side
 
 Its mbedTLS backend uses the PSA API and refuses to compile on 2.x, so a

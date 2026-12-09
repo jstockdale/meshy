@@ -21,8 +21,10 @@ testing. BSD-3-Clause. GitHub: `jstockdale/meshy`.
   compiled source file (`src/meshcore_impl.cpp`) and reaches its crypto
   through a backend table: OpenSSL 3, mbedTLS 3.x, or none. It is a
   pre-release (its support level is in `MESHY_MESHCORE_VERSION_*`): every
-  vector from the specification's author passes, and it has not yet
-  exchanged a packet with a real device.
+  vector from the specification's author passes, it runs on an ESP32-S3,
+  and it has decoded the envelopes of a few frames from a live network. It
+  has not yet exchanged a packet with a real device. On mbedTLS its
+  Ed25519 is Monocypher's, vendored in `src/monocypher/`.
 - **The front door** (`<meshy/protocols.h>`): `meshy::identify` answers
   from the radio's sync word or from the bytes, and hands back the frame
   tagged with its protocol (`meshy::MeshtasticBytes`,
@@ -113,7 +115,8 @@ CMake:
 ```sh
 make meshcore-check      # every configuration: OpenSSL, OpenSSL + ASan/UBSan, no crypto;
                          # add CLANGXX=clang++ and MBEDTLS_DIR=/usr for clang and mbedTLS 3.x
-make meshcore-mutation   # slow: removes each rule and each crypto-result check in turn
+make meshcore-mutation   # slow: removes each rule and each crypto-result check in turn;
+                         # with MBEDTLS_DIR set, also the Ed25519 glue of the mbedTLS backend
 tests/meshcore/reproducers/run.sh    # the defects fixed before 0.9.0, under ASan + UBSan
 ```
 
@@ -162,7 +165,10 @@ include/meshy/      public headers
   protocols.h         umbrella for a program that handles both protocols
   meshtastic/         meshtastic.h: the global API again, as meshy::meshtastic aliases
   meshcore/           meshcore.h and detail/*.h: the MeshCore side
-src/                meshcore_impl.cpp, the MeshCore side's one compiled file
+src/                meshcore_impl.cpp, the MeshCore side's compiled part, and two files
+                    that compile Monocypher for the mbedTLS backend's Ed25519
+src/monocypher/     Monocypher 4.0.3, third-party, 2-clause BSD, kept exactly as
+                    released: do not edit (its README has the hashes)
 tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
                     fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test),
                     device/ (tests that run on real hardware; see its README)
@@ -177,6 +183,7 @@ docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy
 docs/VALIDATION.md  what has been run on a device and on the air, and the results
 docs/meshcore/      README, API, STATUS, ROADMAP, CHANGELOG, SECURITY, CONTRIBUTING and
                     CORRECTIONS (every ruling from the specification's author) for that side
+THIRD_PARTY_NOTICES.md  the licence of the one vendored library
 CMakeLists.txt      desktop build, install/export, and ESP-IDF component mode
 idf_component.yml   ESP Component Registry manifest
 .claude/            shared Claude Code settings, hook, slash commands
@@ -285,6 +292,12 @@ Known test gaps worth closing when you're nearby:
 - Dependencies and any vendored code must be BSD, MIT or Apache-2.0. No
   GPL or LGPL code, ever. Anything else, public-domain, CC0, ISC and zlib
   included, needs the user's explicit yes first.
+- Vendored code stays byte for byte what its project released. It goes in
+  its own directory with its licence file and a README giving the version,
+  where it came from, and the SHA-256 of each file;
+  `tests/check_third_party.sh` fails on any difference. Adapt around it,
+  in files of ours, never inside it. Which library to vendor is the
+  user's decision, with each candidate's licence read at its source.
 - Library code does not abort. A failure the caller can do something
   about is a return value.
 - Use the public mbedtls API only, and keep it working on both 2.28 and

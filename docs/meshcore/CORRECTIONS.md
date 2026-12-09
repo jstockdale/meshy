@@ -132,7 +132,7 @@ Round 4 surfaced a real spec gap that Round 3 had missed.
 - ADVERT-timestamp callback infrastructure (R4.Q1) — node-layer concern; codec stays nullptr-default.
 - `oversize` flag on PathDecoded (R4.Q2) — optional polish; reference firmware doesn't expose one; deferred unless an integrator asks.
 - All contact-table, retry-policy, multipart-ACK-cadence, ADVERT-scheduling design (R4.Q4–Q7) — entirely future node-layer work, no codec impact.
-- Vendored Ed25519 fallback (R4.Q8): not yet added. Until it is, the mbedTLS backend has no Ed25519 at all; `ed25519_available()` returns false and the Ed25519 tests on that backend check the failure behaviour. Required before 1.0.0.
+- Vendored Ed25519 fallback (R4.Q8): added at 0.9.1; see "Ed25519 for the mbedTLS backend" below.
 
 ### Round 4 spec v1.2 polish queue (Agent A's items)
 
@@ -205,6 +205,56 @@ any test (the raw X25519 vector and two Curve25519 public-key fields),
 because the backend interface has no raw X25519 entry point. The test
 output lists them by name.
 
+### Ed25519 for the mbedTLS backend (0.9.1, ruling R4.Q8)
+
+R4.Q8 says to vendor a small Ed25519 implementation for the backend whose
+library has none, and names candidates. Which one was the project owner's
+decision, made on 2026-12-08 with the licence of each read at its source
+that day:
+
+| Candidate | Licence as found at its source | Outcome |
+|---|---|---|
+| Monocypher 4.0.3 | "dual-licensed": 2-clause BSD or CC0-1.0 (`LICENCE.md` in the release archive, and each file's header) | **Chosen**, under 2-clause BSD |
+| The Arduino cryptography library named in R4.Q8 | MIT-style permission text in the header of its Ed25519 file; no licence file at the repository root. R4.Q8 calls it both "public-domain" and "BSD-style"; it is neither by that header | Not chosen |
+| ed25519-donna | No licence stated in its README or repository listing | Not usable as found |
+| SUPERCOP ref10 | Could not be read (the site did not serve the page) | Not established |
+| fiat-crypto | MIT, Apache-2.0 or BSD-1-Clause; field arithmetic only | An option for writing our own; not needed |
+
+What was done, and where it departs from the ruling's sketch:
+
+- Monocypher's `monocypher.c`, `monocypher.h` and its optional
+  `monocypher-ed25519.c` and `.h` are in `src/monocypher/`, unchanged, with
+  their hashes recorded and checked.
+- The functions used are `crypto_ed25519_key_pair`, `crypto_ed25519_sign`
+  and `crypto_ed25519_check`: Ed25519 as RFC 8032 defines it, with SHA-512.
+  Monocypher's `crypto_eddsa_sign` and `crypto_eddsa_check` use BLAKE2b,
+  are not RFC 8032, and are not used. Confirmed by reading both files, and
+  by the RFC's own vectors passing.
+- PSA is not tried first. The ruling suggests trying mbedTLS's EdDSA and
+  falling back; that leaves a path nothing tests until the day a library
+  update enables it. The ruling's "bonus simplification", always using the
+  vendored code for Ed25519, is what was built.
+- Monocypher's Ed25519 uses Monocypher's own SHA-512. The hand-off notes
+  asked for mbedTLS's SHA-512 and no second hash implementation. Using the
+  library's Ed25519 as released, with no signature logic of ours around
+  it, was judged worth the few kilobytes; the owner's instruction on
+  2026-12-08 was to use that file.
+- Keys are 32-byte seeds throughout, as in every vector pack from Agent A.
+  The layout of the 64-byte private key a stock device exports is still
+  Round 5 question 14 and nothing here depends on it.
+
+### First frames from a live network (2026-12-08)
+
+Three frames were received on 910.525 MHz, 62.5 kHz, SF7 by a LilyGO T3-S3
+running `tests/device/t3_s3_radio`: one ANON_REQ and two GRP_TXT, all
+flood-routed, with 9, 11 and 12 hops of 3-, 2- and 3-byte path hashes.
+This implementation and Agent A's reference parser decode all three the
+same way and neither reports anything malformed. None could be decrypted
+(no keys for those channels or that destination), so nothing beyond the
+envelope of section 6 has been compared with a real device yet. No change
+to the specification or the code follows from them. The frames are kept
+outside the repository.
+
 ### Sources consulted outside Agent A's documents
 
 Recorded so the cleanroom claim can be checked.
@@ -215,3 +265,8 @@ Recorded so the cleanroom claim can be checked.
 | 2026-11-29 | Public trademark registers and news coverage | Whether "MeshCore" is a registered trademark, for naming | No protocol content. |
 | 2026-11-29 | rfcensus (BSD-3, same owner) | LoRa demodulator and IQ-source code reused by the SDR test tool | Contains no MeshCore material. |
 | 2026-11-30 | meshy (BSD-3, same owner; Meshtastic-compatible) | Repository layout, naming and documentation conventions for this module | Searched for MeshCore references before reading; none found. |
+| 2026-12-08 | Semtech SX1261/2 data sheet, Rev. 1.2 | LoRa bandwidth codes, image calibration values, sync-word and gain registers, for the sniffer and T3-S3 firmware | Hardware documentation; no protocol content. |
+| 2026-12-08 | LilyGO's hardware page for the T3-S3 with SX1262 | Radio pin numbers | Hardware documentation; no protocol content. |
+| 2026-12-08 | RFC 8032 | Ed25519 test vectors, section 7.1 | A public standard. |
+| 2026-12-08 | Monocypher 4.0.3 release archive, and the licence statements of the other Ed25519 candidates at their own sites | Vendoring and the licence comparison above | General-purpose cryptography; none is a MeshCore implementation. Only licence files and headers of the candidates not chosen were read. |
+| 2026-12-08 | The Bay Area mesh community's site (bayme.sh): home, docs index, recommended settings, FAQ | Whether it publishes radio settings for a MeshCore network | At the project owner's request, by a sub-agent told to report operating parameters only. It publishes none. A web search naming the protocol was not made: the cleanroom guard blocks it. |

@@ -252,6 +252,8 @@ jobs:
         run: CLANGXX=clang++ MBEDTLS_DIR=/usr tests/meshcore/build-matrix.sh "$RUNNER_TEMP/meshcore"
       - name: Reproducers under ASan + UBSan
         run: tests/meshcore/reproducers/check.sh "$RUNNER_TEMP/meshcore-repro"
+      - name: Mutations of the mbedTLS backend's Ed25519 glue are caught
+        run: python3 tests/meshcore/mutation_check.py --mbedtls=/usr "$RUNNER_TEMP/meshcore-mutation-mbedtls"
       - name: Keep the logs of a failed run
         if: failure()
         uses: actions/upload-artifact@v4
@@ -400,3 +402,5 @@ jobs:
         run: tests/test_codemod.sh scripts/migrate_from_meshtastic_lite.sh include "$RUNNER_TEMP/codemod"
       - name: Cleanroom hook tests
         run: tests/test_cleanroom_hook.sh .claude/hooks/cleanroom-guard.sh
+      - name: Vendored code is as released, with its licence
+        run: tests/check_third_party.sh .

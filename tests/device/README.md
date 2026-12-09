@@ -125,8 +125,9 @@ grep -E '^# (KAT|RADIO|STAT)' capture.log
 ```
 
 `# KAT` lines are known-answer checks of the crypto backend run once at
-boot (SHA-256, HMAC-SHA-256 and AES-128 against the values in FIPS 180-4,
-RFC 4231 and FIPS 197), and whether the backend has Ed25519. `# MC` lines
+boot: SHA-256, HMAC-SHA-256 and AES-128 against the values in FIPS 180-4,
+RFC 4231 and FIPS 197, and Ed25519 (Monocypher's, on this backend) against
+RFC 8032's first test vector. `# MC` lines
 give each frame's route type, payload type, hop count, lengths and packet
 hash, and what `meshy::identify` would have said from the bytes alone. The
 `# RADIO tuned` line reads the sync-word registers back; it must end
@@ -158,8 +159,11 @@ network, `n` the noise floor. On a MeshCore tuning the output is the
 sniffer's (a JSON line per frame, `#` lines otherwise); on a Meshtastic
 tuning it is the `RX` and `MESH` lines of `t_display_p4_radio`, so `replay`
 and `analyze.py` work on a capture as described above. At start-up it prints
-the same `# KAT` known-answer lines as the sniffer and what it found out
-about the radio module (TCXO or crystal).
+the same `# KAT` known-answer lines as the sniffer, more for Ed25519 (the
+public keys of two test identities from their seeds, a signature made and
+checked, an ADVERT signed and verified, and how long each operation takes
+on the board), and what it found out about the radio module (TCXO or
+crystal).
 
 ### Off-network transmit test
 

@@ -12,14 +12,18 @@ from meshy's root. To tell its frames from the other side's, see
 > it is used here only to say which protocol this module implements.
 
 - **Status**: 0.9.1, a pre-release for testing. All 55 conformance
-  vectors pass (OpenSSL backend). **It has not yet exchanged a packet
-  with a real MeshCore device**; 1.0.0 follows hardware verification.
+  vectors pass on both backends. It has decoded the envelopes of three
+  frames from a live MeshCore network, in agreement with the reference
+  parser, and has transmitted its own frames to an SDR. **It has not yet
+  exchanged a packet with a real MeshCore device**: nothing of theirs has
+  been decrypted and nothing of ours has been sent to them. 1.0.0 follows
+  that.
   See [STATUS.md](STATUS.md).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Linux builds (g++ 13, clang 18)
   are supported for development and testing.
 - **Crypto**: OpenSSL 3.x on the desktop, mbedTLS 3.x (PSA) on ESP-IDF.
-  Stock mbedTLS has no Ed25519; read [Crypto backends](#crypto-backends)
-  before building a node on it.
+  mbedTLS has no Ed25519, so on that backend it comes from Monocypher,
+  vendored unchanged; see [Crypto backends](#crypto-backends).
 - **License**: BSD-3-Clause.
 
 ## What's implemented
@@ -132,10 +136,10 @@ crypto library an error.
 ### Use from ESP-IDF
 
 meshy's root is the ESP-IDF component (see the main README). It compiles
-this side's one source file, `src/meshcore_impl.cpp`, with the mbedTLS
-backend. Builds for esp32p4 under ESP-IDF v5.4.1; see
-[tests/device](../../tests/device/README.md) for a sniffer firmware that
-uses it.
+this side's source files with the mbedTLS backend, Monocypher's Ed25519
+included. Builds for esp32p4 and esp32s3 under ESP-IDF v5.4.1 and has run
+on an ESP32-S3; see [tests/device](../../tests/device/README.md) for the
+firmware that uses it.
 
 ### Alongside the Meshtastic-compatible side
 
@@ -152,16 +156,27 @@ identified as the other protocol does not compile into this decoder.
 | Backend | SHA-256, HMAC, AES, X25519 | Ed25519 | Use |
 |---|---|---|---|
 | `OPENSSL` | yes | yes | desktop default; everything works |
-| `MBEDTLS` | yes | **no, with stock mbedTLS 3.6** | ESP-IDF |
+| `MBEDTLS` | yes | yes, from Monocypher | ESP-IDF |
 | `NULL` | refuses | refuses | builds and tests the non-crypto half with no library present; everything that needs crypto returns `Status::BackendNotAvailable` |
 
 mbedTLS 3.6 declares the PSA EdDSA interface but ships no implementation
-of it. On that backend `ed25519_available()` returns false, identity
-creation and ADVERT signing return `Status::BackendNotAvailable`, and
-`verify_advert()` rejects every advert. Message encryption and decryption
-still work with an identity created elsewhere. A real ESP32 node needs an
-Ed25519 implementation behind the backend interface; that is the first
-item on the roadmap and a condition of 1.0.0.
+of it. The mbedTLS backend therefore takes its Ed25519 from
+[Monocypher](https://monocypher.org/) 4.0.3, a small third-party library
+vendored unchanged in `src/monocypher/` under its 2-clause BSD licence
+([THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)). It is compiled
+into a namespace of its own, so it does not collide with a Monocypher the
+application links. Everything else on that backend (hashing, HMAC, AES,
+key agreement, random numbers) is still mbedTLS.
+
+Both backends give the same answers: `test_ed25519` holds each to the five
+Ed25519 vectors of RFC 8032 and to 128 key pairs and signatures made with
+OpenSSL, which the mbedTLS build reproduces byte for byte, and to 255
+broken signatures that OpenSSL refuses.
+
+A build on the mbedTLS backend compiles three source files:
+`src/meshcore_impl.cpp`, `src/meshcore_monocypher.cpp` and
+`src/meshcore_ed25519_monocypher.cpp`. meshy's CMake targets and ESP-IDF
+component do this for you.
 
 ## Conformance
 
@@ -174,10 +189,10 @@ item on the roadmap and a condition of 1.0.0.
 
 | Build | ctest | Assertions |
 |---|---|---|
-| OpenSSL | 28 / 28 | 7,323 |
-| mbedTLS 3.6 | 27 passed, 1 skipped | 7,208 |
-| NULL | 18 / 18 | 3,348 |
-| OpenSSL + ASan + UBSan | 28 / 28 | 7,323 |
+| OpenSSL | 31 / 31 | 8,142 |
+| mbedTLS 3.6 | 31 / 31 | 8,142 |
+| NULL | 20 / 20 | 3,348 |
+| OpenSSL + ASan + UBSan | 31 / 31 | 8,142 |
 
 All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
 and more. A deterministic mutation fuzzer (`tests/meshcore/fuzz/`) has run
@@ -186,8 +201,7 @@ finding, the last 10 million on the released tree.
 
 One bootstrap vector (raw X25519) and two Curve25519 public-key fields
 are not exercised: the backend interface has no raw X25519 entry point.
-The test output lists them by name. On mbedTLS the Ed25519 vectors are
-replaced by checks of the documented failure behaviour.
+The test output lists them by name.
 
 ## Test tools
 
