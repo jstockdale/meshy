@@ -18,9 +18,13 @@
 #define MESHY_PACKET_H
 
 #include "meshy_config.h"
+#include "protocol.h"       // meshy::MeshtasticBytes
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+
+static_assert(meshy::kSyncWordMeshtastic == MESH_SYNC_WORD,
+              "meshy/protocol.h and meshy_config.h disagree on the sync word");
 
 #define MESH_FLAGS_HOP_LIMIT_MASK   0x07
 #define MESH_FLAGS_WANT_ACK_MASK    0x08
@@ -133,6 +137,14 @@ static inline bool meshParsePacket(const uint8_t* raw, size_t len, MeshRxPacket*
     pkt->snr           = 0.0f;
     pkt->channel_index = -1;
     return true;
+}
+
+// The same parser for a frame that has been identified as Meshtastic
+// (meshy/identify.h). A frame tagged as another protocol does not convert,
+// so handing this a MeshCore frame is a compile error instead of 16 bytes
+// read as a header that was never one.
+static inline bool meshParsePacket(meshy::MeshtasticBytes frame, MeshRxPacket* pkt) {
+    return meshParsePacket(frame.data(), frame.size(), pkt);
 }
 
 // Builds a frame into `out` and returns its length, or 0 on error. `out` must

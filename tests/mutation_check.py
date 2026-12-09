@@ -394,9 +394,160 @@ MUTATIONS = [
      "        return static_cast<uint8_t>(hops & MESH_FLAGS_HOP_LIMIT_MASK);"),
     ("SEC-16 reused packet struct keeps the last payload", "meshy_packet.h",
      "    std::memset(pkt, 0, sizeof(*pkt));\n", ""),
+    # ======================================================================
+    # Protocol identification (include/meshy/identify.h, protocol.h)
+    # ======================================================================
+    ("ID sync word is ignored", "identify.h",
+     "    out.protocol_ = protocol_for_sync_word(sync_word);\n", ""),
+    ("ID basis not set from the sync word", "identify.h",
+     "    out.basis_    = (out.protocol_ == Protocol::Unknown) ? Basis::None : Basis::SyncWord;\n", ""),
+    ("ID structure names Meshtastic whenever it fits, even if MeshCore fits too", "identify.h",
+     "    if (count == 1) {",
+     "    if (count >= 1) {"),
+    ("ID structure names the wrong protocol", "identify.h",
+     "        out.protocol_ = out.fits_meshtastic_ ? Protocol::Meshtastic\n"
+     "                      : out.fits_meshcore_   ? Protocol::MeshCore\n"
+     "                      :                        Protocol::Kestrel;",
+     "        out.protocol_ = out.fits_meshtastic_ ? Protocol::MeshCore\n"
+     "                      : out.fits_meshcore_   ? Protocol::Meshtastic\n"
+     "                      :                        Protocol::Kestrel;"),
+    ("ID nothing ever fits MeshCore", "identify.h",
+     "    out.fits_meshcore_   = detail::fitsMeshCore(raw, len);",
+     "    out.fits_meshcore_   = false;"),
+    ("ID everything fits Meshtastic", "identify.h",
+     "    out.fits_meshtastic_ = detail::fitsMeshtastic(raw, len);",
+     "    out.fits_meshtastic_ = true;"),
+    ("ID ambiguous() true whenever both fit, sync word or not", "identify.h",
+     "        return basis_ == Basis::None && count > 1;",
+     "        return count > 1;"),
+    ("ID well_formed() ignores the bytes", "identify.h",
+     "        return protocol_ == Protocol::Meshtastic ? fits_meshtastic_\n"
+     "             : protocol_ == Protocol::MeshCore   ? fits_meshcore_\n"
+     "             : protocol_ == Protocol::Kestrel    ? fits_kestrel_\n"
+     "             :                                     false;",
+     "        return protocol_ != Protocol::Unknown;"),
+    ("ID MeshCore view handed out for a Meshtastic frame", "identify.h",
+     "        return protocol_ == Protocol::MeshCore ? &meshcore_ : nullptr;",
+     "        return protocol_ != Protocol::Unknown ? &meshcore_ : nullptr;"),
+    ("ID Meshtastic view withheld unless the frame is well formed", "identify.h",
+     "        return protocol_ == Protocol::Meshtastic ? &meshtastic_ : nullptr;",
+     "        return (protocol_ == Protocol::Meshtastic && fits_meshtastic_) ? &meshtastic_ : nullptr;"),
+    ("ID dispatch sends MeshCore frames to the unknown handler", "identify.h",
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n"
+     "        on_meshcore(*c);\n"
+     "    } else {\n"
+     "        on_unknown(frame);\n",
+     "    } else if (const MeshCoreBytes* c = frame.meshcore()) {\n"
+     "        (void)c; on_unknown(frame);\n"
+     "    } else {\n"
+     "        on_unknown(frame);\n"),
+    # No entry for the sync word constants themselves: a static_assert on
+    # each side (meshy_packet.h, meshcore/detail/radio.h) stops the build if
+    # either differs from that protocol's own constant.
+    ("ID sync words map to the wrong protocols", "protocol.h",
+     "    return sync_word == kSyncWordMeshtastic ? Protocol::Meshtastic\n"
+     "         : sync_word == kSyncWordMeshCore   ? Protocol::MeshCore\n",
+     "    return sync_word == kSyncWordMeshtastic ? Protocol::MeshCore\n"
+     "         : sync_word == kSyncWordMeshCore   ? Protocol::Meshtastic\n"),
+    ("ID tagged Meshtastic parse looks at one byte too few", "meshy_packet.h",
+     "    return meshParsePacket(frame.data(), frame.size(), pkt);",
+     "    return meshParsePacket(frame.data(), frame.size() - (frame.size() ? 1 : 0), pkt);"),
+    ("ID tagged view drops the length", "protocol.h",
+     "        : data_(data), size_(data == nullptr ? 0 : size) {}",
+     "        : data_(data), size_(0) {}"),
+    ("ID tagged MeshCore decode looks at one byte too few", "meshcore/detail/radio.h",
+     "    return decode_frame(const_byte_span{ input.data(), input.size() }, out);",
+     "    return decode_frame(const_byte_span{ input.data(), input.size() - (input.size() ? 1 : 0) }, out);"),
 ]
 
 RUN_TIMEOUT_S = 180
+
+
+# ---- The OpenSSL backend of the Meshtastic-compatible side -----------------
+#
+# Run with --backend openssl. The mutations above are compiled against
+# mbedtls, where the code below is not built at all, so the OpenSSL branches
+# have a list of their own. Not every line there can be shown to matter by a
+# vector: OpenSSL refuses low-order X25519 points and wipes the output of a
+# failed CCM decrypt itself, so removing meshy's own check of either changes
+# nothing a test can see (the same holds for mbedtls 3.x; see "Known test
+# gaps" in CLAUDE.md).
+_CCM_ENC = ("           && EVP_EncryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1\n"
+            "           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1\n")
+_CCM_DEC = ("           && EVP_DecryptInit_ex(ctx, EVP_aes_256_ccm(), nullptr, nullptr, nullptr) == 1\n"
+            "           && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, MESH_PKI_NONCE_LEN, nullptr) == 1\n")
+OPENSSL_MUTATIONS = [
+    ("OSSL AES block result never copied out", "meshy_crypto.h",
+     "        if (ok) std::memcpy(out, block, 16);\n        OPENSSL_cleanse(block, sizeof(block));",
+     "        OPENSSL_cleanse(block, sizeof(block));"),
+    ("OSSL AES-256 channel keys run as AES-128", "meshy_crypto.h",
+     "const EVP_CIPHER* cipher = (key_bits == 256) ? EVP_aes_256_ecb()",
+     "const EVP_CIPHER* cipher = (key_bits == 256) ? EVP_aes_128_ecb()"),
+    ("OSSL CTR keystream never produced", "meshy_crypto.h",
+     "        if (!aes.encryptBlock(nonce, keystream)) {\n            ok = false;\n            break;\n        }",
+     "        std::memset(keystream, 0, sizeof(keystream));"),
+    ("OSSL CCM encrypt with a 12-byte nonce", "meshy_pki.h",
+     _CCM_ENC, _CCM_ENC.replace("MESH_PKI_NONCE_LEN", "12")),
+    ("OSSL CCM decrypt with a 12-byte nonce", "meshy_pki.h",
+     _CCM_DEC, _CCM_DEC.replace("MESH_PKI_NONCE_LEN", "12")),
+    ("OSSL CCM encrypt under AES-128", "meshy_pki.h",
+     _CCM_ENC, _CCM_ENC.replace("EVP_aes_256_ccm", "EVP_aes_128_ccm")),
+    ("OSSL CCM decrypt under AES-128", "meshy_pki.h",
+     _CCM_DEC, _CCM_DEC.replace("EVP_aes_256_ccm", "EVP_aes_128_ccm")),
+    ("OSSL CCM encrypt returns without the tag", "meshy_pki.h",
+     "    if (ok) {\n        std::memcpy(auth_out, tag, MESH_PKI_TAG_SIZE);\n    } else {",
+     "    if (ok) {\n    } else {"),
+    ("OSSL CCM decrypt accepts a wrong tag", "meshy_pki.h",
+     "           && EVP_DecryptUpdate(ctx, out, &n, in, static_cast<int>(cipher_len)) == 1\n"
+     "           && static_cast<size_t>(n) == cipher_len;",
+     "           && (EVP_DecryptUpdate(ctx, out, &n, in, static_cast<int>(cipher_len)), true);"),
+    ("OSSL CCM decrypt checks a tag of zeros", "meshy_pki.h",
+     "    std::memcpy(tag, auth_tag, MESH_PKI_TAG_SIZE);\n    int n = 0;",
+     "    std::memset(tag, 0, MESH_PKI_TAG_SIZE);\n    int n = 0;"),
+    ("OSSL public key derivation returns the private key", "meshy_pki.h",
+     "    if (ok) std::memcpy(public_key, pub, 32);\n    else    ERR_clear_error();",
+     "    if (ok) std::memcpy(public_key, clamped, 32);\n    else    ERR_clear_error();"),
+    ("OSSL X25519 against our own key instead of the peer's", "meshy_pki.h",
+     "           && EVP_PKEY_derive_set_peer(ctx, pk) == 1\n",
+     "           && EVP_PKEY_derive_set_peer(ctx, sk) == 1\n"),
+    ("OSSL SHA-256 reports success without hashing", "meshy_pki.h",
+     "      if (EVP_Q_digest(nullptr, \"SHA256\", nullptr, in, ilen, out, &n) == 1 && n == 32) return 0;",
+     "      (void)in; (void)ilen; (void)out; (void)n; return 0;"),
+]
+
+# ---- Kestrel v1 security & protocol mutations (--backend kestrel) ----------
+KESTREL_MUTATIONS = [
+    ("KS-01 small-order Ed25519 pubkey check bypassed", "kestrel/detail/crypto_backend.h",
+     "    if (is_small_order_ed25519_pubkey(pubkey)) {\n        return Status::InvalidSignature;\n    }\n",
+     ""),
+    ("KS-02 gateway allows NativeKestrelVerified on InboundFromExternal", "kestrel/detail/gateway.h",
+     "         env.dir == GatewayDir::InboundFromExternal ||\n",
+     ""),
+    ("KS-03 gateway allows family 0 on InboundFromExternal", "kestrel/detail/gateway.h",
+     "    if (env.dir == GatewayDir::InboundFromExternal &&\n        env.src_net_family == net_family::kKestrel) {\n        return Status::GatewayInvalidField;\n    }\n",
+     ""),
+    ("KS-04 Mode B encrypt allows repeated (epoch, seq)", "kestrel/detail/group.h",
+     "            if (!strictly_newer) {\n                return Status::ReplayOrMissingKey;\n            }",
+     "            if (!strictly_newer) {\n            }"),
+    ("KS-05 Mode B decrypt accepts replayed frames", "kestrel/detail/group.h",
+     "            if (is_sym_replay(parsed.header.src_id, parsed.header.epoch, parsed.header.seq)) {\n                return Status::ReplayOrMissingKey;\n            }\n",
+     ""),
+    ("KS-06 ACK receipt build allows repeated (epoch, seq)", "kestrel/detail/noise_ik.h",
+     "        if (has_last_ack_tx_) {\n            const bool strictly_newer =\n                (epoch > last_ack_epoch_) ||\n                (epoch == last_ack_epoch_ && seq > last_ack_seq_);\n            if (!strictly_newer) {\n                return Status::ReplayOrMissingKey;\n            }\n        }\n",
+     ""),
+    ("KS-07 crossing DH ratchet attempt disabled", "kestrel/detail/noise_ik.h",
+     "        const int  max_attempts  = (peer_stepping && has_prev_dh_) ? 2 : 1;",
+     "        const int  max_attempts  = 1;"),
+    ("KS-08 lost DH-carrying frame repeat disabled", "kestrel/detail/noise_ik.h",
+     "            const bool repeat_dh =\n                (!dh_send_acked_ && dh_gen_send_ != 0u) &&",
+     "            const bool repeat_dh =\n                false && (!dh_send_acked_ && dh_gen_send_ != 0u) &&"),
+]
+
+BACKENDS = {
+    "mbedtls": ([], ["-lmbedtls", "-lmbedcrypto", "-lmbedx509"]),
+    "openssl": (["-DMESH_CRYPTO_USE_OPENSSL=1"], ["-lcrypto"]),
+    "kestrel": (["-DMESHY_KESTREL_CRYPTO_USE_MONOCYPHER=1", "-DMESHY_KESTREL_TEST_EXPECT_CRYPTO=1"], []),
+}
 
 
 def main():
@@ -405,12 +556,26 @@ def main():
     ap.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     ap.add_argument("--only", nargs="*", default=[], help="run only mutations whose label contains this text")
     ap.add_argument("--keep", action="store_true", help="keep the temporary build directory")
+    ap.add_argument("--backend", choices=sorted(BACKENDS), default="mbedtls",
+                    help="crypto library to build the runner against; 'openssl' runs the "
+                         "mutations of the OpenSSL branches instead of the main list")
     args = ap.parse_args()
+    defines, libs = BACKENDS[args.backend]
+    if args.backend == "openssl":
+        mutations = OPENSSL_MUTATIONS
+    elif args.backend == "kestrel":
+        mutations = KESTREL_MUTATIONS
+    else:
+        mutations = MUTATIONS
 
     root = os.path.abspath(args.root)
     inc = os.path.join(root, "include")
-    runner_src = os.path.join(root, "tests", "run_vectors.cpp")
-    vectors = os.path.join(root, "tests", "test_vectors")
+    if args.backend == "kestrel":
+        runner_src = os.path.join(root, "tests", "kestrel", "test_kestrel.cpp")
+        vectors = os.path.join(root, "tests", "kestrel", "vectors")
+    else:
+        runner_src = os.path.join(root, "tests", "run_vectors.cpp")
+        vectors = os.path.join(root, "tests", "test_vectors")
     for path in (inc, runner_src, vectors):
         if not os.path.exists(path):
             print(f"not found: {path}", file=sys.stderr)
@@ -419,7 +584,7 @@ def main():
     work = tempfile.mkdtemp(prefix="meshy-mutation-")
     results = []
     try:
-        for label, header, find, replace in MUTATIONS:
+        for label, header, find, replace in mutations:
             if args.only and not any(o in label for o in args.only):
                 continue
             case = os.path.join(work, "case")
@@ -441,16 +606,32 @@ def main():
                 f.write(src)
 
             exe = os.path.join(case, "run_vectors")
-            build = subprocess.run(
-                [args.cxx, "-std=c++17", "-O0", "-w", "-I", os.path.join(case, "include"),
-                 runner_src, "-o", exe, "-lmbedtls", "-lmbedcrypto", "-lmbedx509"],
-                capture_output=True, text=True)
+            if args.backend == "kestrel":
+                k_srcs = [
+                    runner_src,
+                    os.path.join(root, "src", "kestrel_impl.cpp"),
+                    os.path.join(root, "src", "kestrel_monocypher_core.cpp"),
+                    os.path.join(root, "src", "kestrel_monocypher.cpp"),
+                ]
+                cmd = [
+                    args.cxx, "-std=c++17", "-O0", "-w", *defines,
+                    f'-DMESHY_KESTREL_VECTORS_DIR="{vectors}"',
+                    "-I", os.path.join(case, "include"),
+                    "-I", os.path.join(root, "src"),
+                    *k_srcs, "-o", exe, *libs,
+                ]
+                run_cmd = [exe]
+            else:
+                cmd = [args.cxx, "-std=c++17", "-O0", "-w", *defines, "-I", os.path.join(case, "include"),
+                       runner_src, "-o", exe, *libs]
+                run_cmd = [exe, vectors]
+            build = subprocess.run(cmd, capture_output=True, text=True)
             if build.returncode != 0:
                 first = build.stderr.strip().splitlines()[0][:100] if build.stderr.strip() else ""
                 results.append((label, "BUILD", f"mutated header does not compile: {first}"))
                 continue
             try:
-                run = subprocess.run([exe, vectors], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+                run = subprocess.run(run_cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 results.append((label, "CAUGHT", "runner hung (timeout)"))
                 continue
@@ -459,10 +640,11 @@ def main():
             elif run.returncode < 0:
                 results.append((label, "CAUGHT", f"runner killed by signal {-run.returncode}"))
             else:
+                out_lines = (run.stdout + "\n" + run.stderr).splitlines()
                 failed = [line.split()[1].split(":", 1)[-1]
-                          for line in run.stdout.splitlines() if line.startswith("FAIL")]
+                          for line in out_lines if line.startswith("FAIL")]
                 shown = ", ".join(failed[:3]) + (" ..." if len(failed) > 3 else "")
-                results.append((label, "CAUGHT", f"{len(failed)} vector(s): {shown}"))
+                results.append((label, "CAUGHT", f"{len(failed)} check(s): {shown}"))
     finally:
         if args.keep:
             print(f"kept {work}")

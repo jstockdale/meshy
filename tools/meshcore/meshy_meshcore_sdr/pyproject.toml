@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meshy-meshcore-sdr"
+version = "0.9.0"
+description = "Receive-only SDR test instrument for meshy-meshcore (uses rfcensus for LoRa)"
+requires-python = ">=3.11"
+license = { text = "BSD-3-Clause" }
+# rfcensus is used from a checkout or an installed copy (see README); it is
+# not on PyPI, so it is not listed here.
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+crosscheck = ["cryptography", "pynacl"]
+test = ["pytest", "cryptography", "pynacl"]
+
+[project.scripts]
+meshy-meshcore-sdr = "meshy_meshcore_sdr.cli:main"
+
+[tool.setuptools]
+packages = ["meshy_meshcore_sdr"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

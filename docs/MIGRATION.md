@@ -636,6 +636,36 @@ auto-ACK is one slot, and every `processRx` call empties it on entry. Read
 `pendingAckBytes()` and transmit after each `processRx` call, before the
 next one.
 
+### 25. A second protocol was added beside the one you use
+
+meshy now also carries a MeshCore side (`meshy::meshcore`) and a way to
+tell the two protocols' frames apart (`<meshy/protocols.h>`,
+`meshy::identify`). None of it changes the Meshtastic-compatible side: the
+headers are where they were, the names are the same, and the bytes on the
+air are the same. A program that includes `<meshy/meshy.h>` needs no edit.
+
+Three things about how the library is built can reach you:
+
+- **If you copy meshy into an ESP-IDF project by hand** (`include/`,
+  `CMakeLists.txt` and `idf_component.yml` into a component directory),
+  that still works and still gives you a header-only component with the
+  Meshtastic-compatible side. To have the MeshCore side as well, copy
+  `src/` too: the component then compiles one source file,
+  `src/meshcore_impl.cpp`. A git submodule or the component manager brings
+  it by itself. Nothing from that file is linked into a program that does
+  not use the MeshCore side.
+- **CMake 3.16 or newer** is required (it was 3.13).
+- **The file `include/meshy/meshtastic/meshtastic.h` is new and is not the
+  old library.** Before the rename, the include path was
+  `<meshtastic/...>`; a search for that old path now also finds this file's
+  directory name. It is part of meshy: leave it alone.
+
+If your program should handle more than one network, see "More than one
+protocol" in the [README](../README.md#more-than-one-protocol).
+`processRx`, `buildRelay` and `meshParsePacket` each have a new overload
+taking a frame that
+`meshy::identify` has tagged as Meshtastic; the untagged calls stay.
+
 ## Checklist for coding agents
 
 Work through the groups in order in the project that uses meshy. Each step
@@ -774,7 +804,17 @@ C17. Search for calls that store `meshSHA256`, `meshSHA256InPlace`,
      pointer or `std::function` declared to return void, and change the
      declared return type to `bool`.
 
-C18. Build with deprecation warnings enabled and confirm none remain. If the
+C18. If the project holds a hand-made copy of meshy (a directory
+     containing meshy's `CMakeLists.txt` and `include/meshy/` that is not a
+     git submodule) and uses anything from `meshy::meshcore`, check that
+     the copy also contains `src/meshcore_impl.cpp` from the same meshy
+     revision; copy `src/` in if it does not. If the project uses only the
+     Meshtastic-compatible side, do nothing. If the project's own CMake
+     files state `cmake_minimum_required` below 3.16 and include meshy with
+     `add_subdirectory`, nothing needs changing in them: meshy states its
+     own minimum, and the build machine needs CMake 3.16 or newer.
+
+C19. Build with deprecation warnings enabled and confirm none remain. If the
      project has tests that pin frame bytes, expect auto-ACK frames for
      multi-hop packets to differ in the flags byte (header byte 12), relay
      frames to differ in byte 15, and packet ids to differ unless the test

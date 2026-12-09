@@ -4,6 +4,101 @@
 What's deferred from this release. Priorities are based on what
 materially affects interop or usefulness on a real Meshtastic mesh.
 
+This file is the Meshtastic-compatible side's roadmap, plus the items
+below that belong to the library as a whole or to the Kestrel side, which
+has no documents of its own yet. The MeshCore side's own roadmap,
+including what stands between it and its 1.0, is
+[docs/meshcore/ROADMAP.md](docs/meshcore/ROADMAP.md).
+
+## The library as a whole
+
+### One crypto seam for both sides
+
+Each side can now use OpenSSL 3 or mbedtls, by different means: the
+MeshCore side through a table of function pointers, the
+Meshtastic-compatible side through `#if` branches in its headers
+(`MESH_CRYPTO_USE_OPENSSL`). A single internal layer under both would
+remove the duplication and give one place to add a third library. It
+means restructuring the released side's crypto calls, so it should come
+with a device re-validation.
+
+### mbedTLS 2.28 for the MeshCore side
+
+Its mbedTLS backend uses the PSA API and refuses to compile on 2.x, so a
+desktop with only mbedtls 2.28 builds the MeshCore side on OpenSSL or not
+at all.
+
+### A session type for the MeshCore side, and a common receive loop
+
+The Meshtastic-compatible side has `MeshSession`. The MeshCore side has
+the codecs and the per-packet decisions and leaves the node (identity,
+contacts, channels, timing, retransmission) to the application. A node
+layer there, and then a small type that owns one session of each and one
+receive entry point, is what "multi-protocol" should come to mean for an
+application. It follows hardware verification of the MeshCore side.
+
+### One radio, several networks
+
+A single LoRa radio hears one sync word, frequency and spreading factor at
+a time. A helper that plans the retuning between two networks' settings,
+and says what is missed while away, belongs here. All three sides now run
+on one device (`tests/device/t3_s3_radio`), which is retuned by hand.
+
+The other arrangement, a radio for each network in one box, has a trap
+that was measured on 2026-12-09: an SX1262 in continuous receive goes
+deaf each time a transmitter a few metres away sends on another channel,
+megahertz off, and stays deaf until reception is restarted through
+standby ([docs/VALIDATION.md](docs/VALIDATION.md)). A gateway's own
+transmitters are closer than that. meshy has no radio driver, so the
+remedy is the application's, but a helper for several radios should say
+so and the examples should not leave a receiver to itself.
+
+### A fourth side
+
+Reticulum is planned next. Before any of it is written, `CLAUDE.md` gets
+its rule: what may be read for it, whether there is a wall as there is
+for MeshCore, and the licence of each source. The front door's shape
+allows for it: a fourth `Protocol` value, a tag type, a sync word or a
+structural test, and one more handler in `dispatch`, with the existing
+overloads kept.
+
+## The Kestrel side
+
+It is a pre-release at 0.1.0. Six of the specification's nine vector
+packs pass on every backend and, since 2026-12-09, 18 known-answer checks
+drawn from them pass on an ESP32-S3.
+
+### On the air, and against another implementation
+
+No Kestrel frame has been transmitted or received by this code, and it
+has not been exchanged with another implementation of the specification.
+The T3-S3 firmware can listen on the default radio setting; a transmit
+test off any network's frequency, received by a second radio, is the
+first step, and needs the owner's go like every transmission.
+
+### The parts of Kestrel v1 that are not here
+
+Routing and the medium-access rules of RFC-0004 beyond the link probe,
+encrypted key envelopes and signed firmware updates, and the Noise_XX
+link to a companion app. The specification's packs 06, 07 and 08 cover
+them and come into `tests/kestrel/vectors/` whole, with their hashes
+recorded, when the code they test does.
+
+### Documents of its own
+
+The MeshCore side has a README, an API reference, a status file and a
+changelog under `docs/meshcore/`. The Kestrel side has a section of
+`README.md` and of `docs/API.md`. It should have the same set before its
+1.0.
+
+### A mutation for every check
+
+The eight Kestrel mutations cover the checks a review asked for. The
+rule that a failed send must leave a session unchanged is tested and has
+no mutation that removes it. The fuzzer's Kestrel mode covers the frame,
+CBOR, piconet and gateway decoders with two seeds; the beacon, session
+and group paths are not fuzzed.
+
 ## Tier 1 — Next minor release (high value, well-scoped)
 
 ### Implicit-ACK detection

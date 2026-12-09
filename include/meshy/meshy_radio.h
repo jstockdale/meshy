@@ -70,7 +70,7 @@ static inline uint32_t now_ms_default() {
 //     compile, unless MESHY_ALLOW_WEAK_RANDOM is defined to say the weak
 //     source is acceptable (a test build, say).
 
-#if !MESH_CRYPTO_USE_MBEDTLS && !defined(MESH_RANDOM_U32_OVERRIDE) && !defined(MESHY_ALLOW_WEAK_RANDOM)
+#if !MESH_CRYPTO_USE_MBEDTLS && !MESH_CRYPTO_USE_OPENSSL && !defined(MESH_RANDOM_U32_OVERRIDE) && !defined(MESHY_ALLOW_WEAK_RANDOM)
 #error "meshy: no random source for packet ids. This build has no mbedtls (MESH_CRYPTO_USE_MBEDTLS=0) and no MESH_RANDOM_U32_OVERRIDE. Define MESH_RANDOM_U32_OVERRIDE as the name of a function returning uint32_t from a real RNG, or define MESHY_ALLOW_WEAK_RANDOM to accept std::rand() in a test build."
 #endif
 
@@ -1080,6 +1080,19 @@ struct MeshSession {
             buildAckFrame(*result);
         }
         return true;
+    }
+
+    // The same, for a frame that has been identified as Meshtastic
+    // (meshy/identify.h). Only a frame carrying that tag converts: a
+    // MeshCore frame does not compile here.
+    bool processRx(meshy::MeshtasticBytes frame, float rssi, float snr,
+                   MeshRxResult* result) {
+        return processRx(frame.data(), frame.size(), rssi, snr, result);
+    }
+
+    // The relay of a tagged frame; see buildRelay above.
+    size_t buildRelay(uint8_t* out, meshy::MeshtasticBytes frame) const {
+        return meshBuildRelay(out, frame.data(), frame.size(), node_num);
     }
 
     // ---- Pending-ACK accessors --------------------------------------------

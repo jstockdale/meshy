@@ -1,9 +1,12 @@
 <!-- MESHY-MIGRATE-IGNORE -->
 # API reference
 
-Public symbols of meshy, organized by header. All symbols are
-in the global namespace (no `meshy::` wrapper). Internal helpers
-live in `meshy_detail::` and are not part of the API.
+Public symbols of meshy, organized by header. This file covers the
+Meshtastic-compatible side, whose symbols are in the global namespace (no
+`meshy::` wrapper) with internal helpers in `meshy_detail::`, and the
+protocol front door at the end ([Telling protocols apart](#telling-protocols-apart)),
+which is in `meshy::`. The MeshCore side, `meshy::meshcore`, has its own
+reference: [meshcore/API.md](meshcore/API.md).
 
 Symbols marked **Deprecated** still compile and warn; the row names the
 replacement. Symbols marked *new* were added after 1.0.1: they are on
@@ -59,6 +62,7 @@ The 16-byte LoRa frame header, parse and build.
 | `struct MeshPacketHeader` | Wire-normative packed layout, `sizeof == 16` |
 | `struct MeshRxPacket`     | Parsed/decoded packet with payload buffer + RSSI/SNR |
 | `meshParsePacket(raw, len, &pkt)` | Parse a raw frame into a `MeshRxPacket`. Returns false if it is shorter than 16 bytes or longer than 255. |
+| `meshParsePacket(frame, &pkt)`    | *New.* The same for a frame tagged `meshy::MeshtasticBytes` by `meshy::identify`. See [Telling protocols apart](#telling-protocols-apart). |
 | `meshBuildPacket(...)`            | Build a raw frame from header fields + payload. Returns 0 and writes nothing if the payload is longer than `MESH_MAX_FRAME_PAYLOAD`, or is null with a non-zero length. |
 | `MESH_RX_PAYLOAD_CAPACITY = 239`  | Payload bytes that fit behind the header in one frame |
 | `MESH_MAX_FRAME_PAYLOAD = 239`    | *New.* The same bound, named for the TX side |
@@ -332,6 +336,7 @@ input and output.
 | `MeshSession::buildRelay(out, raw, len)`                     | *New.* `meshBuildRelay` with this node's number. Call it when `processRx` set `should_rebroadcast`. |
 | `MeshSession::noteOutboundPacket(id, hop_limit = 0)`         | *New.* Tell the session this node originated a packet. The TX builders and the auto-ACK do it themselves; call it for frames built with `meshBuildPacket`. |
 | `MeshSession::processRx(raw, len, rssi, snr, *result)`       | Full RX pipeline: parse, dedup, relay decision, decrypt (PKI then channel-PSK), key learning, ACK info, auto-ACK. Returns true if the frame parsed. |
+| `MeshSession::processRx(frame, rssi, snr, *result)` / `buildRelay(out, frame)` | *New.* The same two calls for a frame tagged `meshy::MeshtasticBytes`. A frame tagged for another protocol does not compile here. |
 | `MeshSession::pendingAckBytes()` / `pendingAckLen()` / `clearPendingAck()` | Pull-model auto-ACK accessors |
 | `struct MeshRxResult`                                        | Output of `processRx`; see below |
 
@@ -431,6 +436,14 @@ the TX builders and the auto-ACK build nothing until the application calls
 the library fell back to `std::rand()`, which starts from the same state on
 every boot.
 
+The crypto library is chosen at compile time. mbedtls is the default.
+Defining `MESH_CRYPTO_USE_OPENSSL=1` (*new*) before the first include of
+meshy, or on the command line, uses OpenSSL 3's libcrypto for everything
+instead (AES, CCM, X25519, SHA-256 and random numbers) and turns the
+mbedtls path off; defining both to 1 is a compile error. There the random
+numbers come from OpenSSL's own generator, which seeds itself and is safe
+across threads, so `MESHY_RNG_LOCK` is not taken and is not needed.
+
 A build with no mbedtls crypto (`MESH_CRYPTO_USE_MBEDTLS=0`) and no
 override has no such source and does not compile. Define the override, or
 define `MESHY_ALLOW_WEAK_RANDOM` to accept `std::rand()` stirred with the
@@ -452,6 +465,105 @@ before including meshy, as statements that take and release a mutex of
 yours. The library never holds the lock across a call back into itself, so
 an ordinary non-recursive mutex will do. Up to 1.0.1 each source file had
 its own DRBG, about 1.3 kB apiece.
+
+---
+
+## Telling protocols apart
+
+*New: everything in this section was added after 1.0.1.* It is the part of
+meshy that is not specific to one protocol, and it lives in namespace
+`meshy`. Include `<meshy/protocols.h>` for all of it and both sides, or the
+headers below one by one.
+
+### `protocol.h`
+
+No dependencies; safe to include anywhere.
+
+| Symbol | Purpose |
+|---|---|
+| `enum class meshy::Protocol`            | `Unknown`, `Meshtastic`, `MeshCore`, `Kestrel`. `to_string(Protocol)` gives the name. |
+| `meshy::kSyncWordMeshtastic = 0x2B`     | The LoRa sync word of Meshtastic networks; equal to `MESH_SYNC_WORD` |
+| `meshy::kSyncWordMeshCore = 0x12`       | The LoRa sync word of MeshCore networks; equal to `meshy::meshcore::kLoRaSyncWord` |
+| `meshy::kSyncWordKestrel = 0x56`        | The LoRa sync word of Kestrel v1 networks (SX126x register `0x5464`); equal to `meshy::kestrel::kLoRaSyncWord` |
+| `meshy::protocol_for_sync_word(sw)`     | The protocol whose networks use that sync word, or `Unknown` |
+| `meshy::sync_word_for(protocol, &out)`  | The reverse; false for `Unknown` |
+| `meshy::TaggedBytes<P>`                 | A view (pointer and length, no copy) of one frame's bytes, with the protocol in the type. `data()`, `size()`, `empty()`. |
+| `meshy::MeshtasticBytes`, `meshy::MeshCoreBytes`, `meshy::KestrelBytes` | The three tags. None converts to another, to a pointer, or from a pointer and length. |
+| `TaggedBytes<P>::assume(data, size)`    | Make a tag yourself, for bytes whose protocol you know some other way (a frame you built, a test fixture). The name is the point: it is what to search for when a frame reached the wrong decoder. |
+
+### `identify.h`
+
+| Symbol | Purpose |
+|---|---|
+| `meshy::identify(raw, len, sync_word)` | Identify a frame that came off a radio set to `sync_word`. The answer is the sync word's. Use this whenever the bytes came from a radio. |
+| `meshy::identify(raw, len)`            | Identify from the bytes alone. Names a protocol only when exactly one protocol's framing accepts them. |
+| `class meshy::Identified`              | The result. Holds a view of the bytes, not a copy. |
+| `Identified::protocol()`               | `Meshtastic`, `MeshCore`, `Kestrel`, or `Unknown` (nothing fits, multiple fit and no sync word decided, or the sync word belongs to none) |
+| `Identified::basis()`                  | `Basis::SyncWord`, `Basis::Structure` or `Basis::None`: what the answer rests on |
+| `Identified::fits_meshtastic()`, `fits_meshcore()`, `fits_kestrel()` | Whether each protocol's frame parser accepts the bytes, whatever `protocol()` says |
+| `Identified::ambiguous()`              | Two or more protocols fit and nothing decided between them |
+| `Identified::well_formed()`            | The frame parser of `protocol()` accepts the bytes. Can be false with a sync word: a damaged frame, or another system on the same sync word. |
+| `Identified::meshtastic()`, `meshcore()`, `kestrel()` | Pointer to the frame tagged for that protocol, or null if it was identified as anything else |
+| `meshy::dispatch(identified, on_meshtastic, on_meshcore, on_kestrel, on_unknown)` | Calls exactly one of the four, with `MeshtasticBytes`, `MeshCoreBytes`, `KestrelBytes`, or the `Identified` itself (a 3-handler overload without `on_kestrel` also remains for existing callers) |
+
+How sure the answer is. Neither protocol puts its name in a frame; the LoRa
+sync word is what separates them on the air, and a radio delivers only
+frames sent with the one it is set to. So the form that takes a sync word
+is as reliable as the caller's knowledge of how the radio was set, and is
+the one to use for received frames.
+
+The form without a sync word is for bytes that arrive with no such context:
+a log, a capture file. It often cannot tell, and says so. A
+Meshtastic-compatible frame is a 16-byte header and a payload with no fixed
+values, so any 16 to 255 bytes satisfy its framing, every MeshCore frame
+that long included. It is decisive in two directions only: a frame shorter
+than 16 bytes can only be MeshCore, and a frame whose first byte has either
+of its top two bits set cannot be MeshCore (those bits are its payload
+version, which must be zero), which covers every Meshtastic broadcast,
+since a broadcast begins with 0xFF. Otherwise `protocol()` is `Unknown` and
+`ambiguous()` is true: ask the radio, or try each protocol's receive path
+and see which one's authentication succeeds.
+
+"Fits" is not "valid". It means the frame parser accepts the bytes. Whether
+the payload decrypts and authenticates is for that protocol's receive path
+to say.
+
+The tag follows `protocol()`, not `well_formed()`: a frame the radio says is
+MeshCore goes to the MeshCore decoder even if it is malformed, and the
+decoder rejects it. A sync word that belongs to neither protocol gives
+`Unknown`, and the bytes are not consulted for a second opinion.
+
+### `meshtastic/meshtastic.h`
+
+The Meshtastic-compatible API under a second set of names, for code that
+handles both protocols and wants each call to say which it is for. The
+types are aliases, not copies: `meshy::meshtastic::Session` and
+`MeshSession` are one type.
+
+| Symbol | Is |
+|---|---|
+| `meshy::meshtastic::Session`, `RxResult`, `RadioConfig`, `FreqConfig`, `DelayWindow`, `PacketIdGen`, `PacketHistory`, `OutboundHistory` | `MeshSession`, `MeshRxResult`, ... from `meshy_radio.h` |
+| `RxPacket`, `PacketHeader` | `MeshRxPacket`, `MeshPacketHeader` |
+| `Data`, `User`, `Position`, `Telemetry`, `DeviceMetrics`, `Routing`, `RoutingError`, `PortNum` | the `Mesh...` types of `meshy_pb.h` |
+| `Channel`, `ChannelTable`, `CryptoKey`, `PkiIdentity`, `NodeKey`, `NodeKeyStore`, `KeyPinResult` | the `Mesh...` types of the channel, crypto and PKI headers |
+| `Region`, `ModemPreset`, `Role` | `MeshRegion`, `MeshModemPreset`, `MeshRole` |
+| `meshy::meshtastic::meshParsePacket`, `meshBuildPacket`, ... | the free functions, by using-declaration, under the names they already have |
+| `meshy::meshtastic::parse(frame, &pkt)` | `meshParsePacket` for a tagged frame |
+| `meshy::meshtastic::process_rx(session, frame, rssi, snr, &result)` | `MeshSession::processRx` for a tagged frame |
+| `meshy::meshtastic::kProtocol`, `kLoRaSyncWord` | `Protocol::Meshtastic`, `MESH_SYNC_WORD` |
+
+Enumerators (`REGION_US`, `PORT_TEXT_MESSAGE`) and macros
+(`MESH_ADDR_BROADCAST`) keep their global names.
+
+### `protocols.h`
+
+Includes `protocol.h`, `meshtastic/meshtastic.h`, `meshcore/meshcore.h`,
+`kestrel/kestrel.h`, and `identify.h`. Identifying frames and decoding any
+protocol's wire envelope needs no compiled library. Anything on the MeshCore
+or Kestrel side that touches crypto needs that side's implementation linked
+in (`meshy::meshcore`, `meshy::kestrel`). For Kestrel v1 wire and crypto
+specifications see <https://github.com/kitchensinklabs/kestrel>
+(RFC-0001..RFC-0006).
 
 ---
 

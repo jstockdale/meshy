@@ -16,7 +16,198 @@ These are on `main` and have no version number yet; `VERSION` still reads
 1.0.1. They change bytes on the air and the public API, so the release
 that carries them needs at least a minor version bump. Code written for
 1.0.x still compiles; see part 3 of
-[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 366/366 vectors.
+[docs/MIGRATION.md](docs/MIGRATION.md) for what to change.
+
+Also on `main`: a second and third protocol. meshy now carries a MeshCore
+side (`meshy::meshcore`) and a Kestrel v1 side (`meshy::kestrel`) beside
+the Meshtastic-compatible one, and a front door that says which of the
+three a received frame belongs to. Nothing on the Meshtastic-compatible
+side moved or was renamed, and it sends and accepts the same bytes as
+before this addition. The MeshCore side is a pre-release with its own
+changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
+429/429 vectors.
+
+### Added: Kestrel v1 (`meshy::kestrel`)
+
+- **The Kestrel v1 side**, `meshy::kestrel`, in `include/meshy/kestrel/`
+  with `src/kestrel_impl.cpp` (defaulting to the vendored Monocypher 4.0.3
+  backend; OpenSSL 3 and fail-closed NULL backends are also selectable via
+  `MESHY_KESTREL_CRYPTO_BACKEND`). Implements the Kestrel v1 specification
+  (<https://github.com/kitchensinklabs/kestrel>, RFC-0001..RFC-0006):
+  26-byte LoRa wire headers (sync word `0x56` / SX126x `0x5464`),
+  Deterministic CBOR validation, BLAKE2s NodeIds, Ed25519 identity beacons
+  (rejecting small-order public keys), `Noise_IK` / `Noise_IKpsk2` DM
+  sessions with atomic send, crossing DH ratchet reconciliation,
+  loss-resilient DH pubkey repetition, and monotonic `ACK_RECEIPT` nonces,
+  Mode A (Ed25519 + Sender Keys) and Mode B (monotonic + replay-windowed)
+  groups, and RFC-0006 BLE piconet chunking + `GatewayEnvelope` CBOR.
+- **Front door updated to three protocols**: `meshy::Protocol::Kestrel`,
+  `meshy::kSyncWordKestrel` (`0x56`), `meshy::KestrelBytes`,
+  `Identified::fits_kestrel()`, `Identified::kestrel()`, four-handler
+  `meshy::dispatch(...)` (existing three-handler `dispatch` stays intact),
+  `examples/06_three_protocols.cpp`, 4 Kestrel identification vectors in
+  `tests/test_vectors/protocol_identification.json`, checked-in official
+  Kestrel conformance packs in `tests/kestrel/vectors/`, 8 Kestrel
+  security mutations (`mutation_check.py --backend kestrel`), and mode 11
+  Kestrel decoder fuzzing in `tests/fuzz_rx.cpp`.
+- **Monocypher linkage note**: because `MESHY_BUILD_KESTREL` defaults to
+  `AUTO`, which builds it, and its backend to Monocypher, default builds now
+  compile Monocypher 4.0.3 (`src/monocypher/`) even when the MeshCore side
+  uses OpenSSL. Pass `-DMESHY_KESTREL_CRYPTO_BACKEND=OPENSSL` (or
+  `-DMESHY_BUILD_KESTREL=OFF`) to build without Monocypher.
+- **The vector packs are third-party files, recorded as such.** The six in
+  `tests/kestrel/vectors/` are six of the specification's nine: the other
+  three cover routing and medium access, key envelopes and firmware
+  updates, and the companion link, which this side does not implement.
+  The directory's README gives the commit they were compared with and the
+  SHA-256 of each, `tests/check_third_party.sh` holds them to it, and
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) states their licence
+  (Apache-2.0 or MIT).
+- **`make kestrel-check`** (part of `make check`) runs every backend and
+  sanitizer configuration and then the eight Kestrel mutations, each of
+  which takes one security check out and must fail the test. CI job
+  `kestrel` does the same. The mutations existed before this and were not
+  run by `make` or by CI.
+- **On a device.** `tests/device/t3_s3_radio` compiles the Kestrel side
+  with Monocypher, runs 18 known-answer checks at start-up whose expected
+  values the build takes from the specification's packs (identities, a
+  beacon and its three forgeries, the Noise_IK handshake, three direct
+  messages across a ratchet step, the receipt, both group modes), and can
+  listen on the Kestrel default radio setting. 18 of 18 pass on an
+  ESP32-S3; see [docs/VALIDATION.md](docs/VALIDATION.md). No Kestrel
+  frame has been sent or received on the air.
+
+### Added: MeshCore, and telling the protocols apart
+
+- **The MeshCore side**, `meshy::meshcore`, in `include/meshy/meshcore/`
+  with one compiled file, `src/meshcore_impl.cpp`. It came in with its
+  history (the commits of its development outside this repository are in
+  the log) at its 0.9.0, and is 0.9.1 here. Frame envelope, encrypted
+  payloads, ACK CRCs, dedup and forwarding rules, written from the
+  protocol's specification and its author's vectors under the same
+  cleanroom rule as the rest of meshy. It has not exchanged a packet with
+  a real device yet. Its tests are in `tests/meshcore/`, its tools (a
+  frame inspector and a receive-only SDR instrument) in `tools/meshcore/`,
+  its documents in `docs/meshcore/`.
+- **Ed25519 for the MeshCore side on mbedTLS**, which has none, from
+  Monocypher 4.0.3, vendored unchanged in `src/monocypher/` under its
+  2-clause BSD licence; the first third-party code in the tree
+  ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). An ESP-IDF build can
+  now create MeshCore identities and sign and verify ADVERTs. It is not
+  compiled into builds that use OpenSSL, and nothing on the
+  Meshtastic-compatible side uses it. `tests/check_third_party.sh` holds
+  the vendored files to their released hashes.
+- **`<meshy/protocol.h>`**: `meshy::Protocol`; the LoRa sync words
+  `meshy::kSyncWordMeshtastic` (0x2B) and `meshy::kSyncWordMeshCore`
+  (0x12); `protocol_for_sync_word`, `sync_word_for`; and
+  `meshy::TaggedBytes<P>`, a view of a frame's bytes that carries its
+  protocol in its type, as `meshy::MeshtasticBytes` and
+  `meshy::MeshCoreBytes`.
+- **`<meshy/identify.h>`**: `meshy::identify(raw, len, sync_word)` answers
+  from the sync word the radio was set to. `meshy::identify(raw, len)`
+  answers from the bytes: it reports which protocols' framing they
+  satisfy and names a protocol only when exactly one does; otherwise
+  `ambiguous()` says so. `meshy::dispatch` runs one of three handlers with
+  the frame tagged for its protocol.
+- **Tagged entry points.** `meshParsePacket`, `MeshSession::processRx` and
+  `MeshSession::buildRelay` have overloads taking `meshy::MeshtasticBytes`;
+  `meshy::meshcore::decode_frame` has one taking `meshy::MeshCoreBytes`.
+  Neither tag converts to the other, so a frame handed to the wrong
+  decoder does not compile.
+- **`<meshy/meshtastic/meshtastic.h>`**: the Meshtastic-compatible API
+  under `meshy::meshtastic`, as aliases of the global names
+  (`meshy::meshtastic::Session` is `MeshSession`), with `parse` and
+  `process_rx` taking the tag. **`<meshy/protocols.h>`** includes
+  everything.
+- `<meshy/meshcore/detail/radio.h>`: the LoRa settings every MeshCore node
+  shares, and the specification's defaults for the rest.
+- 59 conformance vectors in `tests/test_vectors/protocol_identification.json`,
+  425 in total, generated with a Python model of both framings that shares
+  no code with the headers; 15 mutation entries; an `identify` mode in the
+  fuzzer with ten seeds; eleven compile tests, nine of which must fail.
+- `examples/05_two_protocols.cpp`.
+- `tests/device/t_display_p4_meshcore`: a MeshCore frame sniffer for the
+  T-Display-P4. Receive only; it has no transmit code.
+- `tests/device/t3_s3_radio`: one firmware for the LilyGO T3-S3 that
+  receives on a MeshCore, a Meshtastic or a Kestrel setting and dispatches
+  through `meshy::identify`, with an off-network test transmitter behind
+  one build flag and, behind another, the means to send one real, signed
+  ADVERT on a network (`tests/device/tools/net_advert.py` checks it on the
+  desktop first). Its receive loop restarts an SX1262 that has gone deaf,
+  which this radio does whenever a node a few metres away transmits on
+  another frequency. First run of any side on an ESP32-S3; results in
+  [docs/VALIDATION.md](docs/VALIDATION.md).
+- **Group messages on the public channel, checked on the device.** Both
+  firmwares try the public channel's key on every GRP_TXT frame they hear
+  and print a `# GRP_DEC` line with the status, the length and the
+  timestamp, never the text; `mc-inspect` has a `channel_public` command
+  that registers the same key. The key is the "public" fixture channel of
+  the specification author's synthetic pack: the firmwares take it from
+  the pack at build time, and a test holds `mc-inspect`'s copy to it. Read
+  with it, four group messages captured from a live network decrypt and
+  parse as the specification lays them out, the first encrypted traffic
+  from real devices this side has read
+  (`docs/meshcore/CORRECTIONS.md` has that, and seven frames from the same
+  capture whose length the specification does not allow).
+- The T3-S3 firmware returns to receive after a transmission through a
+  path of its own that keeps the watchdog's learned noise floor, raises
+  the radio's current limit before it transmits, runs the radio from its
+  DC-DC regulator, and restarts reception when the floor sits high and
+  steady. The sniffer has the same watchdog and regulator setting. Key
+  `g` on the T3-S3 switches the regulator while it runs, for comparing
+  the two, and key `x` logs every restart of the receiver with its time.
+  None of this has been run on the T-Display-P4.
+- **What makes an SX1262 go deaf, measured.** With that log and an SDR
+  timing the neighbours, the receiver's deaf events turn out to follow
+  transmissions from other nodes a few metres away on other frequencies:
+  24 of 25 from Kestrel nodes 3.65 MHz off, 24 of 24 from a Meshtastic
+  relay 2.6 MHz off arriving at -33 dBm, and the receiver stays deaf
+  after they end. Earlier notes called it a busy band.
+  [docs/VALIDATION.md](docs/VALIDATION.md) has the runs.
+- `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
+  CI jobs `meshcore` and `meshcore-mutation`.
+
+### Added: OpenSSL as a crypto library for the Meshtastic-compatible side
+
+- **`MESH_CRYPTO_USE_OPENSSL=1`** builds the Meshtastic-compatible side on
+  OpenSSL 3's libcrypto instead of mbedtls, with no mbedtls on the link
+  line. CMake: `-DMESHY_CRYPTO_BACKEND=OPENSSL`. With the MeshCore side
+  already able to use OpenSSL or mbedTLS, a desktop program can run both
+  sides on one library of its choice. mbedtls remains the default and the
+  only choice under ESP-IDF, and nothing changes for a build that does not
+  define the macro: the three headers that gained OpenSSL branches
+  preprocess to exactly the text they did before.
+- The same bytes on the air. All 425 vectors pass on the OpenSSL build
+  (`make test-openssl`). `make cross-backend` builds one test program
+  against each library; each answers 2,859 generated cases (X25519 with
+  public keys at and above the field prime, with the top bit set and of
+  small order; CCM and CTR at every length; wrong tags) and the other must
+  give the same answer to each, refusals included, and open what the first
+  encrypted. `make mutation-openssl` puts 13 bugs into the OpenSSL
+  branches; a vector catches each. `make check` runs all three where
+  OpenSSL's headers are installed.
+
+### Changed by the addition
+
+- **The ESP-IDF component compiles three source files**
+  (`src/meshcore_impl.cpp` with the mbedTLS backend, and two that compile
+  Monocypher). The
+  Meshtastic-compatible side is still header-only, and the linker drops
+  their contents from a program that does not use the MeshCore side.
+  A component directory made by copying only `include/`, `CMakeLists.txt`
+  and `idf_component.yml` is still registered header-only, as before;
+  copy `src/` as well to have the MeshCore side.
+- CMake: `cmake_minimum_required` is 3.16 (was 3.13). New options
+  `MESHY_BUILD_MESHCORE` (`AUTO`, `ON`, `OFF`) and
+  `MESHY_MESHCORE_CRYPTO_BACKEND` (`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`);
+  new targets `meshy::meshcore` and `meshy::meshcore_headers`. With `AUTO`
+  the MeshCore side is built when OpenSSL 3 or mbedTLS 3.x is found, and a
+  build that finds neither is the build it was before. That side's tests
+  need Python 3; with `AUTO` a machine without it gets a warning and
+  everything else, and with `ON` an error
+  (`tests/test_cmake_deps.sh`, `make cmake-deps`).
+- The cleanroom rule and its hook now cover MeshCore: see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Security
 

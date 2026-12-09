@@ -511,6 +511,391 @@ Decisions made in this pass, the first three by the user:
    builds.** It is not part of `-fsanitize=undefined`, which is how the
    NaN conversions went unnoticed.
 
+## A second protocol and the front door (2026-12-08, after 1.0.1)
+
+meshy became a library for more than one mesh protocol. The MeshCore
+module, developed outside this repository under the same cleanroom rule,
+was brought in with its history, and a front door was added that says
+which protocol a frame belongs to. **425 of 425 conformance vectors pass**
+(the 366 above and 59 for identification); the MeshCore side's own suite
+is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
+
+### Decisions made in this pass
+
+1. **The Meshtastic-compatible headers did not move.** A layout with
+   `include/meshy/meshtastic/*.h` beside `include/meshy/meshcore/*.h`
+   would be more regular, and would break every fork's includes for no
+   gain in behaviour. `meshy_*.h` and the global `Mesh*` API stay where
+   they are. `<meshy/meshtastic/meshtastic.h>` gives the same types
+   `meshy::meshtastic` names, as aliases, for code that wants each call to
+   name its protocol.
+2. **The two sides keep their own styles.** Global `Mesh*`, `bool` returns
+   and header-only on one side; `meshy::meshcore`, snake_case, `Status`
+   returns and one compiled file on the other. Restyling either would be a
+   public API change with nothing behind it.
+3. **The tag follows the radio.** `identify(raw, len, sync_word)` names
+   the protocol of the sync word and nothing else, even when the bytes are
+   not a well-formed frame of that protocol: `well_formed()` reports that,
+   and the frame still goes to that protocol's decoder, whose job it is to
+   reject it. A sync word that belongs to neither protocol gives
+   `Unknown`; the bytes are not consulted for a second opinion.
+4. **Identification from bytes alone is honest about what it cannot
+   know.** A Meshtastic-compatible frame has no fixed values, so every 16
+   to 255 bytes "fit" it, MeshCore frames of that length included.
+   `identify(raw, len)` names a protocol only when exactly one framing
+   accepts the bytes (a frame under 16 bytes can only be MeshCore; one
+   whose first byte has either top bit set cannot be) and otherwise
+   returns `Unknown` with `ambiguous()` set. It does not guess from
+   likelihoods. "Fits" is the frame parser's verdict, not authentication.
+5. **A tagged frame can only be made by `identify()` or by `assume()`.**
+   `TaggedBytes` has a private constructor. `assume()` is the visible,
+   greppable way to say "I know what this is" (a frame just built, a test
+   fixture). The two tags do not convert to each other or to and from
+   untagged spans, and the old untagged entry points remain.
+6. **`MESHY_BUILD_MESHCORE` defaults to `AUTO`.** A build that worked
+   before this pass, on a machine with only mbedtls 2.28, configures and
+   builds exactly what it did: the MeshCore side needs OpenSSL 3 or
+   mbedTLS 3.x and is left out, with a message, when neither is found.
+   Identifying frames still works there, because the two frame parsers are
+   header-only.
+7. **The MeshCore side has its own support level**, in
+   `MESHY_MESHCORE_VERSION_*`, 0.9.1 at the time of writing. `VERSION` and
+   the tags describe meshy; the macro says how far that side has come
+   towards its own 1.0 (verification against real devices).
+8. **Crypto failures on the MeshCore side are return values, not aborts.**
+   Up to its 0.9.0 a failure inside the crypto library called `abort()`,
+   and a build with no crypto aborted on any call. On a device that is a
+   reboot. Every primitive now returns `bool`, every call site checks it,
+   and the caller gets `Status::BackendNotAvailable` and no output. One
+   status covers "no crypto in this build", "this backend lacks the
+   algorithm" and "the library failed just now": the backend table has
+   one bit to say it with, and the caller's remedy is the same. A failed
+   key agreement is `KeyRejected` only when the backend can still hash.
+   Two functions changed signature (`transport_key_from_name`,
+   `channel_hash_from_psk`); that side is a pre-release and has no users
+   to break.
+9. **The MeshCore sniffer firmware contains no transmit code.** The
+   Meshtastic listener compiles its transmitter out unless asked; the
+   sniffer has none to compile, and CI greps for the radio's transmit
+   opcodes to keep it so. Its bandwidth code for 62.5 kHz, the image
+   calibration values and the low-data-rate rule were read from the
+   SX1261/2 data sheet (Rev. 1.2) for this pass, and the sync-word
+   registers are read back at every tune. The listener's driver was
+   copied, not shared: refactoring validated firmware while its board is
+   in use elsewhere would have left the validation describing different
+   code.
+10. **Files that say `meshtastic` in lowercase on purpose carry
+    `MESHY-MIGRATE-IGNORE`.** The rename codemod for the old project name
+    rewrites that word, and CI checks the codemod is a no-op on this
+    tree.
+11. **An ESP-IDF component directory without `src/` is still a
+    header-only component.** People vendor meshy by copying `include/`,
+    `CMakeLists.txt` and `idf_component.yml`; CI's own smoke test did.
+    Listing a source file unconditionally would have made every such copy
+    fail to configure on its next update. The component registers
+    `src/meshcore_impl.cpp` when it is there and is header-only when it
+    is not. Both forms were built for esp32p4; the smoke program is the
+    same size either way, and the same size as before this pass.
+12. **A tagged frame is never made from a braced `{pointer, length}`.**
+    The tag's only byte-taking constructor is private and takes a private
+    key type first, so `decode_frame({buf, len}, frame)` means the
+    untagged span, as it did before the tagged overload existed. The
+    first version had a private two-argument constructor, which made that
+    call ambiguous (access is checked after overload resolution); the
+    MeshCore reproducers caught it.
+
+13. **OpenSSL for the Meshtastic-compatible side went in as added
+    branches, not as a rewrite.** That side calls mbedtls directly, in
+    thirteen `#if MESH_CRYPTO_USE_MBEDTLS` blocks. Eleven gained an
+    OpenSSL branch beside the mbedtls one (the other two only include or
+    free mbedtls objects), the include of the SHA-256 shim became
+    conditional, and the no-random-source guard in `meshy_radio.h` gained
+    a term. No mbedtls line was edited,
+    so the released path can be shown unchanged: `g++ -E` of
+    `meshy_crypto.h`, `meshy_pki.h` and `meshy_radio.h` gives the same
+    text before and after. A backend table like the MeshCore side's would
+    be tidier and would have meant restructuring validated code with its
+    board unavailable for a re-run. The macro follows the one that
+    exists: `MESH_CRYPTO_USE_OPENSSL` beside `MESH_CRYPTO_USE_MBEDTLS`.
+    On OpenSSL the random numbers come from `RAND_bytes`; there is no
+    DRBG of ours to seed, so the VAL-8 vector (a failed seed can be
+    retried) has nothing to test there and passes without checking
+    anything, as it already did in a build with no mbedtls.
+
+14. **Test frames for made-up nodes are transmitted only where no network
+    listens.** The T3-S3 firmware's transmitter sends the specification
+    author's synthetic frames and frames built with that pack's test keys.
+    Those name identities that do not exist, and some are flood-routed, so
+    a repeater that heard them would pass them on. The transmit routine
+    therefore works on one tuning only, a frequency that is in no listing
+    of MeshCore settings, at the radio's lowest power, and refuses
+    everywhere else. What goes onto a real network is a separate decision,
+    with real frames.
+15. **One T3-S3 firmware serves both protocols.** A radio hears one sync
+    word at a time, so the firmware retunes on a key and passes that
+    tuning's sync word to `meshy::identify`. It is the front door's first
+    use on hardware, and it meant the Meshtastic-compatible side could be
+    checked on the same board straight after the MeshCore tests.
+
+16. **Monocypher for Ed25519 on mbedTLS, used as released.** The owner
+    chose it (2-clause BSD) from the options on 2026-12-08;
+    `docs/meshcore/CORRECTIONS.md` has the licence of each candidate as
+    read at its source. Its four files are in `src/monocypher/`
+    unchanged, held to their hashes by `tests/check_third_party.sh`, and
+    the functions called are its RFC 8032 ones
+    (`crypto_ed25519_*`, SHA-512), not its `crypto_eddsa_*` (BLAKE2b). It
+    is compiled as C++ into namespace `meshy_meshcore_monocypher`, a
+    switch Monocypher provides, so an application's own Monocypher does
+    not collide. No signature logic of ours surrounds it: the glue turns
+    a seed into Monocypher's key form, calls it and wipes. The price is a
+    second SHA-512 in such builds and two more source files for the
+    mbedTLS backend. PSA is not tried first, so there is one path and it
+    is the tested one.
+
+17. **The default CMake build does not need Python.** The MeshCore tests
+    generate their vector headers with it, and at first their
+    `CMakeLists.txt` stopped the configure when it was missing. With
+    `MESHY_BUILD_MESHCORE=AUTO` that turned a missing Python into a failed
+    build for anyone with mbedTLS 3.x or OpenSSL 3 installed, including
+    people who only want the Meshtastic-compatible side and had built it
+    with CMake before. CI's `mbedtls3` job, a container with no Python in
+    it, found this on the first run of the workflow on this work; every
+    desktop used during development had Python. Now, under `AUTO`, the
+    configure warns, leaves those tests out, and still builds the library
+    and its example; under `ON` it stops as before, so the build matrix
+    cannot lose its tests quietly. This follows decision 6: `AUTO` means
+    the plain build never asks for more than it used to.
+    `tests/test_cmake_deps.sh` (`make cmake-deps`) holds the three cases
+    on any machine, and the `mbedtls3` job checks the real one.
+
+18. **The first frame on a real network is an ADVERT, sent once, behind a
+    gate.** The owner agreed the run on 2026-12-08: one signed ADVERT for
+    a chat node named `meshy-test` on the US MeshCore setting at +22 dBm.
+    The firmware option for it (`MESHY_DEVICE_ALLOW_NET_ADVERT`) is
+    separate from the test transmitter's, sends one frame per boot, wants
+    a real clock, and wipes the identity's seed once the frame is signed;
+    `tests/device/tools/net_advert.py` checks the built bytes on the
+    desktop three independent ways before it lets them go. An ADVERT was
+    chosen because it is what a node sends unasked, it needs no key from
+    anyone, and a repeater passing it on can be recognised by its
+    unchanged payload. Sending anything else there, or this again, is a
+    new decision each time.
+
+19. **The receiver watchdog is in the test firmware, not in meshy.** An
+    SX1262 in continuous receive on a busy band goes deaf every few
+    seconds until reception is restarted through standby
+    (`docs/VALIDATION.md`, "The receiver that went deaf"; "a busy band"
+    was a guess, corrected in the 2026-12-09 section below). meshy has no
+    radio driver, so there is nowhere in the library for the cure to go;
+    it is in `tests/device/t3_s3_radio` and described in
+    `tests/device/README.md` for anyone writing a driver. The first
+    listening results of that day, 4 frames in an hour, were this defect
+    and were recorded as a quiet band; the notes now say so.
+
+### What was run
+
+| | Result |
+|---|---|
+| Ed25519 on both MeshCore backends | RFC 8032's five vectors; 128 OpenSSL-made key pairs and signatures reproduced byte for byte by the mbedTLS build; 255 broken signatures refused by both; 12 of 12 mutations of the glue caught. Matrix 31 / 31 / 20 / 31 / 31 with nothing skipped, 8,142 assertions on each real backend. |
+| LilyGO T3-S3 (ESP32-S3, SX1262), first run of either side on that chip | MeshCore side: backend known-answer checks 5 of 5 on the device; 32 frames transmitted off-network and received byte for byte by an SDR, with the decoders agreeing on every one. Meshtastic-compatible side: 34 live frames, device and desktop agree on all of them. Details in [docs/VALIDATION.md](docs/VALIDATION.md). |
+| A live MeshCore network, received on the T3-S3 | 217 frames, each a different packet: 216 decode and meshy and the reference parser agree on all of them, one with an undefined header is refused by both. 17 ADVERTs from 14 keys, every signature valid on the desktop, by an independent library, and (9 of them) on the board. Nothing decrypted: no keys. |
+| One ADVERT sent on that network | sent once at +22 dBm after three desktop checks; an SDR decoded it off the air byte for byte with a valid signature. Not known to have been received by any device: no repeater was heard passing it on, and the board's receiver was deaf for most of that listen. |
+| The Meshtastic-compatible side on OpenSSL 3.5 | 425 of 425 vectors with gcc and clang and under ASan + UBSan; fuzz corpus replay clean; 12 header checks; 13 of 13 mutations of the OpenSSL branches caught; against mbedtls 3.6, 2,859 generated cases and 400 CCM round trips in each direction with no disagreement; CMake build, install and `find_package` consumer with `MESHY_CRYPTO_BACKEND=OPENSSL` |
+| `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
+| MeshCore matrix | OpenSSL, OpenSSL + ASan + UBSan, no crypto, clang, mbedTLS 3.6: 0 warnings, 0 failures on each |
+| ESP-IDF v5.4.1, esp32p4 | the smoke project, the on-device vector runner, the radio listener and the new sniffer all build with no warnings. Nothing was flashed: the board was in use. |
+| SDR instrument, no radio | loopback self-test 6 of 6 configurations; its suite 78 passed, 3 skipped; the author's 29 synthetic frames all decode and agree |
+| SDR instrument, RTL-SDR, receive only | see [docs/VALIDATION.md](docs/VALIDATION.md) |
+
+### Not done, and why
+
+- **The OpenSSL build of the Meshtastic-compatible side has not run on a
+  device or on the air**, and does not need to: devices use mbedtls. It
+  has also only been compared with mbedtls 3.6 here; CI compares it with
+  2.28.
+- **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
+  refuses to compile on 2.x.
+- **Nothing has been exchanged with a real MeshCore device.** meshy reads
+  a live network's frames as the reference parser does (216 of them) and
+  verifies the signatures on its ADVERTs, and it has sent one ADVERT
+  there. No device is known to have received that, nothing encrypted from
+  a real device has been decrypted, for want of keys, and the other
+  frames meshy sends have been received only by meshy's own tools.
+- **The on-network ADVERT test needs running again**, now that the
+  receiver stays awake, to see whether a repeater passes the frame on.
+  Each transmission needs the owner's go.
+- **The T-Display-P4 firmware has no receiver watchdog.** It uses the same
+  radio and should be assumed to go deaf the same way.
+
+## Three sides, after the merges (2026-12-09, after 1.0.1)
+
+A third side came in: Kestrel v1, written by another agent, reviewed here
+before it was merged (ten findings, all fixed first) and merged together
+with a change to the T3-S3 firmware's radio handling and public-channel
+tooling for the MeshCore side. This pass checked the merged tree, ran it
+on hardware and tidied what the merges left. **429 of 429 conformance
+vectors pass.** What ran and what it showed is in
+[docs/VALIDATION.md](docs/VALIDATION.md).
+
+### What the merges left to tidy
+
+- **None of it is on `main`.** The three pull requests were merged into
+  the integration branch, `claude/multi-protocol`, which has no pull
+  request into `main` yet. `main` is where it was on 2026-12-07.
+- **The README rework was stranded.** Its pull request was based on the
+  Kestrel branch and was merged into that branch half a minute after the
+  Kestrel branch had itself been merged, so it reached nothing. It is
+  re-landed here unchanged, and then edited.
+- **The firmware gained a compiler warning**, an unused function in its
+  receive-only build. ESP-IDF does not make that one an error, so CI
+  passed; the device builds had been free of warnings and are again.
+- **Documents that did not know of a third side**: this file, the
+  roadmap, `CLAUDE.md`, `CONTRIBUTING.md`, the third-party notices, the
+  device README, and a build command in the MeshCore status file whose
+  test count the Kestrel tests had changed.
+
+### Decisions made in this pass
+
+1. **The Kestrel vector packs are third-party files and are recorded as
+   such.** They were in the tree with a README that named their source.
+   They now have what vendored code has: the commit they were compared
+   with, the SHA-256 of each, a check in `tests/check_third_party.sh`
+   that fails on any difference, and an entry in
+   `THIRD_PARTY_NOTICES.md` with their licence (Apache-2.0 or MIT). The
+   six in the tree are byte for byte the specification repository's. That
+   repository has nine; the three not here test parts the Kestrel side
+   does not implement, and the documents now say "six of nine" where they
+   said "the six".
+
+2. **The Kestrel mutations run.** Eight entries in
+   `tests/mutation_check.py` take one security check each out of the
+   Kestrel side. Nothing ran them: not `make check`, not CI. `make
+   kestrel-check` and the `kestrel` job now do, after the build matrix.
+   All eight are caught.
+
+3. **The MeshCore matrix builds without the Kestrel side.** With Kestrel
+   built by default, every MeshCore configuration also built it and ran
+   its two tests, so the matrix's counts (31, 31, 20, 31, 31) became 33,
+   33, 22, 33, 33 and no longer meant what `docs/meshcore/STATUS.md` says
+   they mean. The matrix and the MeshCore mutation check pass
+   `-DMESHY_BUILD_KESTREL=OFF`; the Kestrel matrix is where that side is
+   built every way. The two documented commands say the same.
+
+4. **A rule for Kestrel's sources, and for the next protocol's, in
+   `CLAUDE.md`.** Kestrel's specification is public and permissively
+   licensed, so there is no wall as there is for Meshtastic and MeshCore;
+   what holds is that its packs are kept as received and that code from
+   its repository is not retyped into meshy. The paragraph is this pass's
+   reading of the situation and is the owner's to confirm. A second
+   paragraph says that a further protocol gets its rule before any work
+   starts, because Reticulum is planned and the rule of an existing side
+   should not be assumed to carry over.
+
+5. **One T3-S3 firmware carries all three sides.** It compiles the
+   Kestrel side with Monocypher, runs 18 known-answer checks at start-up,
+   and has a Kestrel tuning (key `k`) on which it decodes frames and
+   verifies beacons. The expected values are generated from the
+   specification's packs when the firmware is built
+   (`make_kestrel_kat.py`), as the MeshCore test frames already were;
+   none is typed in. It has no code that sends a Kestrel frame. Two of
+   the checks say something the packs do not spell out: offered again,
+   the first direct message is refused as `UnknownDhGeneration`, because
+   a DH step has since retired its generation, and the third as
+   `ReplayOrMissingKey`. Both are refusals; the firmware pins which.
+
+6. **The public channel's key comes from the specification author's pack,
+   not from a typed constant.** The merged change typed the 16 bytes into
+   both device firmwares and `mc-inspect`, with a note that they came
+   from MeshCore's user documentation. The same key is the `public`
+   fixture channel of the author's synthetic pack, which the T3-S3 build
+   already reads. Both firmwares now take it from the pack at build time
+   (the sniffer through `make_public_channel.py`, which also hands the
+   firmware the hash byte the pack states, to check on the device), and a
+   test holds `mc-inspect`'s copy to the pack and fails if one byte of it
+   changes. The outside-sources row in `docs/meshcore/CORRECTIONS.md`
+   stays, as the record of what was read.
+
+7. **Seven frames of the wrong length are an observation, not a change.**
+   Reading the 2026-12-08 capture with that key showed four group
+   messages that decrypt and parse as specified, and seven frames (of 198
+   that carry ciphertext) whose payload length the specification does not
+   allow for their type. They are tabulated in
+   `docs/meshcore/CORRECTIONS.md` with what was checked and the question
+   for the specification's author, which has not been sent. The decoders
+   still refuse them. Guessing at a layout that would read them is what
+   the cleanroom rule exists to prevent.
+
+8. **The radio's regulator is left as merged, with a switch to compare.**
+   The merged firmware runs the SX1262 from its DC-DC converter, where it
+   had run from its LDO. Its first listen showed the receiver going deaf
+   more than twice as often as the day before, so the firmware got a key
+   (`g`) that switches the regulator while it runs, and the two were
+   compared in alternating two-minute segments: over nine pairs, 29.1
+   restarts a segment on DC-DC and 25.4 on LDO, with frames received and
+   their SNR alike. The regulator is not the cause of the rise, which is
+   there on both; the difference against DC-DC is small and inside the
+   spread between segments. That does not justify undoing another
+   author's choice, whose purpose (the turn-round after a transmission)
+   was not tested here. Two cautions are recorded for whoever runs it
+   next: the same setting was copied into the T-Display-P4 sniffer, where
+   it has never run and where the firmware that has run leaves the
+   regulator alone; and the merged "high floor" restart uses a fixed
+   -82 dBm, which is 4 dB above this board's floor at 250 kHz and would
+   be about 1 dB above it at 500 kHz, so a wider setting or a louder
+   band would trip it continually.
+
+9. **The deaf receiver has a cause, and the earlier account of it is
+   corrected.** The 2026-12-08 pass found that the T3-S3's SX1262 goes
+   deaf in continuous receive, wrote a watchdog, and recorded the cause
+   as unknown and the conditions as "a busy band". The rate of deaf
+   events turned out to match the rate at which the Kestrel nodes on the
+   same bench transmit, so the firmware got a key (`x`) that logs every
+   restart with its time and the SDR timed the neighbours: 24 of 25
+   Kestrel transmissions, 3.65 MHz from the receiver's channel, and 24
+   of 24 transmissions of a Meshtastic relay 2.6 MHz from it and
+   arriving at only -33 dBm, were each followed by a deaf event, and the
+   floor stays up after the transmission has ended. The device README,
+   `CLAUDE.md` and the changelog said "busy band" and now say what was
+   measured; the dated entry in the validation record is left as written
+   with a pointer forward. Why the chip does not recover is still not
+   known, and one board is all that has been tried. It matters beyond the
+   test bench: a gateway with a radio for each network has its own
+   transmitters closer than these were, which the roadmap now says.
+
+### What was run
+
+| | Result |
+|---|---|
+| `make check` with clang and mbedTLS 3 as well | exit 0. 429 vectors on mbedtls and on OpenSSL; 66 header checks; tamper sweep 0 unchecked expectations; 103 of 103 mutations and 13 of 13 of the OpenSSL branches caught; fuzz corpus replay clean; third-party files as released; the Python-free CMake build 9 of 9; the two crypto libraries disagreeing on none of 2,859 cases; MeshCore matrix 31, 31, 20, 31, 31 with no warnings and its 29 reproducers; Kestrel matrix seven configurations, then 8 of 8 mutations caught |
+| `make meshcore-mutation` with the mbedTLS glue | every rule and crypto-result check removed in turn, and the 12 Ed25519 glue mutations: none survives that is not on the documented list |
+| CI's hygiene steps, run here | no upstream identifiers; an SPDX line on every source file; the rename codemod a no-op and its 23 fixture tests passing; 41 cleanroom-hook tests passing; third-party files as released |
+| The specification's Kestrel packs against the tree's copies | six of six identical; the other three of the nine are not in the tree |
+| A build on OpenSSL alone (all three backend options `OPENSSL`) | no Monocypher compiled, 34 of 34 tests, only libcrypto linked |
+| ESP-IDF v5.4.1 | eight builds for esp32p4 and esp32s3, no warnings |
+| The SDR tool's suite | 79 passed, 3 skipped; self-test 6 of 6 |
+| On the T3-S3 and the RTL-SDR, receive only | Kestrel known answers 18 of 18 on the device; 101 Kestrel beacons from three nearby nodes received and every one verified, with a second receiver agreeing byte for byte; 21 live Meshtastic frames with device and desktop agreeing; 12 MeshCore ADVERTs verified on the board; the regulator compared over nine pairs of segments; the receiver's deaf events timed against its neighbours' transmissions in three runs. [docs/VALIDATION.md](docs/VALIDATION.md). |
+
+### Not done, and why
+
+- **Nothing was transmitted.** Each transmission needs the owner's go, and
+  none was asked for in this pass. The Kestrel side has therefore been
+  shown to read real beacons and has sent nothing; the on-network ADVERT
+  of 2026-12-08 has not been repeated.
+- **What the three Kestrel nodes run is not known here.** The claim that
+  can be made from receiving them depends on it; see the validation
+  entry.
+- **The T-Display-P4 was not used.** Its sniffer builds. The additions it
+  received in the merge (watchdog, ADVERT and public-channel checks, the
+  DC-DC setting) have never run on that board, and the firmware that has
+  run there leaves the regulator alone.
+- **PAIR-ENC and ANON-ENC against a real device**: no keys.
+- **The questions for the MeshCore specification's author are unsent**:
+  Round 5, the frame with header byte 0xF8, and now the seven frames of
+  the wrong length. They go through the owner.
+- **The Kestrel side has no documents of its own**, no mutation for the
+  rule that a failed send leaves a session unchanged, and no fuzzing of
+  its beacon, session or group paths. These are in the roadmap.
+
 ## Version labels in the docs (2026-12-01)
 
 The docs written during the audit and validation passes called those

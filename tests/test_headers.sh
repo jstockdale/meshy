@@ -23,6 +23,14 @@
 #   8. A build with no mbedtls crypto and no random override does not
 #      compile; with an override, or with MESHY_ALLOW_WEAK_RANDOM, it does.
 #      [SEC-05]
+#   9. A frame tagged for one protocol cannot be handed to the other's
+#      decoder, or made from a raw pointer by accident: each of those is a
+#      compile error, and the right calls beside them compile and run.
+#  10. With MESH_CRYPTO_USE_OPENSSL=1 every header compiles and a program
+#      links against OpenSSL alone, with no mbedtls on the link line, and
+#      two sessions exchange a PKI message. Asking for both libraries is a
+#      compile error that says so. Skipped, with a line saying so, where
+#      OpenSSL's development files are not installed.
 #
 # Usage: tests/test_headers.sh [include-dir]     (CXX and CXXSTD are honored)
 
@@ -285,6 +293,140 @@ for flag in TEST_WITH_OVERRIDE MESHY_ALLOW_WEAK_RANDOM; do
         bad "no mbedtls with $flag builds and issues packet ids" "$out"
     fi
 done
+
+# 9: the protocol tag is enforced by the compiler.
+cat > "$work/tag_common.h" <<'CPP'
+#include <meshy/protocols.h>
+static const uint8_t kBytes[20] = { 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 2, 0, 0, 0, 0x63, 0x08, 0, 0, 1, 2, 3, 4 };
+CPP
+tag_case() {   # <label> <must: compile|fail> <body of main>
+    local label=$1 must=$2 body=$3
+    printf '#include "tag_common.h"\nint main() {\n    MeshSession session;\n    session.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 1);\n    MeshRxResult rx{};\n    MeshRxPacket pkt{};\n    meshy::meshcore::Frame frame;\n    meshy::kestrel::Frame kframe;\n    meshy::MeshtasticBytes mt = meshy::MeshtasticBytes::assume(kBytes, sizeof(kBytes));\n    meshy::MeshCoreBytes mc = meshy::MeshCoreBytes::assume(kBytes, sizeof(kBytes));\n    meshy::KestrelBytes ks = meshy::KestrelBytes::assume(kBytes, sizeof(kBytes));\n    (void)session; (void)rx; (void)pkt; (void)frame; (void)kframe; (void)mt; (void)mc; (void)ks;\n    %s\n    return 0;\n}\n' "$body" > "$work/tag.cpp"
+    if out=$($CXX -std=$STD $WARN -I "$INC" -I "$work" "$work/tag.cpp" -o "$work/tag" $LIBS 2>&1); then
+        if [[ $must == compile ]]; then
+            if "$work/tag"; then ok "$label"; else bad "$label" "compiled but exited non-zero"; fi
+        else
+            bad "$label" "this must not compile, and it did"
+        fi
+    else
+        if [[ $must != fail ]]; then
+            bad "$label" "$out"
+        elif grep -qE 'no matching|no viable|cannot convert|could not convert|conversion|private' <<<"$out"; then
+            ok "$label"      # refused for its type, which is the point
+        else
+            bad "$label" "did not compile, but not because of the tag: $out"
+        fi
+    fi
+}
+tag_case "Meshtastic frame reaches the Meshtastic session and parser" compile \
+    'bool a = session.processRx(mt, -60.0f, 5.0f, &rx); bool b = meshParsePacket(mt, &pkt); bool c = meshy::meshtastic::parse(mt, &pkt); if (!(a && b && c)) { return 1; }'
+tag_case "MeshCore frame reaches the MeshCore decoder" compile \
+    'meshy::meshcore::decode_frame(mc, frame);'
+# The untagged decoder has always been callable with a braced pointer and
+# length. The tagged overload beside it must not make that call ambiguous.
+tag_case "a braced {pointer, length} still means the untagged MeshCore decoder" compile \
+    'if (meshy::meshcore::decode_frame({kBytes, sizeof(kBytes)}, frame) != meshy::meshcore::decode_frame(meshy::meshcore::const_byte_span{kBytes, sizeof(kBytes)}, frame)) { return 1; }'
+tag_case "a braced {pointer, length} is not a tagged frame" fail \
+    'meshy::MeshCoreBytes braced = {kBytes, sizeof(kBytes)}; (void)braced;'
+tag_case "MeshCore frame into MeshSession::processRx does not compile" fail \
+    'session.processRx(mc, -60.0f, 5.0f, &rx);'
+tag_case "MeshCore frame into meshParsePacket does not compile" fail \
+    'meshParsePacket(mc, &pkt);'
+tag_case "MeshCore frame into meshy::meshtastic::process_rx does not compile" fail \
+    'meshy::meshtastic::process_rx(session, mc, -60.0f, 5.0f, &rx);'
+tag_case "MeshCore frame into MeshSession::buildRelay does not compile" fail \
+    'uint8_t out[255]; session.buildRelay(out, mc);'
+tag_case "Meshtastic frame into meshcore::decode_frame does not compile" fail \
+    'meshy::meshcore::decode_frame(mt, frame);'
+tag_case "one tag does not convert to the other" fail \
+    'meshy::MeshCoreBytes other = mt; (void)other;'
+tag_case "a tag is not made from a raw pointer implicitly" fail \
+    'meshy::MeshtasticBytes implicit = kBytes; (void)implicit;'
+tag_case "a tag is not made from a pointer and a length without saying assume" fail \
+    'meshy::MeshCoreBytes direct(kBytes, sizeof(kBytes)); (void)direct;'
+tag_case "a tag does not decay to a raw pointer" fail \
+    'const uint8_t* raw = mc; (void)raw;'
+tag_case "Kestrel frame reaches the Kestrel decoder" compile \
+    'meshy::kestrel::decode_frame(ks, kframe);'
+tag_case "Kestrel frame into MeshSession::processRx does not compile" fail \
+    'session.processRx(ks, -60.0f, 5.0f, &rx);'
+tag_case "Kestrel frame into meshcore::decode_frame does not compile" fail \
+    'meshy::meshcore::decode_frame(ks, frame);'
+tag_case "Meshtastic frame into kestrel::decode_frame does not compile" fail \
+    'meshy::kestrel::decode_frame(mt, kframe);'
+tag_case "MeshCore frame into kestrel::decode_frame does not compile" fail \
+    'meshy::kestrel::decode_frame(mc, kframe);'
+
+# 10: OpenSSL as the crypto library.
+if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $CXX -x c++ -fsyntax-only - 2>/dev/null; then
+    OSSL="-DMESH_CRYPTO_USE_OPENSSL=1"
+    for h in "$INC"/meshy/meshy*.h; do
+        name=$(basename "$h")
+        # The mbedtls shim is not part of an OpenSSL build and needs mbedtls's
+        # own headers, which such a machine may not have.
+        [[ $name == meshy_internal_mbedtls_compat.h ]] && continue
+        printf '#include <meshy/%s>\nint main() { return 0; }\n' "$name" > "$work/ossl_alone.cpp"
+        if out=$($CXX -std=$STD $WARN $OSSL -I "$INC" "$work/ossl_alone.cpp" -o "$work/ossl_alone" -lcrypto 2>&1); then
+            ok "with OpenSSL, $name compiles on its own"
+        else
+            bad "with OpenSSL, $name compiles on its own" "$out"
+        fi
+    done
+    cat > "$work/ossl_pki.cpp" <<'CPP'
+#include <meshy/meshy.h>
+#include <cstring>
+int main() {
+    MeshSession a, b;
+    a.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x0000A11C);
+    b.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x00000B0B);
+    a.channels.addDefaultChannel();
+    b.channels.addDefaultChannel();
+    if (!a.txReady() || !b.txReady()) return 1;
+    if (!a.pki.generate() || !b.pki.generate()) return 2;
+    if (std::memcmp(a.pki.public_key, b.pki.public_key, 32) == 0) return 3;   // two draws, two keys
+    if (a.node_keys.pinKey(0x00000B0B, b.pki.public_key) == MESH_KEY_PIN_CONFLICT) return 4;
+    if (b.node_keys.pinKey(0x0000A11C, a.pki.public_key) == MESH_KEY_PIN_CONFLICT) return 4;
+    uint8_t frame[MESH_MAX_PAYLOAD];
+    size_t n = a.buildTextDm(0x00000B0B, "over openssl", /*want_ack=*/false, frame);
+    if (n == 0) return 5;
+    MeshRxResult rx{};
+    if (!b.processRx(frame, n, -60.0f, 5.0f, &rx)) return 6;
+    if (!rx.decrypted || !rx.is_pki) return 7;
+    if (rx.data.payload_len != 12 || std::memcmp(rx.data.payload, "over openssl", 12) != 0) return 8;
+    // One flipped bit of the authentication tag and it is refused.
+    frame[n - 9] ^= 0x01;
+    MeshSession c;
+    c.init(REGION_US, MODEM_LONG_FAST, ROLE_CLIENT, 0x00000B0B);
+    c.channels.addDefaultChannel();
+    if (!c.pki.load(b.pki.public_key, b.pki.private_key)) return 9;
+    c.node_keys.pinKey(0x0000A11C, a.pki.public_key);
+    MeshRxResult rx2{};
+    c.processRx(frame, n, -60.0f, 5.0f, &rx2);
+    return rx2.decrypted ? 10 : 0;
+}
+CPP
+    if out=$($CXX -std=$STD $WARN $OSSL -I "$INC" "$work/ossl_pki.cpp" -o "$work/ossl_pki" -lcrypto 2>&1); then
+        "$work/ossl_pki"; rc=$?
+        if [[ $rc -eq 0 ]]; then ok "with OpenSSL alone on the link line, two sessions exchange a PKI message"
+        else bad "with OpenSSL alone on the link line, two sessions exchange a PKI message" "check $rc failed"; fi
+        if ldd "$work/ossl_pki" 2>/dev/null | grep -q mbed; then
+            bad "the OpenSSL build does not link mbedtls" "$(ldd "$work/ossl_pki" | grep mbed)"
+        else
+            ok "the OpenSSL build does not link mbedtls"
+        fi
+    else
+        bad "with OpenSSL alone on the link line, two sessions exchange a PKI message" "$out"
+    fi
+    out=$($CXX -std=$STD $WARN -DMESH_CRYPTO_USE_OPENSSL=1 -DMESH_CRYPTO_USE_MBEDTLS=1 -I "$INC" "$work/ossl_pki.cpp" -o "$work/ossl_both" -lcrypto $LIBS 2>&1)
+    rc=$?
+    if [[ $rc -ne 0 ]] && grep -q 'Choose one crypto library' <<<"$out"; then
+        ok "asking for mbedtls and OpenSSL together does not compile, and says why"
+    else
+        bad "asking for mbedtls and OpenSSL together does not compile, and says why" "exit $rc: $out"
+    fi
+else
+    echo "SKIP the OpenSSL checks: OpenSSL development files not found"
+fi
 
 echo
 echo "$pass passed, $fail failed"

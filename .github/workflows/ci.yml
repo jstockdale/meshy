@@ -99,9 +99,19 @@ jobs:
           for e in examples/build/*; do "$e" > /dev/null; done
       - name: Header hygiene against mbedtls 3.x
         run: tests/test_headers.sh include
-      - name: CMake build against mbedtls 3.x
+      - name: CMake build against mbedtls 3.x, in a container with no Python
         run: |
-          cmake -S . -B build
+          # This container has what the Meshtastic-compatible side asks for
+          # and nothing more: no Python, no OpenSSL. The MeshCore library is
+          # built here all the same, on mbedTLS; its tests need Python and
+          # must step aside with a message, not stop the configure. The two
+          # greps keep this job from quietly becoming a different test if
+          # the image ever changes. tests/test_cmake_deps.sh checks the same
+          # thing on any machine.
+          cmake -S . -B build > cmake-configure.log 2>&1 || { cat cmake-configure.log; exit 1; }
+          cat cmake-configure.log
+          grep -q 'crypto backend = MBEDTLS' cmake-configure.log
+          grep -q 'MeshCore tests not built' cmake-configure.log
           cmake --build build
           ctest --test-dir build --output-on-failure
 
@@ -123,7 +133,7 @@ jobs:
       - name: Stage meshy as a component, as the component manager would ship it
         run: |
           mkdir -p tests/idf_smoke/components/meshy
-          cp -r include CMakeLists.txt idf_component.yml tests/idf_smoke/components/meshy/
+          cp -r include src CMakeLists.txt idf_component.yml tests/idf_smoke/components/meshy/
       - name: Build for ${{ matrix.target }}
         shell: bash
         run: |
@@ -134,8 +144,9 @@ jobs:
 
   # The hardware test projects in tests/device. CI has no board attached, so
   # this only proves they still build for the target: the on-device vector
-  # runner (the whole conformance runner, compiled for esp32p4) and the
-  # T-Display-P4 radio listener, receive-only and with its test transmitter.
+  # runner (the whole conformance runner, compiled for esp32p4), the
+  # T-Display-P4 radio listener, receive-only and with its test transmitter,
+  # and the MeshCore sniffer, which has no transmitter.
   # Running them is a manual step; see tests/device/README.md.
   device-tests-build:
     runs-on: ubuntu-24.04
@@ -162,6 +173,145 @@ jobs:
           idf.py set-target esp32p4
           idf.py build
           idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
+      - name: Build the T-Display-P4 MeshCore sniffer
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/t_display_p4_meshcore
+          idf.py set-target esp32p4
+          idf.py build
+      - name: Build the T3-S3 two-protocol test firmware, receive-only and with its test transmitter (esp32s3)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/t3_s3_radio
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
+          # The one-ADVERT build, as it is meant to be made: in a build
+          # directory of its own, without the test frames' transmitter.
+          idf.py -B build-advert -DMESHY_DEVICE_ALLOW_NET_ADVERT=1 build
+          if grep -q 'MESHY_DEVICE_ALLOW_TX' build-advert/CMakeCache.txt; then
+            echo "the one-ADVERT build must not be made with the test transmitter"; exit 1
+          fi
+      - name: The sniffer has no transmit path
+        run: |
+          # SetTx is opcode 0x83, SetPaConfig 0x95, SetTxParams 0x8E, WriteBuffer 0x0E.
+          if grep -nE 'cmd\(\{ *0x(83|95|8E|8e)|\{ *0x0E *,' tests/device/t_display_p4_meshcore/main/main.cpp; then
+            echo "the MeshCore sniffer must stay receive-only"; exit 1
+          fi
+
+  # The Meshtastic-compatible side on OpenSSL instead of mbedtls
+  # (MESH_CRYPTO_USE_OPENSSL=1): the same vectors on both compilers, the two
+  # libraries compared with each other case by case (here that is mbedtls
+  # 2.28 against OpenSSL 3.0), the mutations of the OpenSSL branches, the
+  # sanitizers, and the CMake option.
+  openssl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libmbedtls-dev nlohmann-json3-dev clang cmake
+          openssl version
+      - name: Conformance vectors on OpenSSL (g++ and clang++)
+        run: |
+          make test-openssl CXXFLAGS="$WARN"
+          make -B test-openssl CXX=clang++ CXXFLAGS="$WARN"
+      - name: The two libraries agree, case by case and round trip
+        run: make cross-backend CXXFLAGS="$WARN"
+      - name: Mutations of the OpenSSL branches are caught
+        run: make mutation-openssl
+      - name: Header checks, including the OpenSSL ones
+        run: |
+          out=$(tests/test_headers.sh include)
+          echo "$out" | tail -20
+          ! echo "$out" | grep -q '^SKIP'
+          echo "$out" | tail -1 | grep -q ' 0 failed'
+      - name: Vectors and fuzz corpus on OpenSSL under ASan + UBSan
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          SAN: "-fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer"
+        run: |
+          make -B test-openssl CXXFLAGS="$WARN $SAN"
+          g++ -std=c++17 -g -O1 $SAN -fno-sanitize-recover=all -DFUZZ_STANDALONE -DMESH_CRYPTO_USE_OPENSSL=1 \
+              -I include tests/fuzz_rx.cpp -o tests/build/fuzz_replay_openssl -lcrypto
+          tests/build/fuzz_replay_openssl tests/fuzz_corpus/*
+      - name: CMake with MESHY_CRYPTO_BACKEND=OPENSSL
+        run: |
+          cmake -S . -B build-openssl -DMESHY_CRYPTO_BACKEND=OPENSSL -DMESHY_BUILD_EXAMPLES=ON -DMESHY_BUILD_MESHCORE=OFF
+          cmake --build build-openssl
+          ctest --test-dir build-openssl --output-on-failure
+          ! ldd build-openssl/run_vectors | grep mbed
+
+  # The MeshCore side, in every configuration it supports: OpenSSL, OpenSSL
+  # under ASan + UBSan, no crypto library at all, OpenSSL built with clang,
+  # and mbedTLS 3.x. build-matrix.sh uses that side's own strict warning set
+  # and fails on any warning, any failing test and any build that does not
+  # configure. Then the reproducers of the defects fixed before 0.9.0.
+  meshcore:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y g++ clang make cmake ninja-build \
+            libssl-dev libmbedtls-dev python3 python3-cryptography python3-nacl
+          openssl version
+          grep -m1 'define MBEDTLS_VERSION_STRING ' /usr/include/mbedtls/build_info.h
+      - name: Build and test every configuration
+        run: CLANGXX=clang++ MBEDTLS_DIR=/usr tests/meshcore/build-matrix.sh "$RUNNER_TEMP/meshcore"
+      - name: Reproducers under ASan + UBSan
+        run: tests/meshcore/reproducers/check.sh "$RUNNER_TEMP/meshcore-repro"
+      - name: Mutations of the mbedTLS backend's Ed25519 glue are caught
+        run: python3 tests/meshcore/mutation_check.py --mbedtls=/usr "$RUNNER_TEMP/meshcore-mutation-mbedtls"
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meshcore-logs
+          path: |
+            ${{ runner.temp }}/meshcore/*.cfg
+            ${{ runner.temp }}/meshcore/*.log
+            ${{ runner.temp }}/meshcore/*.ctest
+          if-no-files-found: ignore
+
+  # Tests of the MeshCore side's tests: each rule of the receive pipeline and
+  # each check of a crypto result is removed in turn, and a test must fail.
+  # Slow (it rebuilds for every mutation), so it has a job of its own.
+  meshcore-mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libssl-dev python3
+      - name: Mutation check
+        run: |
+          # Exits non-zero if any mutation survives other than the one the
+          # script's header explains is equivalent.
+          python3 tests/meshcore/mutation_check.py "$RUNNER_TEMP/meshcore-mutation"
+
+  kestrel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang make cmake libssl-dev libmbedtls-dev
+      - name: Build and test every Kestrel backend configuration
+        run: CLANGXX=clang++ tests/kestrel/build-matrix.sh "$RUNNER_TEMP/kestrel"
+      - name: Each Kestrel security check, taken out, fails the test
+        run: python3 tests/mutation_check.py --root . --backend kestrel
 
   cmake:
     runs-on: ubuntu-24.04
@@ -171,12 +321,14 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev cmake
+          sudo apt-get install -y libmbedtls-dev nlohmann-json3-dev cmake libssl-dev
       - name: Configure, build, ctest
         run: |
           cmake -S . -B build -DMESHY_BUILD_EXAMPLES=ON
           cmake --build build
           ctest --test-dir build --output-on-failure
+      - name: The default build does not need Python
+        run: MESHY_TEST_REQUIRE_MESHCORE=1 tests/test_cmake_deps.sh . "$RUNNER_TEMP/cmake-deps"
       - name: Install and consume via find_package
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/prefix"
@@ -255,14 +407,23 @@ jobs:
         run: tests/check_docs.sh tests/run_vectors tests/test_vectors
       - name: No upstream identifiers in library code
         run: |
-          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ tests/device/ examples/; then
+          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ src/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ tests/device/ tests/meshcore/ examples/ tools/; then
             echo "upstream-looking identifier found; see CONTRIBUTING.md"; exit 1
           fi
       - name: Every source file carries an SPDX license line
         run: |
+          # tests/meshcore/vectors holds the specification author's files as
+          # received (two packs and three Python programs); they are not ours
+          # to edit and are left out.
           missing=$(grep -L 'SPDX-License-Identifier: BSD-3-Clause' \
-                      include/meshy/*.h tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp \
-                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py || true)
+                      include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h src/*.cpp \
+                      tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp examples/meshcore/*/*.cpp \
+                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/*/*.py \
+                      tests/meshcore/*.cpp tests/meshcore/*.h tests/meshcore/*.py tests/meshcore/*.sh \
+                      tests/meshcore/scripts/*.py tests/meshcore/fuzz/*.cpp tests/meshcore/reproducers/*.cpp \
+                      tests/kestrel/*.cpp tests/kestrel/*.sh examples/kestrel/*.cpp \
+                      tools/meshcore/mc_inspect/*.cpp tools/meshcore/mc_inspect/*.h \
+                      tools/meshcore/meshy_meshcore_sdr/meshy_meshcore_sdr/*.py || true)
           if [ -n "$missing" ]; then echo "missing SPDX line:"; echo "$missing"; exit 1; fi
       - name: Rename codemod is a no-op on this tree
         run: |
@@ -274,3 +435,5 @@ jobs:
         run: tests/test_codemod.sh scripts/migrate_from_meshtastic_lite.sh include "$RUNNER_TEMP/codemod"
       - name: Cleanroom hook tests
         run: tests/test_cleanroom_hook.sh .claude/hooks/cleanroom-guard.sh
+      - name: Vendored code is as released, with its licence
+        run: tests/check_third_party.sh .

@@ -39,3 +39,12 @@
 # Release artifacts
 /meshy-*.tar.gz
 /meshy-*.zip
+
+# Python (the MeshCore tests and tools)
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Editors
+*.swp

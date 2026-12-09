@@ -2,7 +2,7 @@
 
 Tests that run on real hardware. `make test` and CI prove the library on a
 desktop and prove it compiles for the target; these prove it works on the
-target and against a live mesh. CI builds every project here for esp32p4
+target and against a live mesh. CI builds every project here for its target
 (job `device-tests-build`) but cannot run them. Running them is a manual
 step, and [docs/VALIDATION.md](../../docs/VALIDATION.md) records the results
 of the last run.
@@ -85,16 +85,240 @@ transmit.
 
 A capture of a public mesh contains other people's node names, messages and
 positions. Keep capture files out of version control and out of bug
-reports; share the output of `analyze.py` instead.
+reports; share the output of `analyze.py` instead. That holds for both
+radio projects here.
+
+## `t_display_p4_meshcore/`: a MeshCore frame sniffer
+
+For the same board. It tunes the SX1262 to a MeshCore network's settings and
+prints every frame it receives, with what `meshy::identify` and
+`meshy::meshcore::decode_frame` made of it. It has no transmit code at all,
+under any build flag.
+
+```sh
+cd tests/device/t_display_p4_meshcore
+idf.py set-target esp32p4
+idf.py -p /dev/ttyACM0 flash
+KEYS="5:2" python ../tools/capture.py /dev/ttyACM0 capture.log 600
+```
+
+The sync word, preamble length, CRC and header mode are the ones every
+MeshCore node shares (the specification's section 5, through
+`meshy/meshcore/detail/radio.h`). Frequency, bandwidth and spreading factor
+differ from network to network, so the digit keys choose among settings:
+`1` is the specification's default (915.000 MHz, 250 kHz, SF10) and what the
+firmware starts on; `2` to `7` are regional settings from public community
+listings, the same ones `meshy-meshcore-sdr list-presets` prints
+(`2` is `us-ca`: 910.525 MHz, 62.5 kHz, SF7). `KEYS="5:2"` above presses `2`
+five seconds after boot. `i` and `e` select the antenna, `n` prints the noise
+floor. A frequency outside 863–870 and 902–928 MHz, or a bandwidth other
+than 62.5, 125, 250 or 500 kHz, is refused and the radio stays where it was.
+
+Every console line begins with `# ` except the one line per frame with a
+good CRC, which is JSON. That makes a capture readable by the desktop tool
+in `tools/meshcore`:
+
+```sh
+tr -d '\r' < capture.log | grep '^{' > frames.jsonl
+meshy-meshcore-sdr decode-hex --file frames.jsonl            # add --keys to decrypt
+grep -E '^# (KAT|RADIO|STAT)' capture.log
+```
+
+`# KAT` lines are known-answer checks of the crypto backend run once at
+boot: SHA-256, HMAC-SHA-256 and AES-128 against the values in FIPS 180-4,
+RFC 4231 and FIPS 197, and Ed25519 (Monocypher's, on this backend) against
+RFC 8032's first test vector. `# MC` lines
+give each frame's route type, payload type, hop count, lengths and packet
+hash, and what `meshy::identify` would have said from the bytes alone. The
+`# RADIO tuned` line reads the sync-word registers back; it must end
+`readback 1424 (ok)`.
+
+Like the T3-S3 firmware below, and with the same code, it restarts a
+receiver that has gone deaf (see "The receiver watchdog"), checks the
+signature of every ADVERT it hears (`# ADV`), and tries the public channel
+key on group messages (`# GRP_DEC`): status, length and timestamp only,
+with the plaintext wiped and never printed. It also switches the radio's
+supply to its DC-DC converter. **None of that has been run on the P4.** It
+was written on the T3-S3 and carried over, and the firmware that has run
+on this board, `t_display_p4_radio`, leaves the regulator alone. Treat the
+first run of this build on the board as a test of those additions.
+
+The frames it prints are other people's traffic: the rule above applies.
+
+## `t3_s3_radio/`: all three sides on a LilyGO T3-S3
+
+For the LilyGO T3-S3 (ESP32-S3 with an SX1262, V1.2 or V1.3). One firmware
+that tunes the radio to a MeshCore, a Meshtastic or a Kestrel setting,
+chosen from the console, and hands each received frame to the side of
+meshy that `meshy::identify` names from the radio's sync word.
+
+```sh
+cd tests/device/t3_s3_radio
+idf.py set-target esp32s3
+idf.py -p PORT flash
+KEYS="6:m" python ../tools/capture.py PORT capture.log 240      # the Meshtastic channel
+KEYS="6:2" python ../tools/capture.py PORT capture.log 300      # a MeshCore setting
+KEYS="6:k" python ../tools/capture.py PORT capture.log 300      # the Kestrel profile
+```
+
+The console is the board's own USB port. Keys: `1` a MeshCore test
+frequency that is no network's (921.000 MHz, 62.5 kHz, SF7), `2` the US
+MeshCore setting from community listings, `3` the specification's default,
+`m` and `l` the US MediumFast and LongFast default channels of a Meshtastic
+network, `k` the Kestrel radio profile of RFC-0002 (906.875 MHz, 250 kHz,
+SF9; receive only, nothing here sends a Kestrel frame), `n` the noise
+floor and the radio's interrupt flags, `w` the receiver watchdog off and
+on, `r` start reception again, `g` the radio's regulator between DC-DC
+and LDO, `x` whether every restart of the receiver is logged or only the
+first five.
+
+On a MeshCore tuning the output is the sniffer's (a JSON line per frame,
+`#` lines otherwise), with two more lines where they apply. `# ADV` gives
+the result of checking an ADVERT's signature on the board. `# GRP_DEC`
+gives the result of trying the public channel key on a group message:
+status, body length and timestamp, with the plaintext wiped and never
+printed. That key is the `public` channel fixture of the specification
+author's vector pack. The build of each firmware reads it from the pack
+(`make_frames.py` here, `make_public_channel.py` for the sniffer), so it
+is typed nowhere; it is in the firmware only, not in the library. On a
+Meshtastic tuning the output is the `RX` and `MESH` lines of
+`t_display_p4_radio`, so `replay` and `analyze.py` work on a capture as
+described above. On the Kestrel tuning it is the JSON line and a `# KS`
+line with the frame's header fields, and for a beacon a `# KSB` line with
+the result of verifying it.
+
+At start-up it prints the same `# KAT` known-answer lines as the sniffer,
+more for Ed25519 (the public keys of two test identities from their seeds,
+a signature made and checked, an ADVERT signed and verified, and how long
+each operation takes on the board), and what it found out about the radio
+module (TCXO or crystal). Then come the `# KAT kestrel` lines: the Kestrel
+side run against its specification's vector packs on the device. Both
+identities, the beacon verified and built byte for byte, the three invalid
+beacons, both Noise_IK messages read and written byte for byte, the code
+and handshake hash, three direct messages decrypted and encrypted across a
+ratchet step, replays refused, the ACK receipt, and a frame of each group
+mode. `make_kestrel_kat.py` generates those values from the packs at build
+time, so none is typed into the firmware. The last lines give the time
+each step takes and the stack it needs.
+
+**The receiver watchdog.** Left in continuous receive near another
+transmitter, this board's SX1262 goes deaf: the reading of `GetRssiInst`
+steps from about -92 to -77 dBm between two readings 5 ms apart and stays
+there, with no interrupt pending and the chip still reporting receive mode,
+and from then on only strong frames are received. What sets it off is a
+strong signal on another frequency: a node a few metres away transmitting
+megahertz from the channel does it nearly every time it transmits (24 of
+25 transmissions arriving at -12 dBm in one measured run, 24 of 24
+arriving at -33 dBm in another), and the receiver does not come back
+when the transmission ends. `SetRx` again does not cure it;
+`SetStandby` and then `SetRx` does, at once. The receive loop
+therefore watches the floor and restarts reception through standby when it
+has risen 8 dB for about 0.3 s with no frame arriving, and also when a
+preamble was detected and no frame or error followed in the time the
+longest frame takes. The `# STAT` line counts the restarts and the time
+spent deaf. Without the watchdog the board heard 4 frames in an hour on a
+network that, with it, gives several a minute; `docs/VALIDATION.md` has the
+measurements. The data sheet's `SetLoRaSymbNumTimeout` (section 13.4.9) is
+not a cure in continuous receive: with a symbol count set, the chip raises
+Timeout and drops to standby whenever that many symbols pass with nothing
+detected. A driver for this radio that listens for long needs something
+like this watchdog. meshy has no radio driver, so this lives in the test
+firmware.
+
+It happens at 250 kHz as it does at 62.5 kHz, with the same 15 dB step
+(-86 to -71 dBm on the Meshtastic channel), and how often is how often
+the neighbours transmit. It does not happen on the channel the strong
+transmitter is itself on, where its frames are simply received. Key `x`
+logs every restart with its time, which is how the two were matched
+(`docs/VALIDATION.md`, "What makes the receiver go deaf"). The first
+write-ups of this called it a busy band; it is a near transmitter. The
+watchdog also restarts reception when the
+floor it first learned is itself above -82 dBm and steady, for a receiver
+that was deaf before it was first measured. That level is fixed: it is
+10 dB above this board's floor at 62.5 kHz and 4 dB above it at 250 kHz,
+so a wider setting than the ones in the table, or a louder band, would
+trip it continually.
+
+**The regulator.** The firmware starts the SX1262 on its DC-DC converter.
+Key `g` switches to the LDO and back while it runs, and the `# STAT` line
+says which is in use, so the two can be compared on the same air:
+`KEYS="6:2,126:g,246:g,366:g"` gives two minutes on each, twice. Over nine
+such pairs on the MeshCore setting the receiver went deaf a little more
+often on DC-DC (29.1 against 25.4 restarts a segment) and received the
+same; `docs/VALIDATION.md` has the table. Switching resets the watchdog's
+counters, which is what makes each segment's counts its own.
+
+### Off-network transmit test
+
+```sh
+idf.py -DMESHY_DEVICE_ALLOW_TX=1 build flash
+meshy-meshcore-sdr listen --rtl-sdr --frequency 921000000 --bandwidth 62.5k --sf 7 --gain 20 \
+    --keys fixture-keys.json --record tx.cu8 --jsonl tx.jsonl          # on the desktop, first
+KEYS="20:v,100:b" python ../tools/capture.py PORT tx.log 135
+```
+
+With that flag, and only on tuning `1`, the key `v` sends the specification
+author's 29 synthetic frames byte for byte and `b` sends three frames the
+firmware builds itself with the same pack's test identities and test
+channel key: a channel message, a direct message, and the acknowledgement
+for it (which it first decrypts with the other test identity). Each frame
+goes out once, at -9 dBm, the SX1262's minimum. On any other tuning the
+transmit routine refuses: frames for made-up nodes do not belong on a
+frequency a real network uses. An SDR on the desktop is the receiver; the
+frames it decodes are compared with the `# TX ... hex=` lines of the board's
+log. `fixture-keys.json` holds the pack's published test keys in the format
+of `tools/meshcore/README.md`, section 8.3.
+
+This transmits. Only use it where you are allowed to, and flash the default
+build again afterwards so the board is left unable to transmit.
+
+### One real ADVERT on a network
+
+```sh
+idf.py -B build-advert -DMESHY_DEVICE_ALLOW_NET_ADVERT=1 build
+idf.py -B build-advert -p PORT flash
+python ../tools/net_advert.py PORT advert.log --check-only      # builds and checks, sends nothing
+python ../tools/net_advert.py PORT advert.log --listen 300      # sends it, once
+idf.py -p PORT flash                                            # the default build again
+```
+
+The opposite case from the test transmitter: one real frame where a network
+listens. With that flag the firmware can send a single signed ADVERT for a
+chat node named `meshy-test`, flood-routed, with an empty path and no
+position, at +22 dBm, on a MeshCore tuning that is not the test tuning.
+The rules are in the code and the driver holds to them:
+
+- one per boot, and the build made for this need not contain the test
+  frames' transmitter at all (leave `MESHY_DEVICE_ALLOW_TX` off);
+- the time in the ADVERT is real: the host sets the board's clock (key
+  `T`), and the board refuses to build an ADVERT without it;
+- the identity is generated on the board for that one frame and its seed is
+  wiped as soon as the ADVERT is signed, so nothing else can be sent as
+  that node;
+- key `p` builds and prints the frame and sends nothing. `net_advert.py`
+  then checks those bytes on the desktop three ways that share no code
+  (the layout by hand, the signature with the `cryptography` package, and
+  meshy's desktop decoder against the specification author's reference
+  parser), and only if all pass does it press `A`, which sends exactly
+  those bytes;
+- it then listens, and counts frames that carry the same ADVERT payload
+  behind a longer path: a repeater passing it on.
+
+This puts a frame, and a node name, in front of everyone on that network.
+Each run needs to have been agreed beforehand, for that run. Use a build
+directory of its own (`-B`), because `idf.py` remembers `-D` settings, and
+flash the default build afterwards.
 
 ## `common/meshy/`
 
-An ESP-IDF component wrapper that points at this checkout's `include/`, so
-the projects above always build the working tree. `tests/idf_smoke` is the
-test that builds meshy through its real component manifest.
+An ESP-IDF component wrapper that points at this checkout's `include/` and
+compiles `src/meshcore_impl.cpp` with the mbedTLS backend, so the projects
+above always build the working tree. `tests/idf_smoke` is the test that
+builds meshy through its real component manifest.
 
 ## `tools/`
 
 `capture.py` resets a board over its USB-UART bridge and records the
 console, optionally sending keystrokes at set times. `replay.cpp` and
-`analyze.py` are described above.
+`analyze.py` are described above. `net_advert.py` drives the one-ADVERT
+build of `t3_s3_radio`, as described there.
