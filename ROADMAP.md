@@ -4,6 +4,52 @@
 What's deferred from this release. Priorities are based on what
 materially affects interop or usefulness on a real Meshtastic mesh.
 
+This file is the Meshtastic-compatible side's roadmap, plus the items
+below that belong to the library as a whole. The MeshCore side's own
+roadmap, including what stands between it and its 1.0, is
+[docs/meshcore/ROADMAP.md](docs/meshcore/ROADMAP.md).
+
+## Both protocols
+
+### OpenSSL as a backend for the Meshtastic-compatible side
+
+That side calls mbedtls directly, in five places: the AES block under
+CTR, AES-CCM, X25519, SHA-256 and the random generator. The MeshCore side
+reaches its crypto through a table of function pointers and so runs on
+OpenSSL 3 or mbedTLS 3.x. Giving the Meshtastic-compatible side the same
+kind of seam, with mbedtls still the default and the only choice on
+ESP-IDF, would let a desktop program use either library for both sides
+and link one. All 425 vectors must pass on each backend.
+
+### Ed25519 on the mbedTLS backend of the MeshCore side
+
+Stock mbedTLS 3.6 has no Ed25519, so on a device the MeshCore side cannot
+create an identity or verify an ADVERT. This is the first condition of
+that side's 1.0 and is described in its roadmap. Which implementation to
+use is a licensing decision.
+
+### mbedTLS 2.28 for the MeshCore side
+
+Its mbedTLS backend uses the PSA API and refuses to compile on 2.x, so a
+desktop with only mbedtls 2.28 builds the MeshCore side on OpenSSL or not
+at all.
+
+### A session type for the MeshCore side, and a common receive loop
+
+The Meshtastic-compatible side has `MeshSession`. The MeshCore side has
+the codecs and the per-packet decisions and leaves the node (identity,
+contacts, channels, timing, retransmission) to the application. A node
+layer there, and then a small type that owns one session of each and one
+receive entry point, is what "multi-protocol" should come to mean for an
+application. It follows hardware verification of the MeshCore side.
+
+### One radio, two networks
+
+A single LoRa radio hears one sync word, frequency and spreading factor at
+a time. A helper that plans the retuning between two networks' settings,
+and says what is missed while away, belongs here once both sides run on a
+device.
+
 ## Tier 1 — Next minor release (high value, well-scoped)
 
 ### Implicit-ACK detection

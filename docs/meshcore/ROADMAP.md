@@ -10,8 +10,11 @@ optional for it.
 
 ### On-air verification
 
-Receive real traffic with the SDR listener in `tools/meshcore/` (built and
-self-tested, not yet run on a dongle), decode it with this library, and
+Receive real traffic with the SDR listener in `tools/meshcore/` (built,
+self-tested, and shown on an RTL-SDR to receive live LoRa frames
+correctly; it has heard no MeshCore traffic yet, see
+[../VALIDATION.md](../VALIDATION.md)) or with the sniffer firmware in
+`tests/device/t_display_p4_meshcore`, decode it with this library, and
 compare against the Python reference. Then transmit:
 have a stock device accept an ADVERT, a text message and an ACK produced
 by this code, and route through a stock repeater. Every disagreement

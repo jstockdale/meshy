@@ -6,33 +6,84 @@ contributor: what the project is, the rules, how to work on it.
 
 ## What meshy is
 
-Header-only C++17 library, wire-compatible with a subset of the
-Meshtastic protocol. Targets ESP-IDF v5.4.1 on ESP32-P4; also builds on
-desktop Linux/macOS with mbedtls for testing. BSD-3-Clause. GitHub:
-`jstockdale/meshy`.
+A C++17 library for LoRa mesh protocols, with one side per protocol and a
+front door that says which side a received frame belongs to. Targets
+ESP-IDF v5.4.1 on ESP32-P4; also builds on desktop Linux/macOS for
+testing. BSD-3-Clause. GitHub: `jstockdale/meshy`.
+
+- **The Meshtastic-compatible side** is the original library: header-only,
+  wire-compatible with a subset of the Meshtastic protocol, API in the
+  global namespace (`MeshSession`, `meshParsePacket`), crypto from mbedtls.
+  Released; forks depend on it. Nothing a program written against it uses
+  may move or be renamed.
+- **The MeshCore side** (`meshy::meshcore`, `include/meshy/meshcore/`) is
+  wire-compatible with a subset of the MeshCore protocol. It has one
+  compiled source file (`src/meshcore_impl.cpp`) and reaches its crypto
+  through a backend table: OpenSSL 3, mbedTLS 3.x, or none. It is a
+  pre-release (its support level is in `MESHY_MESHCORE_VERSION_*`): every
+  vector from the specification's author passes, and it has not yet
+  exchanged a packet with a real device.
+- **The front door** (`<meshy/protocols.h>`): `meshy::identify` answers
+  from the radio's sync word or from the bytes, and hands back the frame
+  tagged with its protocol (`meshy::MeshtasticBytes`,
+  `meshy::MeshCoreBytes`). Each side's entry points take its own tag, so
+  the wrong decoder does not compile.
 
 `CHANGELOG.md` has what shipped, `ROADMAP.md` what's deferred,
-`STATUS.md` the design decisions, `docs/API.md` the public API.
+`STATUS.md` the design decisions, `docs/API.md` the public API. The
+MeshCore side keeps its own set under `docs/meshcore/`.
 
 ## The cleanroom rule
 
-meshy is written from a wire-format specification, never from upstream
-Meshtastic source. That boundary is the project's provenance story.
+Each side of meshy is written from a wire-format specification, never
+from the source of the project whose protocol it speaks. That boundary is
+the project's provenance story, and there is one wall per protocol.
 
-Off-limits: the `meshtastic/firmware` and `meshtastic/protobufs`
-repositories and any fork or vendored copy; generated protobuf code,
-including the `meshtastic` Python package and `@meshtastic` npm
-packages; meshtastic.org internals documentation; and issues or PRs
-that quote upstream source.
+**Meshtastic.** Off-limits: the `meshtastic/firmware` and
+`meshtastic/protobufs` repositories and any fork or vendored copy;
+generated protobuf code, including the `meshtastic` Python package and
+`@meshtastic` npm packages; meshtastic.org internals documentation; and
+issues or PRs that quote upstream source.
 
-Allowed: this repo, mbedtls docs, SX126x/SX127x datasheets, ESP-IDF
-docs, RFCs, NIST publications, the C++ standard, and anything the user
-provides in the session.
+**MeshCore.** Off-limits: the MeshCore source tree in any form (the
+repository, mirrors, vendored copies, packages, search results, gists);
+any other implementation that is compatible with MeshCore, including
+PyPI, npm, Arduino and PlatformIO packages that implement or wrap it;
+and forum, chat or issue-tracker discussion of how MeshCore works
+inside. Do not search the web for how MeshCore does something. Do not
+work from memory of any of it. If such material is offered or turns up
+in something you are shown, stop reading and tell the user.
+
+What the MeshCore side is written from: the protocol specification and
+its author's answers, vectors and Python reference, which the user
+supplies (the author is on the other side of the wall and has read the
+source; you have not, and must not). Every ruling that changed the code
+is recorded in `docs/meshcore/CORRECTIONS.md`. MeshCore's public user
+documentation may be used for operating parameters only (a frequency, a
+preset), and each such use is recorded in that file's outside-sources
+table. Frames observed on the air are evidence: an observation becomes a
+test vector and a question for the specification's author, and becomes a
+code change only through the specification.
+
+The files in `tests/meshcore/vectors/` that came from the specification's
+author (two vector packs, the KEEP_ALIVE pack, three Python programs) are
+kept as received. Never edit them. `meshcore_lite_crosscheck_vectors.json`
+is ours and is regenerated only by its script.
+
+**Allowed for both:** this repo, mbedtls and OpenSSL docs, SX126x/SX127x
+datasheets, ESP-IDF docs, RFCs, NIST publications, the C++ standard, and
+anything the user provides in the session. General-purpose crypto
+libraries are not protocol implementations and may be read; copying from
+one is a licensing question (see Style).
 
 `.claude/hooks/cleanroom-guard.sh` blocks the obvious ways of reaching
-upstream material (fetches, clones, installs, searches). It's a
+either project's material (fetches, clones, installs, searches). It's a
 backstop, not the rule. If you need protocol information you don't
 have, stop and ask the user. Don't route around the hook.
+
+Do not explore the user's home directory looking for things: other
+checkouts there may hold exactly the material above. Work in the
+directories the user gives you.
 
 ## Build and test
 
@@ -46,21 +97,45 @@ make fuzz       # libFuzzer run of tests/fuzz_rx.cpp (needs clang), FUZZ_SECONDS
 `make check` is what to run before opening a pull request. Its parts:
 `make headers` (each header compiles alone, two source files link and
 share one DRBG, the deprecated API warns, a failing SHA-256 fails key
-derivation, builds without mbedtls crypto behave), `make tamper` (changing any `expected...` value in
-any vector must fail the runner), `make mutation` (putting a known bug
-back into the headers must fail a vector) and `make fuzz-replay` (the
-checked-in fuzz corpus under ASan and UBSan).
+derivation, builds without mbedtls crypto behave, and a frame tagged for
+one protocol does not compile into the other's decoder), `make tamper`
+(changing any `expected...` value in any vector must fail the runner),
+`make mutation` (putting a known bug back into the headers must fail a
+vector), `make fuzz-replay` (the checked-in fuzz corpus under ASan and
+UBSan) and `make meshcore-check`.
 
-Desktop deps: `libmbedtls-dev` (2.28+ or 3.x) and `nlohmann-json3-dev`.
-CMake works too: `cmake -S . -B build && cmake --build build && ctest
---test-dir build`. Options are `MESHY_BUILD_TESTS` (on) and
-`MESHY_BUILD_EXAMPLES` (off).
+The MeshCore side has its own tests under `tests/meshcore/`, built with
+CMake:
+
+```sh
+make meshcore-check      # every configuration: OpenSSL, OpenSSL + ASan/UBSan, no crypto;
+                         # add CLANGXX=clang++ and MBEDTLS_DIR=/usr for clang and mbedTLS 3.x
+make meshcore-mutation   # slow: removes each rule and each crypto-result check in turn
+tests/meshcore/reproducers/run.sh    # the defects fixed before 0.9.0, under ASan + UBSan
+```
+
+`meshcore-check` prints one line per build and per test run; expect
+`warnings=0 errors=0` and `0 tests failed` on every one (the counts are in
+`docs/meshcore/STATUS.md`). On a machine without cmake or OpenSSL it says
+it was skipped; CI always runs it.
+
+Desktop deps: `libmbedtls-dev` (2.28+ or 3.x) and `nlohmann-json3-dev`
+for the Meshtastic-compatible side; `cmake`, `libssl-dev` (OpenSSL 3) and
+Python 3 for the MeshCore side, with `python3-cryptography` and
+`python3-nacl` for its two cross-checks against the author's reference.
+CMake builds everything: `cmake -S . -B build && cmake --build build &&
+ctest --test-dir build`. Options are `MESHY_BUILD_TESTS` (on),
+`MESHY_BUILD_EXAMPLES` (off), `MESHY_BUILD_MESHCORE` (`AUTO`: built when
+a crypto library for it is found) and `MESHY_MESHCORE_CRYPTO_BACKEND`
+(`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`).
 
 CI (`.github/workflows/ci.yml`) runs gcc and clang with `-Werror`, an
 mbedtls 3.x build in an Ubuntu 26.04 container, an ESP-IDF v5.4.1 build
 of `tests/idf_smoke` for esp32p4 and esp32s3, ASan + UBSan, a libFuzzer
 run, a CMake install plus `find_package(meshy)` consumer, everything in
-`make check`, runner strictness tests (`tests/test_runner.sh`), a docs
+`make check` (the MeshCore matrix and its mutation check are the jobs
+`meshcore` and `meshcore-mutation`), runner strictness tests
+(`tests/test_runner.sh`), a docs
 sync check (`tests/check_docs.sh`: vector counts, versions, example
 lists, deprecated symbols covered in the migration guide), an
 upstream-identifier grep, and a codemod no-op check.
@@ -75,17 +150,30 @@ in this file; `tests/check_docs.sh` fails until they match the runner.
 ## Layout
 
 ```
-include/meshy/      public headers; dependency order is
-                    config → packet → pb → crypto → channel → pki → radio
-                    meshy.h is the umbrella include
+include/meshy/      public headers
+  meshy.h             umbrella for the Meshtastic-compatible side; its headers are
+                      meshy_*.h, in dependency order
+                      config → packet → pb → crypto → channel → pki → radio
+  protocol.h          Protocol, the sync words, TaggedBytes (no dependencies)
+  identify.h          identify() and dispatch()
+  protocols.h         umbrella for a program that handles both protocols
+  meshtastic/         meshtastic.h: the global API again, as meshy::meshtastic aliases
+  meshcore/           meshcore.h and detail/*.h: the MeshCore side
+src/                meshcore_impl.cpp, the MeshCore side's one compiled file
 tests/              run_vectors.cpp + test_vectors/*.json, the check scripts,
                     fuzz_rx.cpp + fuzz_corpus/, idf_smoke/ (ESP-IDF build test),
                     device/ (tests that run on real hardware; see its README)
+tests/meshcore/     that side's tests, vector packs, generators, fuzzer, reproducers,
+                    build-matrix.sh and mutation_check.py
 examples/           five minimal programs; examples/meshcore/ for that side alone
+tools/meshcore/     mc-inspect (frame decoder used for cross-checks) and
+                    meshy-meshcore-sdr (receive-only SDR test instrument)
 scripts/            migrate_from_meshtastic_lite.sh (rename codemod)
 docs/API.md         public API reference
 docs/MIGRATION.md   upgrade guide for users and for agents integrating meshy
 docs/VALIDATION.md  what has been run on a device and on the air, and the results
+docs/meshcore/      README, API, STATUS, ROADMAP, CHANGELOG, SECURITY, CONTRIBUTING and
+                    CORRECTIONS (every ruling from the specification's author) for that side
 CMakeLists.txt      desktop build, install/export, and ESP-IDF component mode
 idf_component.yml   ESP Component Registry manifest
 .claude/            shared Claude Code settings, hook, slash commands
@@ -99,6 +187,13 @@ idf_component.yml   ESP Component Registry manifest
   (`MeshSession`, `meshBuildPacket`, `MESH_SYNC_WORD`). "Mesh" alone is
   generic and was deliberately kept through the rename.
 - Internal helpers live in namespace `meshy_detail`.
+- The MeshCore side is `meshy::meshcore`, internals in
+  `meshy::meshcore::detail`, macros `MESHY_MESHCORE_`, snake_case
+  functions and `Status` return codes. It keeps that style; do not
+  restyle either side to match the other.
+- `meshy::meshtastic` is a namespace of aliases for the global API, for
+  code that handles both protocols. New Meshtastic-side API still goes in
+  the global namespace first, with an alias added.
 - "Meshtastic" in prose names the protocol (nominative use). README
   carries the trademark disclaimer.
 - Versions: `VERSION` and the tags say what exists. In docs and comments,
@@ -108,7 +203,9 @@ idf_component.yml   ESP Component Registry manifest
 - Files containing the string `MESHY-MIGRATE-IGNORE` are skipped by the
   rename codemod. Keep the marker in files that intentionally mention
   the old name or upstream repo paths (CHANGELOG, CONTRIBUTING, this
-  file, the hook).
+  file, the hook), and in files that use lowercase `meshtastic` on
+  purpose (`meshy::meshtastic`, `fits_meshtastic`): the codemod would
+  otherwise rewrite them, and CI checks it is a no-op on this tree.
 
 ## Adding or changing behavior
 
@@ -127,6 +224,17 @@ required fields with `v.at()`; `v.contains()` is only for choosing
 between vector shapes. An optional-check pattern is how two of the
 1.0.0 fixes nearly shipped unverified.
 
+On the MeshCore side the same discipline has different tools: write the
+test first in `tests/meshcore/` (expected values come from the vector
+packs through the generators in `tests/meshcore/scripts/`, never typed
+into a test), add an entry to `tests/meshcore/mutation_check.py` for every
+rule or check you add, and run `make meshcore-check`. A crypto primitive
+can fail: every call into the backend table checks the result and returns
+`Status::BackendNotAvailable` with no output (`test_backend_failure`
+holds each call site to that). A change to what the MeshCore side sends
+or accepts needs the specification behind it, and a line in
+`docs/meshcore/CORRECTIONS.md` saying which part.
+
 Next up on the roadmap: implicit-ACK detection (needs an outbound
 queue, which full ReliableRouter will reuse) and RouteDiscovery decode
 for `route_request` / `route_reply`.
@@ -136,7 +244,10 @@ them. After a change to the RX or TX path, rerun them if a board is
 available and add a dated section to `docs/VALIDATION.md`. Never commit a
 capture of live traffic: it contains other people's names, messages and
 positions. `tests/device/tools/analyze.py` prints aggregates that are safe
-to record.
+to record. The same goes for SDR recordings and the JSONL files
+`meshy-meshcore-sdr` writes: keep them outside the repository, and report
+counts, not contents. Keys files (channel keys, identity seeds) never go
+into a commit, a log or a report.
 
 Known test gaps worth closing when you're nearby:
 
@@ -155,8 +266,16 @@ Known test gaps worth closing when you're nearby:
 
 - C++17, no exceptions thrown from library code, no heap allocation in
   hot paths, `static_assert` on wire-normative struct sizes.
-- mbedtls is the only required dependency. New deps need a strong
-  reason and a fallback.
+- mbedtls is the only required dependency of the Meshtastic-compatible
+  side. The MeshCore side needs one of OpenSSL 3 or mbedTLS 3.x, reached
+  only through its backend table (`meshcore/detail/crypto_backend.h`), so
+  no public header includes a crypto library's headers. New deps need a
+  strong reason and a fallback.
+- Dependencies and any vendored code must be BSD, MIT or Apache-2.0. No
+  GPL or LGPL code, ever. Anything else, public-domain, CC0, ISC and zlib
+  included, needs the user's explicit yes first.
+- Library code does not abort. A failure the caller can do something
+  about is a return value.
 - Use the public mbedtls API only, and keep it working on both 2.28 and
   3.x. 3.x makes most struct fields private (`mbedtls_ecp_point::X`,
   `mbedtls_mpi` internals); reading one broke 1.0.0 on ESP-IDF. CI's
@@ -176,3 +295,8 @@ Known test gaps worth closing when you're nearby:
 - Publishing is the user's step. `/release` prepares everything and
   stops. Pushes, tags, and GitHub releases always need explicit
   confirmation (settings.json enforces the prompt).
+- Transmitting needs a yes for each test, never a standing one. Firmware
+  that can transmit is built only when asked for. Boards and radios are
+  shared with other work: ask before flashing or opening a serial port.
+- Nothing goes to the MeshCore specification's author except through the
+  user.

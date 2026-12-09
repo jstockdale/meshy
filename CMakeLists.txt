@@ -10,14 +10,25 @@
 # ESP-IDF that is the mbedTLS (PSA) backend. A project that never includes
 # <meshy/meshcore/meshcore.h> pays nothing for it: the linker drops the
 # unreferenced object.
+#
+# A component directory made by copying include/, CMakeLists.txt and
+# idf_component.yml, as was enough before the MeshCore side existed, has no
+# src/. It is registered header-only, exactly as it used to be, and gives
+# the Meshtastic-compatible side and frame identification; the parts of
+# the MeshCore side that need its compiled file will not link.
 # -----------------------------------------------------------------------------
 
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "src/meshcore_impl.cpp"
-                           INCLUDE_DIRS "include"
-                           REQUIRES mbedtls)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_MESHCORE_CRYPTO_USE_MBEDTLS)
-    target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/src/meshcore_impl.cpp")
+        idf_component_register(SRCS "src/meshcore_impl.cpp"
+                               INCLUDE_DIRS "include"
+                               REQUIRES mbedtls)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_MESHCORE_CRYPTO_USE_MBEDTLS)
+        target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+    else()
+        idf_component_register(INCLUDE_DIRS "include"
+                               REQUIRES mbedtls)
+    endif()
     return()
 endif()
 

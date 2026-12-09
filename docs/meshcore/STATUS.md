@@ -1,4 +1,4 @@
-# meshy MeshCore module — status at 0.9.0
+# meshy, the MeshCore side: status at 0.9.1
 
 ## Result
 
@@ -17,7 +17,7 @@ matches the firmware in the field. 0.9.0 exists so that can be tested;
 1.0.0 will be cut when it has been.
 
 ```
-$ cmake -B build -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
+$ cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
 $ ctest --test-dir build
 100% tests passed, 0 tests failed out of 28
 ```
@@ -67,8 +67,9 @@ What that review found, and what was done:
 
 Evidence that the tests can fail:
 
-- The pipeline rules were each removed or broken in turn (73 mutations),
-  re-run against the final tree. 72 make a test or a compile-time
+- The pipeline rules, and each check of a crypto backend result, were
+  each removed or broken in turn (119 mutations: 73 and 46),
+  re-run against the final tree. 118 make a test or a compile-time
   assertion fail. The remaining one removes a null-pointer guard that
   the function it calls now repeats, so behaviour is unchanged.
 - Every envelope field in the vector packs was corrupted in turn (31

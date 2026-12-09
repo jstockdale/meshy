@@ -511,6 +511,125 @@ Decisions made in this pass, the first three by the user:
    builds.** It is not part of `-fsanitize=undefined`, which is how the
    NaN conversions went unnoticed.
 
+## A second protocol and the front door (2026-12-08, after 1.0.1)
+
+meshy became a library for more than one mesh protocol. The MeshCore
+module, developed outside this repository under the same cleanroom rule,
+was brought in with its history, and a front door was added that says
+which protocol a frame belongs to. **425 of 425 conformance vectors pass**
+(the 366 above and 59 for identification); the MeshCore side's own suite
+is counted in [docs/meshcore/STATUS.md](docs/meshcore/STATUS.md).
+
+### Decisions made in this pass
+
+1. **The Meshtastic-compatible headers did not move.** A layout with
+   `include/meshy/meshtastic/*.h` beside `include/meshy/meshcore/*.h`
+   would be more regular, and would break every fork's includes for no
+   gain in behaviour. `meshy_*.h` and the global `Mesh*` API stay where
+   they are. `<meshy/meshtastic/meshtastic.h>` gives the same types
+   `meshy::meshtastic` names, as aliases, for code that wants each call to
+   name its protocol.
+2. **The two sides keep their own styles.** Global `Mesh*`, `bool` returns
+   and header-only on one side; `meshy::meshcore`, snake_case, `Status`
+   returns and one compiled file on the other. Restyling either would be a
+   public API change with nothing behind it.
+3. **The tag follows the radio.** `identify(raw, len, sync_word)` names
+   the protocol of the sync word and nothing else, even when the bytes are
+   not a well-formed frame of that protocol: `well_formed()` reports that,
+   and the frame still goes to that protocol's decoder, whose job it is to
+   reject it. A sync word that belongs to neither protocol gives
+   `Unknown`; the bytes are not consulted for a second opinion.
+4. **Identification from bytes alone is honest about what it cannot
+   know.** A Meshtastic-compatible frame has no fixed values, so every 16
+   to 255 bytes "fit" it, MeshCore frames of that length included.
+   `identify(raw, len)` names a protocol only when exactly one framing
+   accepts the bytes (a frame under 16 bytes can only be MeshCore; one
+   whose first byte has either top bit set cannot be) and otherwise
+   returns `Unknown` with `ambiguous()` set. It does not guess from
+   likelihoods. "Fits" is the frame parser's verdict, not authentication.
+5. **A tagged frame can only be made by `identify()` or by `assume()`.**
+   `TaggedBytes` has a private constructor. `assume()` is the visible,
+   greppable way to say "I know what this is" (a frame just built, a test
+   fixture). The two tags do not convert to each other or to and from
+   untagged spans, and the old untagged entry points remain.
+6. **`MESHY_BUILD_MESHCORE` defaults to `AUTO`.** A build that worked
+   before this pass, on a machine with only mbedtls 2.28, configures and
+   builds exactly what it did: the MeshCore side needs OpenSSL 3 or
+   mbedTLS 3.x and is left out, with a message, when neither is found.
+   Identifying frames still works there, because the two frame parsers are
+   header-only.
+7. **The MeshCore side has its own support level**, in
+   `MESHY_MESHCORE_VERSION_*`, 0.9.1 at the time of writing. `VERSION` and
+   the tags describe meshy; the macro says how far that side has come
+   towards its own 1.0 (verification against real devices).
+8. **Crypto failures on the MeshCore side are return values, not aborts.**
+   Up to its 0.9.0 a failure inside the crypto library called `abort()`,
+   and a build with no crypto aborted on any call. On a device that is a
+   reboot. Every primitive now returns `bool`, every call site checks it,
+   and the caller gets `Status::BackendNotAvailable` and no output. One
+   status covers "no crypto in this build", "this backend lacks the
+   algorithm" and "the library failed just now": the backend table has
+   one bit to say it with, and the caller's remedy is the same. A failed
+   key agreement is `KeyRejected` only when the backend can still hash.
+   Two functions changed signature (`transport_key_from_name`,
+   `channel_hash_from_psk`); that side is a pre-release and has no users
+   to break.
+9. **The MeshCore sniffer firmware contains no transmit code.** The
+   Meshtastic listener compiles its transmitter out unless asked; the
+   sniffer has none to compile, and CI greps for the radio's transmit
+   opcodes to keep it so. Its bandwidth code for 62.5 kHz, the image
+   calibration values and the low-data-rate rule were read from the
+   SX1261/2 data sheet (Rev. 1.2) for this pass, and the sync-word
+   registers are read back at every tune. The listener's driver was
+   copied, not shared: refactoring validated firmware while its board is
+   in use elsewhere would have left the validation describing different
+   code.
+10. **Files that say `meshtastic` in lowercase on purpose carry
+    `MESHY-MIGRATE-IGNORE`.** The rename codemod for the old project name
+    rewrites that word, and CI checks the codemod is a no-op on this
+    tree.
+11. **An ESP-IDF component directory without `src/` is still a
+    header-only component.** People vendor meshy by copying `include/`,
+    `CMakeLists.txt` and `idf_component.yml`; CI's own smoke test did.
+    Listing a source file unconditionally would have made every such copy
+    fail to configure on its next update. The component registers
+    `src/meshcore_impl.cpp` when it is there and is header-only when it
+    is not. Both forms were built for esp32p4; the smoke program is the
+    same size either way, and the same size as before this pass.
+12. **A tagged frame is never made from a braced `{pointer, length}`.**
+    The tag's only byte-taking constructor is private and takes a private
+    key type first, so `decode_frame({buf, len}, frame)` means the
+    untagged span, as it did before the tagged overload existed. The
+    first version had a private two-argument constructor, which made that
+    call ambiguous (access is checked after overload resolution); the
+    MeshCore reproducers caught it.
+
+### What was run
+
+| | Result |
+|---|---|
+| `make check` parts for the Meshtastic-compatible side | 425 vectors; 48 header checks on gcc and clang; tamper sweep 0 unchecked expectations; 103 of 103 mutations caught; fuzz corpus replay clean; 85,111 libFuzzer runs over eleven modes, no findings |
+| MeshCore matrix | OpenSSL, OpenSSL + ASan + UBSan, no crypto, clang, mbedTLS 3.6: 0 warnings, 0 failures on each |
+| ESP-IDF v5.4.1, esp32p4 | the smoke project, the on-device vector runner, the radio listener and the new sniffer all build with no warnings. Nothing was flashed: the board was in use. |
+| SDR instrument, no radio | loopback self-test 6 of 6 configurations; its suite 78 passed, 3 skipped; the author's 29 synthetic frames all decode and agree |
+| SDR instrument, RTL-SDR, receive only | see [docs/VALIDATION.md](docs/VALIDATION.md) |
+
+### Not done, and why
+
+- **OpenSSL as a backend for the Meshtastic-compatible side.** That side
+  calls mbedtls directly. Putting it behind a table like the MeshCore
+  side's is the way to support both libraries on both sides, and is the
+  next step.
+- **Ed25519 on the mbedTLS backend.** Stock mbedTLS 3.6 has none, so on a
+  device the MeshCore side cannot create an identity or check an ADVERT's
+  signature. The specification's author recommends vendoring a small
+  implementation; which one is a licensing decision that has not been
+  made.
+- **mbedTLS 2.28 for the MeshCore backend.** It uses the PSA API and
+  refuses to compile on 2.x.
+- **No MeshCore frame from a real device has been decoded.** Nothing was
+  heard on the settings tried; see the validation notes.
+
 ## Version labels in the docs (2026-12-01)
 
 The docs written during the audit and validation passes called those

@@ -1,15 +1,17 @@
-# meshy — MeshCore module
+# meshy: the MeshCore side
 
-A header-only C++17 codec for the MeshCore mesh-radio protocol: frames,
-identities, encryption, every payload type, and the routing decisions a
-node makes on receive. It is the second protocol module of
-[meshy](https://github.com/jstockdale/meshy) and builds on its own.
+A C++17 codec for the MeshCore mesh-radio protocol: frames, identities,
+encryption, every payload type, and the routing decisions a node makes on
+receive. It is one of the two protocol sides of
+[meshy](../../README.md), lives in `include/meshy/meshcore/`, and is built
+from meshy's root. To tell its frames from the other side's, see
+[Two protocols](../../README.md#two-protocols).
 
 > **Not affiliated with, endorsed by, or sponsored by the MeshCore
 > project.** "MeshCore" is the name of that project and of its protocol;
 > it is used here only to say which protocol this module implements.
 
-- **Status**: 0.9.0, a pre-release for testing. All 55 conformance
+- **Status**: 0.9.1, a pre-release for testing. All 55 conformance
   vectors pass (OpenSSL backend). **It has not yet exchanged a packet
   with a real MeshCore device**; 1.0.0 follows hardware verification.
   See [STATUS.md](STATUS.md).
@@ -43,11 +45,23 @@ that will sit on top of it. QR-code provisioning and the companion
 
 ### Build and test
 
+From the root of the meshy tree:
+
 ```sh
-cmake -B build -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL
+make meshcore-check        # every configuration, then the reproducers
+```
+
+or one configuration by hand:
+
+```sh
+cmake -S . -B build -DMESHY_BUILD_TESTS=OFF -DMESHY_BUILD_MESHCORE=ON \
+      -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+`MESHY_BUILD_TESTS=OFF` leaves out the Meshtastic-compatible side's vector
+runner, which `make test` runs.
 
 The tests need Python 3 (standard library only) to generate their vector
 headers. Four optional checks run the spec author's Python reference and
@@ -102,26 +116,36 @@ buffer you decoded from, so keep that buffer alive while you use them.
 ### Use from CMake
 
 ```cmake
-add_subdirectory(meshcore)            # this directory
+add_subdirectory(meshy)               # the root of the meshy tree
 target_link_libraries(my_app PRIVATE meshy::meshcore)
 ```
 
 `meshy::meshcore` compiles the implementation for you with the backend
 chosen by `MESHY_MESHCORE_CRYPTO_BACKEND`. Link `meshy::meshcore_headers`
 if you would rather define `MESHY_MESHCORE_IMPLEMENTATION` yourself.
-Added this way, the module builds the library only; tests and examples
-are built when it is the top-level project.
+Added this way, only the library is built; tests and examples are built
+when meshy is the top-level project. `MESHY_BUILD_MESHCORE` is `AUTO` by
+default: this side is built when OpenSSL 3 or mbedTLS 3.x is found, and
+left out with a message when neither is. Set it to `ON` to make a missing
+crypto library an error.
 
 ### Use from ESP-IDF
 
-`components/meshy-meshcore/` is a component wrapper. Point
-`EXTRA_COMPONENT_DIRS` at it; it selects the mbedTLS backend.
+meshy's root is the ESP-IDF component (see the main README). It compiles
+this side's one source file, `src/meshcore_impl.cpp`, with the mbedTLS
+backend. Builds for esp32p4 under ESP-IDF v5.4.1; see
+[tests/device](../../tests/device/README.md) for a sniffer firmware that
+uses it.
 
-### Alongside the Meshtastic-compatible module
+### Alongside the Meshtastic-compatible side
 
 Everything here is in namespace `meshy::meshcore` and every macro starts
 with `MESHY_MESHCORE_`, so `<meshy/meshy.h>` and
-`<meshy/meshcore/meshcore.h>` can be included in the same file.
+`<meshy/meshcore/meshcore.h>` can be included in the same file;
+`<meshy/protocols.h>` includes both. `meshy::identify` says which side a
+received frame belongs to and hands it back tagged, and
+`decode_frame(meshy::MeshCoreBytes, Frame&)` takes that tag: a frame
+identified as the other protocol does not compile into this decoder.
 
 ## Crypto backends
 
@@ -185,9 +209,11 @@ It uses the LoRa demodulator from
 in `tools/meshcore/rfcensus-patches/` to receive the 62.5 kHz bandwidth most
 MeshCore networks use. [tools/meshcore/README.md](../../tools/meshcore/README.md) has the
 install steps, a first-session walkthrough and what to send back. The
-tool has been exercised on synthetic signals and on rfcensus's real
-Meshtastic captures; it has not yet been run on a dongle or on real
-MeshCore traffic.
+tool has been exercised on synthetic signals, on rfcensus's real
+Meshtastic captures, and on an RTL-SDR dongle, where it received live
+Meshtastic frames correctly (meshy's other side decrypted them). It has
+not yet received real MeshCore traffic: see
+[docs/VALIDATION.md](../VALIDATION.md).
 
 ## Cleanroom
 
@@ -202,7 +228,7 @@ rules that keep it that way.
 
 ## Security notes
 
-Read [docs/SECURITY.md](SECURITY.md) before deploying. In short: the
+Read [SECURITY.md](SECURITY.md) before deploying. In short: the
 protocol's own cryptography is weak by modern standards (ECB mode, a
 2-byte authentication tag), this module adds hardening the protocol does
 not specify (it rejects degenerate and small-order keys), and the
@@ -210,23 +236,26 @@ fixed-size dedup tables can be flushed by anyone in radio range.
 
 ## Layout
 
+Paths from the root of the meshy tree:
+
 ```
 include/meshy/meshcore/   meshcore.h and detail/*.h, the library
-src/                      the one translation unit behind meshy::meshcore
-examples/                 complete programs, run as tests
-tests/meshcore/                    unit tests, vector packs, generators, fuzzer
-tools/                    SDR listener and mc-inspect, for on-air testing
-components/               ESP-IDF component wrapper
-docs/                     API reference, security notes
+src/meshcore_impl.cpp     the one translation unit behind meshy::meshcore
+examples/meshcore/        complete programs, run as tests
+tests/meshcore/           unit tests, vector packs, generators, fuzzer, reproducers,
+                          build-matrix.sh, mutation_check.py
+tools/meshcore/           SDR listener and mc-inspect, for on-air testing
+tests/device/             firmware for real boards, including a MeshCore sniffer
+docs/meshcore/            this file and the documents below
 ```
 
 ## Documentation
 
-- [docs/API.md](API.md): every public function, by header
-- [docs/SECURITY.md](SECURITY.md): threat notes and limits
+- [API.md](API.md): every public function, by header
+- [SECURITY.md](SECURITY.md): threat notes and limits
 - [tools/meshcore/README.md](../../tools/meshcore/README.md): the SDR test tool
 - [STATUS.md](STATUS.md): what was verified and how, known gaps
-- [ROADMAP.md](ROADMAP.md): what stands between 0.9.0 and 1.0.0, and after
+- [ROADMAP.md](ROADMAP.md): what stands between this pre-release and 1.0.0, and after
 - [CHANGELOG.md](CHANGELOG.md)
 - [CORRECTIONS.md](CORRECTIONS.md): the specification Q&A record
 - [CONTRIBUTING.md](CONTRIBUTING.md): cleanroom rules, test discipline

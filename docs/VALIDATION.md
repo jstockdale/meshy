@@ -11,10 +11,104 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are three entries, newest first: the [run after the security
+There are four entries, newest first: the [SDR receive check of
+2026-12-08](#sdr-receive-check-2026-12-08), which is the first for the
+MeshCore side and involved no board, the [run after the security
 review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## SDR receive check, 2026-12-08
+
+The first time anything on the MeshCore side met a real radio. It was a
+receive-only check on the desktop with an RTL-SDR dongle and the SDR
+instrument in `tools/meshcore`. Nothing was transmitted and no board took
+part: the T-Display-P4 was in use for other work, so the new sniffer
+firmware (`tests/device/t_display_p4_meshcore`) and the MeshCore side
+itself were built for it and not run on it.
+
+### Summary
+
+| Check | Result |
+|---|---|
+| The instrument with no radio | `doctor` clean; loopback self-test 6 of 6 configurations; its test suite 78 passed, 3 skipped; the specification author's 29 synthetic frames all decode and agree with the reference |
+| The receiver on a channel known to be busy: 913.125 MHz, 250 kHz, SF9, 180 s | 9 frames, every one with a good LoRa CRC and sync word 0x2B, coding rate 4/5, SNR 14.3 to 21.6 dB, carrier offset 0.45 ppm |
+| Those 9 frames through meshy on the desktop | 9 of 9 identified as Meshtastic from the sync word and well formed; 9 of 9 identified as Meshtastic from the bytes alone, none ambiguous; 9 parsed, 8 decrypted with the default channel key (4 telemetry, 2 position, 2 node info) |
+| The same 9 frames offered to the MeshCore decoders | rejected by meshy's decoder and by the reference parser alike, 9 of 9 |
+| MeshCore settings, sync word 0x12: 910.525 MHz 62.5 kHz SF7 for 300 s; 915.000 MHz 250 kHz SF10 for 180 s; 927.875 and 907.875 MHz 62.5 kHz SF7 for 120 s each | no preamble detected on any |
+| 923.125 and 920.250 MHz, 62.5 kHz SF8, 120 s each | no preamble detected on either |
+| ESP-IDF v5.4.1 builds for esp32p4, not run | the smoke project (component staged with and without `src/`), the on-device vector runner, the radio listener and the MeshCore sniffer: all build, no warnings |
+
+### Setup
+
+| | |
+|---|---|
+| Receiver | RTL-SDR Blog V4 (RTL2832U, USB 0bda:2838), tuner gain 40 dB, 1 MS/s, no frequency correction applied |
+| Host | arm64 Linux, the machine the earlier entries used |
+| Demodulator | rfcensus at its v0.7.16 commit with the narrow-bandwidth patch in `tools/meshcore/rfcensus-patches`, rebuilt from source |
+| Decoders | `mc-inspect` built from this tree with the OpenSSL backend, cross-checked by the instrument against the specification author's Python reference |
+| meshy | `main` plus the two-protocol work, 425 of 425 vectors |
+
+### What it shows
+
+The instrument works on a dongle on this machine. Until now it had only
+decoded signals made by a modulator written from the same description of
+LoRa as its demodulator, which shows the two agree with each other and no
+more. Here an RTL-SDR, the patched demodulator and the instrument's
+channel filter produced bytes from live transmissions by other people's
+radios, and a different piece of software, meshy's Meshtastic-compatible
+side, decrypted eight of the nine with the public channel key into
+well-formed messages of the kinds that network carries (the ninth was a
+broadcast on another channel, by its channel hash, whose key this node
+does not have). A receiver that corrupted
+frames would not have got a good LoRa CRC on nine of nine, and one that
+misread the sync word would not have reported 0x2B on each.
+
+The dongle's carrier offset was under half a part per million, so the
+question of which sign its frequency correction takes did not arise.
+
+The front door gave the right answer on every live frame, by sync word
+and by content. All nine happened to be broadcasts, which begin 0xFF and
+so cannot be MeshCore frames; a unicast frame with a low first byte would
+have been reported as ambiguous from its bytes, as the vectors show.
+
+### What it does not show
+
+- **No MeshCore frame from a real device has been decoded.** Nothing was
+  heard on the settings tried in the minutes each was listened to. That is
+  a statement about this place and those minutes, not about the decoder.
+  Hearing one needs a MeshCore transmitter in range: a stock device set to
+  known radio settings, or a network whose settings are known.
+- The demodulator's 62.5 kHz path, which most MeshCore networks use, has
+  still only seen the loopback's signals. The live reception above was at
+  250 kHz.
+- How a real MeshCore radio's sync word 0x12 appears to this demodulator
+  is still expected, not observed.
+- Nothing ran on the ESP32-P4: not the MeshCore side's code, not the
+  sniffer's radio settings (the 62.5 kHz bandwidth code and the sync-word
+  registers are from the data sheet and are read back by the firmware, but
+  no board has reported them), not the known-answer checks of the mbedTLS
+  backend.
+
+### Privacy
+
+The recordings and the per-frame files from this session are kept outside
+the repository. The figures above are counts and signal measurements;
+nothing here identifies a node or quotes a message.
+
+### Reproducing this
+
+```sh
+# once: see tools/meshcore/README.md for rfcensus, the patch and the tool
+meshy-meshcore-sdr doctor && meshy-meshcore-sdr selftest
+meshy-meshcore-sdr listen --rtl-sdr --frequency 913125000 --bandwidth 250k --sf 9 \
+    --gain 40 --max-runtime 180 --record check.cu8 --jsonl check.jsonl
+meshy-meshcore-sdr listen --rtl-sdr --preset us-ca --gain 40 --max-runtime 300 \
+    --no-plaintext --record us-ca.cu8 --jsonl us-ca.jsonl
+```
+
+The first command needs a busy Meshtastic channel in range; substitute the
+frequency, bandwidth and spreading factor of yours.
 
 ## Run after the security review, 2026-12-07
 

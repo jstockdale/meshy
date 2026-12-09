@@ -1,23 +1,41 @@
 <!-- MESHY-MIGRATE-IGNORE -->
 # meshy
 
-A header-only C++17 library implementing a wire-compatible subset of the
-Meshtastic® mesh-radio protocol, sufficient to participate as a CLIENT,
-CLIENT_MUTE, or ROUTER_LATE node on a sub-GHz LoRa mesh.
+A C++17 library for LoRa mesh radio protocols. It implements a
+wire-compatible subset of two of them, keeps the two apart, and tells you
+which one a received frame belongs to.
+
+| Side | Speaks | State | Builds as |
+|---|---|---|---|
+| Meshtastic-compatible | a subset of the Meshtastic® protocol, sufficient to participate as a CLIENT, CLIENT_MUTE, or ROUTER_LATE node | released; validated on a device and on the air | header-only, mbedtls |
+| MeshCore | a subset of the MeshCore protocol: the frame envelope, the encrypted payloads, and the receive and forwarding rules | pre-release; passes every vector from the specification's author, and has not yet exchanged a packet with a real device | headers plus one source file; OpenSSL 3 or mbedTLS 3.x |
+
+The first is the original library and everything below up to
+[Two protocols](#two-protocols) is about it. It has not moved: a program
+that includes `<meshy/meshy.h>` and uses `MeshSession` builds and behaves
+as before. The second has its own documentation in
+[docs/meshcore/](docs/meshcore/README.md).
 
 > **Not affiliated with, endorsed by, or sponsored by the Meshtastic
 > project or Meshtastic LLC.** "Meshtastic" is a registered trademark of
 > Meshtastic LLC; it is used here only to name the protocol with which
 > this library is wire-compatible (nominative use).
+>
+> **Not affiliated with, endorsed by, or sponsored by the MeshCore project
+> either.** "MeshCore" is used here only to name the protocol. Both sides
+> are written from wire-format specifications, not from either project's
+> source ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 - **Status**: 1.0.1 is the latest tagged release. `main` also carries the
-  audit and on-device validation fixes made since, which are not in a
-  tagged release yet.
+  audit and on-device validation fixes made since, and the MeshCore side
+  and the protocol front door, none of which are in a tagged release yet.
   **425 / 425 conformance vectors pass.** Coming from the pre-release name,
   1.0.0 or 1.0.1? See [Upgrading](#upgrading).
 - **Target**: ESP-IDF v5.4.1 / ESP32-P4. Off-target builds (Linux, g++ 13)
   are supported for validation and unit testing.
-- **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim).
+- **Crypto**: mbedtls 3.x (ESP-IDF) or 2.28+ (off-target via compat shim)
+  for the Meshtastic-compatible side; OpenSSL 3 or mbedTLS 3.x for the
+  MeshCore side.
 - **License**: BSD-3-Clause.
 
 ## What's implemented
@@ -132,7 +150,9 @@ dependencies:
 
 Then add `meshy` to `REQUIRES` (or `PRIV_REQUIRES`) in the
 `idf_component_register()` call of whichever component includes it.
-It's header-only and pulls in IDF's own mbedtls.
+It pulls in IDF's own mbedtls. The Meshtastic-compatible side is
+header-only; the component also compiles the MeshCore side's one source
+file, which the linker leaves out of a program that does not use it.
 
 ### Use from desktop CMake
 
@@ -146,6 +166,56 @@ target_link_libraries(your_app PRIVATE meshy::meshy)
 Or install it (`cmake -S . -B build && cmake --install build`) and use
 `find_package(meshy REQUIRED)` with the same `meshy::meshy` target.
 The target carries the include path, C++17, and the mbedtls link.
+
+## Two protocols
+
+A program that receives for both networks includes `<meshy/protocols.h>`
+and asks `meshy::identify` which protocol each frame is:
+
+```cpp
+#include <meshy/protocols.h>
+
+void onFrame(const uint8_t* raw, size_t len, uint8_t sync_word, float rssi, float snr) {
+    meshy::dispatch(meshy::identify(raw, len, sync_word),
+        [&](meshy::MeshtasticBytes frame) {
+            MeshRxResult rx{};
+            if (session.processRx(frame, rssi, snr, &rx) && rx.decrypted) { /* ... */ }
+        },
+        [&](meshy::MeshCoreBytes frame) {
+            meshy::meshcore::Frame f;
+            if (meshy::meshcore::decode_frame(frame, f) == meshy::meshcore::Status::Ok) { /* ... */ }
+        },
+        [&](const meshy::Identified&) { /* neither network's frame */ });
+}
+```
+
+Neither protocol puts its name in a frame. What separates them on the air
+is the LoRa sync word, `meshy::kSyncWordMeshtastic` (0x2B) or
+`meshy::kSyncWordMeshCore` (0x12): a radio delivers only frames sent with
+the sync word it is set to, so the caller knows it, and
+`identify(raw, len, sync_word)` answers from it. For bytes with no such
+history (a log, a capture file) `identify(raw, len)` reports which
+protocols' framing the bytes satisfy and names one only when exactly one
+does. It often cannot tell, and says so with `ambiguous()`: a
+Meshtastic-compatible frame is a 16-byte header and a payload with no fixed
+values, so any 16 to 255 bytes satisfy it.
+
+The frame comes back tagged with its protocol. `MeshSession::processRx`
+and `meshParsePacket` take `meshy::MeshtasticBytes`;
+`meshy::meshcore::decode_frame` takes `meshy::MeshCoreBytes`; neither tag
+converts to the other. Handing a frame to the wrong decoder is a compile
+error, not a frame that happens to parse.
+
+The Meshtastic-compatible API keeps its global names. For code that handles
+both and wants each call to say which protocol it is for,
+`<meshy/meshtastic/meshtastic.h>` gives the same types a second spelling:
+`meshy::meshtastic::Session` is `MeshSession`.
+
+Linking: identifying frames and decoding either envelope is header-only.
+Decrypting MeshCore payloads needs that side's compiled part: link
+`meshy::meshcore` from CMake, or see
+[docs/meshcore/README.md](docs/meshcore/README.md). A runnable version of
+the code above is [examples/05_two_protocols.cpp](examples/05_two_protocols.cpp).
 
 ## Wire compatibility
 

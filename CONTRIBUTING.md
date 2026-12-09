@@ -5,21 +5,34 @@ Thanks for your interest. A few rules before you submit a patch.
 
 ## Cleanroom rules
 
-This library is a **cleanroom implementation** of a wire-compatible subset
-of the Meshtastic protocol. It was written from a written specification;
-no upstream Meshtastic source code was read or referenced during
-implementation. Maintaining that boundary protects the library's
-licensing and provenance story.
+This library is a **cleanroom implementation** of wire-compatible subsets
+of two protocols, Meshtastic and MeshCore. Each side was written from a
+written specification; no source code of either project was read or
+referenced during implementation. Maintaining that boundary protects the
+library's licensing and provenance story.
 
 If you contribute code, you agree that:
 
 1. You have **not** consulted upstream Meshtastic source while writing
-   your patch (the `meshtastic/firmware` and `meshtastic/protobufs`
-   GitHub repositories, or any downstream fork or vendored copy thereof).
-2. Your patch is your own original work, or is built only from public
+   a patch to the Meshtastic-compatible side (the `meshtastic/firmware`
+   and `meshtastic/protobufs` GitHub repositories, or any downstream fork
+   or vendored copy thereof).
+2. You have **not** consulted MeshCore source, or the source of any other
+   MeshCore-compatible implementation, in any form, while writing a patch
+   to the MeshCore side, and you are not working from memory of it. That
+   side is written from the protocol's specification and its author's
+   rulings, which [docs/meshcore/CORRECTIONS.md](docs/meshcore/CORRECTIONS.md)
+   records; [docs/meshcore/CONTRIBUTING.md](docs/meshcore/CONTRIBUTING.md)
+   has the detail. A change to what that side sends or accepts needs the
+   specification behind it. What you observed a device do is evidence for
+   a question to the specification's author, not a basis for a patch.
+3. Your patch is your own original work, or is built only from public
    documentation, RFCs, NIST publications, the existing code in this
    repository, or third-party libraries clearly marked as such.
-3. You are willing to license your contribution under
+4. Third-party code and new dependencies are under a BSD, MIT or
+   Apache-2.0 licence. Nothing under the GPL or LGPL. Anything else,
+   public-domain dedications included, is discussed in an issue first.
+5. You are willing to license your contribution under
    [BSD-3-Clause](LICENSE).
 
 If you genuinely need to look at upstream code to debug an interop
@@ -27,6 +40,10 @@ issue, that's fine — but **do not write new code in the same session**.
 Note the issue, file a bug, and let someone else who has not read the
 upstream source implement the fix. This sounds bureaucratic; the
 discipline is what makes the cleanroom story credible.
+
+The files in `tests/meshcore/vectors/` that came from the specification's
+author are kept as received. Do not edit them, reformat them or add
+licence headers to them.
 
 ## What we accept
 
@@ -56,6 +73,13 @@ behavior, you also update the corresponding tamper-test note in
 
 If you add a new code path that's not exercised by an existing vector,
 add a vector. Untested code is roadmap, not deliverable.
+
+The MeshCore side's tests are under `tests/meshcore/` and run with
+`make meshcore-check`. Expected values there come from the vector packs
+through the generators in `tests/meshcore/scripts/`; a test does not carry
+expected bytes typed by hand. Every rule and every check of a crypto
+result has an entry in `tests/meshcore/mutation_check.py` that removes it,
+and a test that fails when it is gone.
 
 ## Style
 

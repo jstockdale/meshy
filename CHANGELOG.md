@@ -16,7 +16,79 @@ These are on `main` and have no version number yet; `VERSION` still reads
 1.0.1. They change bytes on the air and the public API, so the release
 that carries them needs at least a minor version bump. Code written for
 1.0.x still compiles; see part 3 of
-[docs/MIGRATION.md](docs/MIGRATION.md) for what to change. 366/366 vectors.
+[docs/MIGRATION.md](docs/MIGRATION.md) for what to change.
+
+Also on `main`: a second protocol. meshy now carries a MeshCore side
+beside the Meshtastic-compatible one, and a front door that says which of
+the two a received frame belongs to. Nothing on the Meshtastic-compatible
+side moved or was renamed, and it sends and accepts the same bytes as
+before this addition. The MeshCore side is a pre-release with its own
+changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
+425/425 vectors.
+
+### Added: MeshCore, and telling the two protocols apart
+
+- **The MeshCore side**, `meshy::meshcore`, in `include/meshy/meshcore/`
+  with one compiled file, `src/meshcore_impl.cpp`. It came in with its
+  history (the commits of its development outside this repository are in
+  the log) at its 0.9.0, and is 0.9.1 here. Frame envelope, encrypted
+  payloads, ACK CRCs, dedup and forwarding rules, written from the
+  protocol's specification and its author's vectors under the same
+  cleanroom rule as the rest of meshy. It has not exchanged a packet with
+  a real device yet. Its tests are in `tests/meshcore/`, its tools (a
+  frame inspector and a receive-only SDR instrument) in `tools/meshcore/`,
+  its documents in `docs/meshcore/`.
+- **`<meshy/protocol.h>`**: `meshy::Protocol`; the LoRa sync words
+  `meshy::kSyncWordMeshtastic` (0x2B) and `meshy::kSyncWordMeshCore`
+  (0x12); `protocol_for_sync_word`, `sync_word_for`; and
+  `meshy::TaggedBytes<P>`, a view of a frame's bytes that carries its
+  protocol in its type, as `meshy::MeshtasticBytes` and
+  `meshy::MeshCoreBytes`.
+- **`<meshy/identify.h>`**: `meshy::identify(raw, len, sync_word)` answers
+  from the sync word the radio was set to. `meshy::identify(raw, len)`
+  answers from the bytes: it reports which protocols' framing they
+  satisfy and names a protocol only when exactly one does; otherwise
+  `ambiguous()` says so. `meshy::dispatch` runs one of three handlers with
+  the frame tagged for its protocol.
+- **Tagged entry points.** `meshParsePacket`, `MeshSession::processRx` and
+  `MeshSession::buildRelay` have overloads taking `meshy::MeshtasticBytes`;
+  `meshy::meshcore::decode_frame` has one taking `meshy::MeshCoreBytes`.
+  Neither tag converts to the other, so a frame handed to the wrong
+  decoder does not compile.
+- **`<meshy/meshtastic/meshtastic.h>`**: the Meshtastic-compatible API
+  under `meshy::meshtastic`, as aliases of the global names
+  (`meshy::meshtastic::Session` is `MeshSession`), with `parse` and
+  `process_rx` taking the tag. **`<meshy/protocols.h>`** includes
+  everything.
+- `<meshy/meshcore/detail/radio.h>`: the LoRa settings every MeshCore node
+  shares, and the specification's defaults for the rest.
+- 59 conformance vectors in `tests/test_vectors/protocol_identification.json`,
+  425 in total, generated with a Python model of both framings that shares
+  no code with the headers; 15 mutation entries; an `identify` mode in the
+  fuzzer with ten seeds; eleven compile tests, nine of which must fail.
+- `examples/05_two_protocols.cpp`.
+- `tests/device/t_display_p4_meshcore`: a MeshCore frame sniffer for the
+  T-Display-P4. Receive only; it has no transmit code.
+- `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
+  CI jobs `meshcore` and `meshcore-mutation`.
+
+### Changed by the addition
+
+- **The ESP-IDF component compiles one source file**
+  (`src/meshcore_impl.cpp`, with the mbedTLS backend). The
+  Meshtastic-compatible side is still header-only, and the linker drops
+  the file's contents from a program that does not use the MeshCore side.
+  A component directory made by copying only `include/`, `CMakeLists.txt`
+  and `idf_component.yml` is still registered header-only, as before;
+  copy `src/` as well to have the MeshCore side.
+- CMake: `cmake_minimum_required` is 3.16 (was 3.13). New options
+  `MESHY_BUILD_MESHCORE` (`AUTO`, `ON`, `OFF`) and
+  `MESHY_MESHCORE_CRYPTO_BACKEND` (`AUTO`, `OPENSSL`, `MBEDTLS`, `NULL`);
+  new targets `meshy::meshcore` and `meshy::meshcore_headers`. With `AUTO`
+  the MeshCore side is built when OpenSSL 3 or mbedTLS 3.x is found, and a
+  build that finds neither is the build it was before.
+- The cleanroom rule and its hook now cover MeshCore: see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Security
 
