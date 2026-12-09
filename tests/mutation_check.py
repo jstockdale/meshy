@@ -518,7 +518,7 @@ OPENSSL_MUTATIONS = [
 # ---- Kestrel v1 security & protocol mutations (--backend kestrel) ----------
 KESTREL_MUTATIONS = [
     ("KS-01 small-order Ed25519 pubkey check bypassed", "kestrel/detail/crypto_backend.h",
-     "    if (is_small_order_ed25519_pubkey(pubkey)) {\n        return Status::InvalidSignature;\n    }\n",
+     "    if (!is_canonical_ed25519_y(pubkey) || is_small_order_ed25519_pubkey(pubkey) ||\n        !is_canonical_ed25519_y(sig) || is_small_order_ed25519_pubkey(sig)) {\n        return Status::InvalidSignature;\n    }\n",
      ""),
     ("KS-02 gateway allows NativeKestrelVerified on InboundFromExternal", "kestrel/detail/gateway.h",
      "         env.dir == GatewayDir::InboundFromExternal ||\n",
@@ -539,8 +539,8 @@ KESTREL_MUTATIONS = [
      "        const int  max_attempts  = (peer_stepping && has_prev_dh_) ? 2 : 1;",
      "        const int  max_attempts  = 1;"),
     ("KS-08 lost DH-carrying frame repeat disabled", "kestrel/detail/noise_ik.h",
-     "            const bool repeat_dh =\n                (!dh_send_acked_ && dh_gen_send_ != 0u) &&",
-     "            const bool repeat_dh =\n                false && (!dh_send_acked_ && dh_gen_send_ != 0u) &&"),
+     "            const bool repeat_dh =\n                (!dh_send_acked_ && has_stepped_dh_) &&",
+     "            const bool repeat_dh =\n                false && (!dh_send_acked_ && has_stepped_dh_) &&"),
 ]
 
 BACKENDS = {
