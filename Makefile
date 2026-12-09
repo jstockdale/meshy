@@ -17,7 +17,8 @@ TESTS_BIN := tests/run_vectors
 # Every public header, in every directory under include/meshy.
 HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h)
 
-.PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay
+.PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
+        meshcore-check meshcore-mutation
 
 all: $(TESTS_BIN)
 
@@ -54,7 +55,36 @@ headers:
 	CXX="$(CXX)" tests/test_headers.sh include
 
 # Everything above plus the vectors. Use before opening a pull request.
-check: test headers tamper mutation fuzz-replay
+# meshcore-check is part of it when the MeshCore side can be built here
+# (cmake and OpenSSL development files present); see below.
+check: test headers tamper mutation fuzz-replay meshcore-check
+
+# ---- The MeshCore side -----------------------------------------------------
+#
+# It has a compiled part and its own tests, built with CMake. This runs them
+# in every configuration tests/meshcore/build-matrix.sh knows: OpenSSL,
+# OpenSSL under ASan + UBSan, and no crypto library; clang too when CLANGXX
+# is set (CLANGXX=clang++), and mbedTLS 3.x when MBEDTLS_DIR is set to its
+# install prefix (MBEDTLS_DIR=/usr where the system mbedTLS is 3.x).
+#
+# Without cmake or OpenSSL the target says so and succeeds, so that `make
+# check` still works on a machine set up only for the Meshtastic-compatible
+# side. CI always runs it (job `meshcore`).
+MESHCORE_BUILD ?= build-meshcore
+meshcore-check:
+	@if ! command -v cmake >/dev/null 2>&1; then \
+	    echo "meshcore-check: SKIPPED, cmake not found"; \
+	elif ! printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $(CXX) -x c++ -fsyntax-only - 2>/dev/null; then \
+	    echo "meshcore-check: SKIPPED, OpenSSL development files not found"; \
+	else \
+	    tests/meshcore/build-matrix.sh $(MESHCORE_BUILD) && \
+	    tests/meshcore/reproducers/check.sh $(MESHCORE_BUILD)/reproducers; \
+	fi
+
+# Slow: rebuilds the MeshCore tests once per mutation. CI runs it in its own
+# job (`meshcore-mutation`); run it here after changing a rule or a check.
+meshcore-mutation:
+	python3 tests/meshcore/mutation_check.py $(MESHCORE_BUILD)-mutation
 
 FUZZ_CXX     ?= clang++
 FUZZ_SECONDS ?= 60
@@ -79,4 +109,4 @@ fuzz-replay: tests/build/fuzz_replay
 
 clean:
 	rm -f $(TESTS_BIN)
-	rm -rf examples/build tests/build
+	rm -rf examples/build tests/build $(MESHCORE_BUILD) $(MESHCORE_BUILD)-mutation

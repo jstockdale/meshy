@@ -123,7 +123,7 @@ jobs:
       - name: Stage meshy as a component, as the component manager would ship it
         run: |
           mkdir -p tests/idf_smoke/components/meshy
-          cp -r include CMakeLists.txt idf_component.yml tests/idf_smoke/components/meshy/
+          cp -r include src CMakeLists.txt idf_component.yml tests/idf_smoke/components/meshy/
       - name: Build for ${{ matrix.target }}
         shell: bash
         run: |
@@ -134,8 +134,9 @@ jobs:
 
   # The hardware test projects in tests/device. CI has no board attached, so
   # this only proves they still build for the target: the on-device vector
-  # runner (the whole conformance runner, compiled for esp32p4) and the
-  # T-Display-P4 radio listener, receive-only and with its test transmitter.
+  # runner (the whole conformance runner, compiled for esp32p4), the
+  # T-Display-P4 radio listener, receive-only and with its test transmitter,
+  # and the MeshCore sniffer, which has no transmitter.
   # Running them is a manual step; see tests/device/README.md.
   device-tests-build:
     runs-on: ubuntu-24.04
@@ -162,6 +163,70 @@ jobs:
           idf.py set-target esp32p4
           idf.py build
           idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
+      - name: Build the T-Display-P4 MeshCore sniffer
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd tests/device/t_display_p4_meshcore
+          idf.py set-target esp32p4
+          idf.py build
+      - name: The sniffer has no transmit path
+        run: |
+          # SetTx is opcode 0x83, SetPaConfig 0x95, SetTxParams 0x8E, WriteBuffer 0x0E.
+          if grep -nE 'cmd\(\{ *0x(83|95|8E|8e)|\{ *0x0E *,' tests/device/t_display_p4_meshcore/main/main.cpp; then
+            echo "the MeshCore sniffer must stay receive-only"; exit 1
+          fi
+
+  # The MeshCore side, in every configuration it supports: OpenSSL, OpenSSL
+  # under ASan + UBSan, no crypto library at all, OpenSSL built with clang,
+  # and mbedTLS 3.x. build-matrix.sh uses that side's own strict warning set
+  # and fails on any warning, any failing test and any build that does not
+  # configure. Then the reproducers of the defects fixed before 0.9.0.
+  meshcore:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y g++ clang make cmake ninja-build \
+            libssl-dev libmbedtls-dev python3 python3-cryptography python3-nacl
+          openssl version
+          grep -m1 'define MBEDTLS_VERSION_STRING ' /usr/include/mbedtls/build_info.h
+      - name: Build and test every configuration
+        run: CLANGXX=clang++ MBEDTLS_DIR=/usr tests/meshcore/build-matrix.sh "$RUNNER_TEMP/meshcore"
+      - name: Reproducers under ASan + UBSan
+        run: tests/meshcore/reproducers/check.sh "$RUNNER_TEMP/meshcore-repro"
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meshcore-logs
+          path: |
+            ${{ runner.temp }}/meshcore/*.cfg
+            ${{ runner.temp }}/meshcore/*.log
+            ${{ runner.temp }}/meshcore/*.ctest
+          if-no-files-found: ignore
+
+  # Tests of the MeshCore side's tests: each rule of the receive pipeline and
+  # each check of a crypto result is removed in turn, and a test must fail.
+  # Slow (it rebuilds for every mutation), so it has a job of its own.
+  meshcore-mutation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libssl-dev python3
+      - name: Mutation check
+        run: |
+          # Exits non-zero if any mutation survives other than the one the
+          # script's header explains is equivalent.
+          python3 tests/meshcore/mutation_check.py "$RUNNER_TEMP/meshcore-mutation"
 
   cmake:
     runs-on: ubuntu-24.04
@@ -255,14 +320,22 @@ jobs:
         run: tests/check_docs.sh tests/run_vectors tests/test_vectors
       - name: No upstream identifiers in library code
         run: |
-          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ tests/device/ examples/; then
+          if grep -rnE 'meshtastic_[A-Z]|nanopb|pb_decode|pb_encode|FloodingRouter|ReliableRouter|NextHopRouter|RadioInterface|MeshService|Router\.cpp|Channels\.cpp' include/ src/ tests/run_vectors.cpp tests/fuzz_rx.cpp tests/idf_smoke/ tests/device/ tests/meshcore/ examples/ tools/; then
             echo "upstream-looking identifier found; see CONTRIBUTING.md"; exit 1
           fi
       - name: Every source file carries an SPDX license line
         run: |
+          # tests/meshcore/vectors holds the specification author's files as
+          # received (two packs and three Python programs); they are not ours
+          # to edit and are left out.
           missing=$(grep -L 'SPDX-License-Identifier: BSD-3-Clause' \
-                      include/meshy/*.h tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp \
-                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py || true)
+                      include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h src/*.cpp \
+                      tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp examples/meshcore/*/*.cpp \
+                      tests/device/*/main/*.cpp tests/device/tools/* tests/device/vectors/make_bundle.py \
+                      tests/meshcore/*.cpp tests/meshcore/*.h tests/meshcore/*.py tests/meshcore/*.sh \
+                      tests/meshcore/scripts/*.py tests/meshcore/fuzz/*.cpp tests/meshcore/reproducers/*.cpp \
+                      tools/meshcore/mc_inspect/*.cpp tools/meshcore/mc_inspect/*.h \
+                      tools/meshcore/meshy_meshcore_sdr/meshy_meshcore_sdr/*.py || true)
           if [ -n "$missing" ]; then echo "missing SPDX line:"; echo "$missing"; exit 1; fi
       - name: Rename codemod is a no-op on this tree
         run: |
