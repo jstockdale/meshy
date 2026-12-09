@@ -115,6 +115,13 @@ void check_encode_decode_identity(const char* what, const Frame& in) {
     MCT_CHECK_EQ(n, std::size_t{1} + (tc ? 4u : 0u) + 1u + in.path.size + in.payload.size);
     Frame back;
     MCT_CHECK_STATUS(meshy::meshcore::decode_frame(const_byte_span{ out, n }, back), Status::Ok);
+    {
+        // The braced call form.  The overload for a tagged frame (radio.h)
+        // must not make it ambiguous: it has always meant the span.
+        Frame braced;
+        MCT_CHECK_STATUS(meshy::meshcore::decode_frame({ out, n }, braced), Status::Ok);
+        MCT_CHECK_EQ(braced.payload.size, back.payload.size);
+    }
     Frame want = in;
     want.has_transport_codes = tc;   // an output of decode_frame
     if (!tc) { want.transport_code_1 = 0; want.transport_code_2 = 0; }
@@ -197,10 +204,10 @@ void check_vector(const synthetic_envelope::Vec& v, Counts& c) {
             const Buf want_key = hex(v.transport_key_hex);
             MCT_CHECK_EQ(want_key.size, meshy::meshcore::kTransportKeySize);
             std::uint8_t key[meshy::meshcore::kTransportKeySize];
-            meshy::meshcore::transport_key_from_name(
+            MCT_CHECK_STATUS(meshy::meshcore::transport_key_from_name(
                 const_byte_span{ reinterpret_cast<const std::uint8_t*>(v.scope_name),
                                  std::strlen(v.scope_name) },
-                key);
+                key), Status::Ok);
             MCT_CHECK_BYTES_EQ(key, sizeof key, want_key.data, want_key.size);
             MCT_CHECK_EQ(static_cast<int>(meshy::meshcore::compute_transport_code(
                              want_key.data, f.payload_type, f.payload)),

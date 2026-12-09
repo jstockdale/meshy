@@ -2,10 +2,10 @@
 //
 // tests/test_null_backend.cpp
 //
-// Non-death checks for the null crypto backend.  The actual
-// abort-on-call behaviour is exercised by the per-primitive death
-// tests (death_test_null_backend.cpp); this file just verifies the
-// plumbing -- vtable population, default selection, runtime override.
+// Plumbing checks for the crypto backend table: vtable population,
+// default selection, runtime override.  What the null backend's
+// primitives do when called (refuse, and zero their output) is in
+// test_backend_failure.cpp.
 
 #include "test_main.h"
 #include "meshy/meshcore/meshcore.h"

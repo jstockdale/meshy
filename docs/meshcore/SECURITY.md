@@ -70,10 +70,17 @@ peer, and has been raised with the specification's author.
   2-byte tag comparison, which this module does in constant time.
 - **The crypto backends allocate** inside OpenSSL and mbedTLS. The codec
   itself does not.
-- **A backend failure aborts** for SHA-256, HMAC, AES and the random
-  generator (these cannot fail on valid input, so a failure means the
-  library is broken). Ed25519 and ECDH failures are reported through
-  `Status`.
+- **A backend failure is reported, never fatal.** No crypto primitive
+  aborts. When the crypto library cannot hash, authenticate, encrypt or
+  produce random bytes (allocation failure, a PSA layer that did not
+  initialise, a build with no crypto), the function that needed it
+  returns `Status::BackendNotAvailable` and leaves no output: no
+  ciphertext without its tag, no partly decrypted plaintext, no key or
+  hash made of zeros. A failure while checking a tag is never reported as
+  `MacMismatch`, and a failed key agreement is reported as `KeyRejected`
+  only when the backend is otherwise working. `compute_transport_code`
+  returns 0x0000, which matches no frame. Up to 0.9.0 these failures
+  called `abort()`, which on a device is a reboot.
 - **Stock mbedTLS cannot verify ADVERTs** (no Ed25519). On that backend
   every ADVERT is rejected, which fails closed.
 

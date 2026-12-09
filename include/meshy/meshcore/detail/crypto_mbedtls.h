@@ -12,11 +12,12 @@
 // clear `#error`; the legacy 2.28 LTS desktop install does not have
 // Ed25519 / X25519 support of any kind and cannot drive this backend.
 //
-// As with the OpenSSL backend, every PSA call's failure is treated as
-// a programming error (not a recoverable runtime fault) -- the codec
-// core only invokes the vtable on valid inputs, so a failure here
-// means a build-config or library mismatch.  A loud abort makes that
-// easy to diagnose.
+// As with the OpenSSL backend, no function here calls abort.  A PSA call
+// that fails (PSA not initialised, no key slot free, allocation failure,
+// an algorithm the build was configured without) makes the primitive
+// return false with its output zeroed, and the codec reports
+// Status::BackendNotAvailable.  See the failure model in
+// crypto_backend.h.  On a device this matters: an abort is a reboot.
 
 #ifndef MESHY_MESHCORE_DETAIL_CRYPTO_MBEDTLS_H
 #define MESHY_MESHCORE_DETAIL_CRYPTO_MBEDTLS_H
@@ -59,77 +60,63 @@
 #include <mbedtls/platform_util.h>
 #include <psa/crypto.h>
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace meshy::meshcore {
 namespace detail {
 namespace mbedtls_be {
 
-[[noreturn]] inline void mbed_panic(const char* what, int rc) noexcept {
-    std::fprintf(stderr, "meshy-meshcore/mbedtls: %s failed (rc=%d)\n",
-                 what, rc);
-    std::abort();
+// Zero an output the caller might go on to read, and report failure.
+inline bool fail(std::uint8_t* out, std::size_t n) noexcept {
+    if (out != nullptr && n != 0) mbedtls_platform_zeroize(out, n);
+    return false;
 }
 
 // Initialise PSA Crypto exactly once per process.  The C++11 magic-static
 // guarantee gives us a thread-safe one-shot.  psa_crypto_init() is
 // idempotent (returns PSA_SUCCESS on a second call) so this is safe even
 // if the embedding host calls it earlier in startup.
-inline void psa_init_once() noexcept {
+//
+// Returns false if PSA did not initialise.  The answer is remembered, so
+// a failed initialisation is not retried: every primitive then refuses.
+inline bool psa_init_once() noexcept {
     static const psa_status_t st = psa_crypto_init();
-    if (st != PSA_SUCCESS) {
-        mbed_panic("psa_crypto_init", static_cast<int>(st));
-    }
-}
-
-// Helper: import a key with given attrs+material, returning the id.
-// Caller is responsible for psa_destroy_key on the returned id.
-inline psa_key_id_t import_key(const psa_key_attributes_t* attr,
-                               const std::uint8_t* material,
-                               std::size_t         material_len,
-                               const char*         what) noexcept {
-    psa_key_id_t kid = 0;
-    const psa_status_t st = psa_import_key(attr, material, material_len, &kid);
-    if (st != PSA_SUCCESS) mbed_panic(what, static_cast<int>(st));
-    return kid;
+    return st == PSA_SUCCESS;
 }
 
 // ---- SHA-256 -----------------------------------------------------------
 
-inline void sha256(const std::uint8_t* in, std::size_t in_len,
+inline bool sha256(const std::uint8_t* in, std::size_t in_len,
                    std::uint8_t out[32]) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return fail(out, 32);
     std::size_t outlen = 0;
     const psa_status_t st = psa_hash_compute(
         PSA_ALG_SHA_256, in, in_len, out, 32, &outlen);
-    if (st != PSA_SUCCESS || outlen != 32) {
-        mbed_panic("psa_hash_compute(SHA-256)", static_cast<int>(st));
-    }
+    if (st != PSA_SUCCESS || outlen != 32) return fail(out, 32);
+    return true;
 }
 
 // ---- HMAC-SHA-256 ------------------------------------------------------
 
-inline void hmac_sha256(const std::uint8_t* key, std::size_t key_len,
+inline bool hmac_sha256(const std::uint8_t* key, std::size_t key_len,
                         const std::uint8_t* msg, std::size_t msg_len,
                         std::uint8_t out[32]) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return fail(out, 32);
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
     psa_set_key_algorithm(&attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
     psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
 
-    psa_key_id_t kid = import_key(&attr, key, key_len, "psa_import_key(HMAC)");
+    psa_key_id_t kid = 0;
+    if (psa_import_key(&attr, key, key_len, &kid) != PSA_SUCCESS) return fail(out, 32);
 
     std::size_t outlen = 0;
     const psa_status_t st = psa_mac_compute(
         kid, PSA_ALG_HMAC(PSA_ALG_SHA_256),
         msg, msg_len, out, 32, &outlen);
     psa_destroy_key(kid);
-    if (st != PSA_SUCCESS || outlen != 32) {
-        mbed_panic("psa_mac_compute(HMAC-SHA256)", static_cast<int>(st));
-    }
+    if (st != PSA_SUCCESS || outlen != 32) return fail(out, 32);
+    return true;
 }
 
 // ---- AES-128-ECB single block -----------------------------------------
@@ -140,18 +127,19 @@ inline void hmac_sha256(const std::uint8_t* key, std::size_t key_len,
 // the key.
 
 namespace aes_helpers {
-inline void aes128_ecb(const std::uint8_t key[16],
+inline bool aes128_ecb(const std::uint8_t key[16],
                        const std::uint8_t in [16],
                        std::uint8_t       out[16],
                        bool               encrypt) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return fail(out, 16);
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_usage_flags(&attr, encrypt ? PSA_KEY_USAGE_ENCRYPT
                                             : PSA_KEY_USAGE_DECRYPT);
     psa_set_key_algorithm(&attr, PSA_ALG_ECB_NO_PADDING);
     psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
 
-    psa_key_id_t kid = import_key(&attr, key, 16, "psa_import_key(AES-128)");
+    psa_key_id_t kid = 0;
+    if (psa_import_key(&attr, key, 16, &kid) != PSA_SUCCESS) return fail(out, 16);
 
     std::size_t outlen = 0;
     const psa_status_t st = encrypt
@@ -160,24 +148,21 @@ inline void aes128_ecb(const std::uint8_t key[16],
         : psa_cipher_decrypt(kid, PSA_ALG_ECB_NO_PADDING,
                              in, 16, out, 16, &outlen);
     psa_destroy_key(kid);
-    if (st != PSA_SUCCESS || outlen != 16) {
-        mbed_panic(encrypt ? "psa_cipher_encrypt(AES-128-ECB)"
-                            : "psa_cipher_decrypt(AES-128-ECB)",
-                   static_cast<int>(st));
-    }
+    if (st != PSA_SUCCESS || outlen != 16) return fail(out, 16);
+    return true;
 }
 }  // namespace aes_helpers
 
-inline void aes128_ecb_encrypt(const std::uint8_t key[16],
+inline bool aes128_ecb_encrypt(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]) noexcept {
-    aes_helpers::aes128_ecb(key, in, out, /*encrypt=*/true);
+    return aes_helpers::aes128_ecb(key, in, out, /*encrypt=*/true);
 }
 
-inline void aes128_ecb_decrypt(const std::uint8_t key[16],
+inline bool aes128_ecb_decrypt(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]) noexcept {
-    aes_helpers::aes128_ecb(key, in, out, /*encrypt=*/false);
+    return aes_helpers::aes128_ecb(key, in, out, /*encrypt=*/false);
 }
 
 // ---- Ed25519 sign / verify --------------------------------------------
@@ -195,7 +180,7 @@ inline void aes128_ecb_decrypt(const std::uint8_t key[16],
 inline bool ed25519_sign(const std::uint8_t  seed[32],
                          const std::uint8_t* msg, std::size_t msg_len,
                          std::uint8_t        sig[64]) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return false;
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
     psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
@@ -216,7 +201,7 @@ inline bool ed25519_sign(const std::uint8_t  seed[32],
 inline bool ed25519_verify(const std::uint8_t  pubkey[32],
                            const std::uint8_t  sig[64],
                            const std::uint8_t* msg, std::size_t msg_len) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return false;
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
     psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
@@ -238,7 +223,7 @@ inline bool ed25519_verify(const std::uint8_t  pubkey[32],
 
 inline bool ed25519_pubkey_from_seed(const std::uint8_t seed[32],
                                      std::uint8_t       pubkey[32]) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return false;
     psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
     // EXPORT is required for psa_export_public_key to be allowed; the
     // attribute applies to public-key derivation from the imported
@@ -268,7 +253,7 @@ inline bool ed25519_pubkey_from_seed(const std::uint8_t seed[32],
 
 inline bool ed25519_seed_to_x25519_secret(const std::uint8_t seed[32],
                                           std::uint8_t       x_sk[32]) noexcept {
-    psa_init_once();
+    if (!psa_init_once()) return false;
     std::uint8_t h[64];
     std::size_t outlen = 0;
     const psa_status_t st = psa_hash_compute(
@@ -350,10 +335,10 @@ inline bool ed25519_pubkey_to_x25519_pubkey(const std::uint8_t ed_pk[32],
 inline bool x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32],
                                      const std::uint8_t peer_pubkey_ed25519  [32],
                                      std::uint8_t       shared_secret        [32]) noexcept {
-    psa_init_once();
     std::uint8_t my_x_sk [32];
     std::uint8_t peer_x_pk[32];
     std::memset(shared_secret, 0, 32);
+    if (!psa_init_once()) return false;
 
     bool ok = ed25519_seed_to_x25519_secret(my_seed, my_x_sk) &&
               ed25519_pubkey_to_x25519_pubkey(peer_pubkey_ed25519, peer_x_pk);
@@ -393,18 +378,18 @@ inline bool x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32
 
 // ---- RNGs -------------------------------------------------------------
 
-inline void random_secure(std::uint8_t* out, std::size_t n) noexcept {
-    psa_init_once();
-    const psa_status_t st = psa_generate_random(out, n);
-    if (st != PSA_SUCCESS) mbed_panic("psa_generate_random", static_cast<int>(st));
+inline bool random_secure(std::uint8_t* out, std::size_t n) noexcept {
+    if (!psa_init_once()) return fail(out, n);
+    if (psa_generate_random(out, n) != PSA_SUCCESS) return fail(out, n);
+    return true;
 }
 
-inline void random_fast(std::uint8_t* out, std::size_t n) noexcept {
+inline bool random_fast(std::uint8_t* out, std::size_t n) noexcept {
     // Same source as random_secure on this backend; the embedded host
     // is free to substitute a cheaper non-crypto PRNG (a single-seed
     // LCG, xorshift, etc.) for the fast surface to satisfy spec §17.6
     // without burning the CSPRNG budget.  See README.md.
-    random_secure(out, n);
+    return random_secure(out, n);
 }
 
 // ---- vtable singleton --------------------------------------------------

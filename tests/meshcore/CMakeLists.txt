@@ -14,8 +14,8 @@
 #             with ed25519_available(), whether to check known answers or
 #             the documented failure behaviour (stock mbedTLS 3.6 exposes
 #             the PSA EdDSA API without the algorithm).
-#   NULL      every primitive aborts by design, so only the structural
-#             tests are built, plus one death test per primitive.
+#   NULL      every primitive refuses, so only the structural tests are
+#             built, plus test_backend_failure, which checks the refusals.
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(NOT Python3_Interpreter_FOUND)
@@ -99,6 +99,10 @@ meshy_meshcore_add_test(test_endian       test_endian.cpp)
 meshy_meshcore_add_test(test_hex          test_hex.cpp          synthetic_envelope)
 meshy_meshcore_add_test(test_base64       test_base64.cpp       synthetic_envelope)
 meshy_meshcore_add_test(test_null_backend test_null_backend.cpp)
+# What the codec does when the backend cannot do its job: the NULL backend's
+# primitives refuse, every crypto call site fails closed, and (on a real
+# backend) each primitive failing on its own is survived.
+meshy_meshcore_add_test(test_backend_failure test_backend_failure.cpp)
 
 # test_common checks the header's version macros against what the build
 # system read out of that header (the root CMakeLists.txt parses it).
@@ -123,7 +127,7 @@ meshy_meshcore_add_test(test_payload_advert test_payload_advert.cpp payload_vect
 if(MESHY_MESHCORE_CRYPTO_BACKEND STREQUAL "NULL")
     meshy_meshcore_add_test(test_identity test_identity.cpp)
     target_compile_definitions(test_identity PRIVATE MESHY_MESHCORE_TEST_SKIP_ED25519_SIGN=1)
-    foreach(_t test_payload_trace test_payload_advert)
+    foreach(_t test_payload_trace test_payload_advert test_backend_failure)
         target_compile_definitions(${_t} PRIVATE MESHY_MESHCORE_TEST_NULL_BACKEND=1)
     endforeach()
 else()
@@ -178,39 +182,6 @@ option(MESHY_MESHCORE_BUILD_FUZZ
 if(MESHY_MESHCORE_BUILD_FUZZ)
     add_subdirectory(fuzz)
 endif()
-
-# Death tests for the null backend: one CTest entry per primitive,
-# each invoking the same driver binary with a different argv[1].
-add_executable(death_test_null_backend death_test_null_backend.cpp)
-target_link_libraries(death_test_null_backend
-    PRIVATE meshy::meshcore meshy_meshcore_warnings)
-target_include_directories(death_test_null_backend
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-
-set(_meshy_meshcore_null_panic_primitives
-    sha256
-    hmac
-    aes_enc
-    aes_dec
-    ed25519_sign
-    ed25519_verify
-    ed25519_pubkey_from_seed
-    x25519
-    random_secure
-    random_fast)
-# Each death test is wrapped by tests/meshcore/expect_abort.sh, which converts
-# the SIGABRT-induced exit status (134) to a clean exit 0 and any
-# other outcome to a failure.  This avoids CTest's OTHER_FAULT
-# classification, which would otherwise override WILL_FAIL and
-# PASS_REGULAR_EXPRESSION on signal-terminated subprocesses.
-foreach(_prim IN LISTS _meshy_meshcore_null_panic_primitives)
-    set(_test_name "death_null_backend_${_prim}")
-    add_test(NAME ${_test_name}
-             COMMAND bash
-                 "${CMAKE_CURRENT_SOURCE_DIR}/expect_abort.sh"
-                 "$<TARGET_FILE:death_test_null_backend>"
-                 ${_prim})
-endforeach()
 
 # ---- Python checks ---------------------------------------------------------
 #

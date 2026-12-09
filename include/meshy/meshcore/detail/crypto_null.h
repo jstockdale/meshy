@@ -2,13 +2,16 @@
 //
 // meshy/meshcore/detail/crypto_null.h
 //
-// The "null" crypto backend.  Every primitive aborts on call.  It is the
-// default when no backend is chosen, and is a tripwire: a build that
-// selects NULL should never reach a crypto primitive at runtime, and if
-// it does we want a loud failure rather than silently zeroed output.
-// It is what lets the purely structural parts of the codec (wire
-// envelope, TRACE, CONTROL, MULTIPART) build and be tested with no
-// crypto library present.
+// The "null" crypto backend: a build with no crypto library.  Every
+// primitive returns false and zero-fills its output, so every part of the
+// codec that needs crypto reports Status::BackendNotAvailable and
+// produces nothing.  It is what lets the purely structural parts of the
+// codec (wire envelope, TRACE, CONTROL, MULTIPART) build and be tested
+// with no crypto library present.
+//
+// Up to 0.9.0 every primitive here called std::abort().  A refusal the
+// caller can see does the same job without taking the process, or the
+// device, down with it.
 //
 // Selecting this backend at compile time is done via
 // `#define MESHY_MESHCORE_CRYPTO_USE_NULL` before including <meshcore.h>.
@@ -18,77 +21,80 @@
 
 #include "meshy/meshcore/detail/crypto_backend.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
 
 namespace meshy::meshcore {
 namespace detail {
-
-// Body of every null-backend primitive: write a one-line diagnostic to
-// stderr (so tests that probe for a specific abort can match on the
-// message), then std::abort.  No way to "recover" from this -- by
-// design, since calling crypto under the null backend is a programming
-// error.
-[[noreturn]] inline void null_backend_panic(const char* primitive) noexcept {
-    std::fprintf(stderr,
-                 "meshy-meshcore: null crypto backend called: %s\n",
-                 primitive);
-    std::abort();
-}
-
 namespace null_be {
 
-inline void sha256(const std::uint8_t*, std::size_t, std::uint8_t[32]) {
-    null_backend_panic("sha256");
+// Zero an output buffer the caller might go on to read.  A null pointer
+// is tolerated: these functions must be safe to call with anything.
+inline void zero_out(std::uint8_t* out, std::size_t n) noexcept {
+    if (out == nullptr) return;
+    for (std::size_t i = 0; i < n; ++i) out[i] = 0;
 }
 
-inline void hmac_sha256(const std::uint8_t*, std::size_t,
+inline bool sha256(const std::uint8_t*, std::size_t, std::uint8_t out[32]) {
+    zero_out(out, 32);
+    return false;
+}
+
+inline bool hmac_sha256(const std::uint8_t*, std::size_t,
                         const std::uint8_t*, std::size_t,
-                        std::uint8_t[32]) {
-    null_backend_panic("hmac_sha256");
+                        std::uint8_t out[32]) {
+    zero_out(out, 32);
+    return false;
 }
 
-inline void aes128_ecb_encrypt(const std::uint8_t[16],
+inline bool aes128_ecb_encrypt(const std::uint8_t[16],
                                const std::uint8_t[16],
-                               std::uint8_t[16]) {
-    null_backend_panic("aes128_ecb_encrypt");
+                               std::uint8_t out[16]) {
+    zero_out(out, 16);
+    return false;
 }
 
-inline void aes128_ecb_decrypt(const std::uint8_t[16],
+inline bool aes128_ecb_decrypt(const std::uint8_t[16],
                                const std::uint8_t[16],
-                               std::uint8_t[16]) {
-    null_backend_panic("aes128_ecb_decrypt");
+                               std::uint8_t out[16]) {
+    zero_out(out, 16);
+    return false;
 }
 
 inline bool ed25519_sign(const std::uint8_t[32],
                          const std::uint8_t*, std::size_t,
-                         std::uint8_t[64]) {
-    null_backend_panic("ed25519_sign");
+                         std::uint8_t sig[64]) {
+    zero_out(sig, 64);
+    return false;
 }
 
 inline bool ed25519_verify(const std::uint8_t[32],
                            const std::uint8_t[64],
                            const std::uint8_t*, std::size_t) {
-    null_backend_panic("ed25519_verify");
+    return false;
 }
 
 inline bool ed25519_pubkey_from_seed(const std::uint8_t[32],
-                                     std::uint8_t[32]) {
-    null_backend_panic("ed25519_pubkey_from_seed");
+                                     std::uint8_t pubkey[32]) {
+    zero_out(pubkey, 32);
+    return false;
 }
 
 inline bool x25519_ecdh_from_ed25519(const std::uint8_t[32],
                                      const std::uint8_t[32],
-                                     std::uint8_t[32]) {
-    null_backend_panic("x25519_ecdh_from_ed25519");
+                                     std::uint8_t shared_secret[32]) {
+    zero_out(shared_secret, 32);
+    return false;
 }
 
-inline void random_secure(std::uint8_t*, std::size_t) {
-    null_backend_panic("random_secure");
+inline bool random_secure(std::uint8_t* out, std::size_t n) {
+    zero_out(out, n);
+    return false;
 }
 
-inline void random_fast(std::uint8_t*, std::size_t) {
-    null_backend_panic("random_fast");
+inline bool random_fast(std::uint8_t* out, std::size_t n) {
+    zero_out(out, n);
+    return false;
 }
 
 }  // namespace null_be

@@ -171,8 +171,9 @@ inline bool pubkey_from_seed(const std::uint8_t seed[32],
 // works.
 //
 // The check is a known-answer test: it verifies RFC 8032 section 7.1
-// TEST 1 (empty message) through the active backend.  Do not call it
-// under the NULL backend, which aborts on every primitive by design.
+// TEST 1 (empty message) through the active backend.  Under the NULL
+// backend it returns false, as it does for any backend that cannot
+// verify.
 inline bool ed25519_available() noexcept {
     static constexpr std::uint8_t kPub[32] = {
         0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,
@@ -218,8 +219,9 @@ inline constexpr std::size_t kIdentityMaxAttempts = 64;
 // the pubkey, and either accepts or retries.  Returns:
 //
 //   Status::Ok                  -- `out` holds a valid Identity.
-//   Status::BackendNotAvailable -- no active backend, or the backend
-//                                  has no Ed25519.
+//   Status::BackendNotAvailable -- no active backend, the backend has
+//                                  no Ed25519, or its random source
+//                                  failed.
 //   Status::RngExhausted        -- max_attempts exceeded without
 //                                  finding a valid first byte (including
 //                                  max_attempts == 0).
@@ -227,16 +229,18 @@ inline constexpr std::size_t kIdentityMaxAttempts = 64;
 // On any status other than Ok, both fields of `out` are zero: no
 // rejected seed is left behind in the caller's struct.
 //
-// Allocation-free and noexcept.  Under the NULL backend it aborts, as
-// every primitive does there.
+// Allocation-free and noexcept.  Under the NULL backend it returns
+// Status::BackendNotAvailable.
 inline Status generate_identity(Identity&   out,
                                 std::size_t max_attempts = kIdentityMaxAttempts) noexcept {
     const auto* be = detail::current_backend();
     if (!be) return Status::BackendNotAvailable;
 
     for (std::size_t i = 0; i < max_attempts; ++i) {
-        be->random_secure(out.seed, 32);
-        if (!be->ed25519_pubkey_from_seed(out.seed, out.pubkey)) {
+        // A seed from a random source that reported failure is zeros,
+        // and zeros are a key everyone knows.
+        if (!be->random_secure(out.seed, 32) ||
+            !be->ed25519_pubkey_from_seed(out.seed, out.pubkey)) {
             secure_zero(out.seed,   sizeof out.seed);
             secure_zero(out.pubkey, sizeof out.pubkey);
             return Status::BackendNotAvailable;

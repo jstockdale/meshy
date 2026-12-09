@@ -280,6 +280,8 @@ inline void take_first_4(const std::uint8_t digest[32],
 // Returns Status::PayloadTooLong if `body` is longer than the 184-byte
 // payload field (no such message can exist on the air), or
 // Status::InvalidArgument for a non-empty body with a null pointer.
+// Status::BackendNotAvailable means the crypto backend could not hash;
+// `out` is zero then, as on every failure, and is not a CRC.
 inline Status compute_ack_crc_txt_plain(std::uint32_t      timestamp,
                                         std::uint8_t       flags,
                                         const_byte_span    body,
@@ -301,11 +303,11 @@ inline Status compute_ack_crc_txt_plain(std::uint32_t      timestamp,
     off += 32;
 
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(buf, off, digest);
-    detail::take_first_4(digest, out);
+    const bool hashed = detail::current_backend()->sha256(buf, off, digest);
+    if (hashed) detail::take_first_4(digest, out);
     secure_zero(buf, sizeof buf);
     secure_zero(digest, sizeof digest);
-    return Status::Ok;
+    return hashed ? Status::Ok : Status::BackendNotAvailable;   // `out` stays zero on failure
 }
 
 // SIGNED_PLAIN: SHA-256(ts || flags || sender_prefix(4) || body_no_null || receiver_pk)[0..4].
@@ -337,11 +339,11 @@ inline Status compute_ack_crc_txt_signed(std::uint32_t      timestamp,
     off += 32;
 
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(buf, off, digest);
-    detail::take_first_4(digest, out);
+    const bool hashed = detail::current_backend()->sha256(buf, off, digest);
+    if (hashed) detail::take_first_4(digest, out);
     secure_zero(buf, sizeof buf);
     secure_zero(digest, sizeof digest);
-    return Status::Ok;
+    return hashed ? Status::Ok : Status::BackendNotAvailable;   // `out` stays zero on failure
 }
 
 // ---------------------------------------------------------------------------
@@ -430,11 +432,11 @@ inline Status compute_ack_crc_keepalive(const_byte_span    plaintext_9,
     std::memcpy(buf + kKeepAliveReqPlaintextSize, sender_pk, 32);
 
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(buf, sizeof buf, digest);
-    detail::take_first_4(digest, out);
+    const bool hashed = detail::current_backend()->sha256(buf, sizeof buf, digest);
+    if (hashed) detail::take_first_4(digest, out);
     secure_zero(buf, sizeof buf);
     secure_zero(digest, sizeof digest);
-    return Status::Ok;
+    return hashed ? Status::Ok : Status::BackendNotAvailable;   // `out` stays zero on failure
 }
 
 }  // namespace meshy::meshcore

@@ -19,20 +19,25 @@ matches the firmware in the field. 0.9.0 exists so that can be tested;
 ```
 $ cmake -B build -DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL && cmake --build build
 $ ctest --test-dir build
-100% tests passed, 0 tests failed out of 37
+100% tests passed, 0 tests failed out of 28
 ```
 
 | Build | ctest | Assertions | Warnings |
 |---|---|---|---|
-| OpenSSL 3 | 37 passed | 7,159 | 0 |
-| mbedTLS 3.6.0 | 36 passed, 1 skipped (example needs Ed25519) | 7,044 | 0 |
-| NULL | 27 passed | 3,284 | 0 |
-| OpenSSL + ASan + UBSan | 37 passed | 7,159 | 0 |
+| OpenSSL 3 | 28 passed | 7,323 | 0 |
+| mbedTLS 3.6 | 27 passed, 1 skipped (example needs Ed25519) | 7,208 | 0 |
+| NULL | 18 passed | 3,348 | 0 |
+| OpenSSL + ASan + UBSan | 28 passed | 7,323 | 0 |
 | Mutation fuzzer, ASan + UBSan | 35,000,000 iterations (10,000,000 on the released tree) | 0 invariant violations, 0 reports | 0 |
+
+The counts fell by nine at 0.9.1: ten tests that each checked one NULL
+backend primitive called `abort()` became one test,
+`test_backend_failure`, that checks every primitive refuses and every
+call site fails closed (157 assertions on a real backend).
 
 The table is the default build. With `-DMESHY_MESHCORE_BUILD_TOOLS=ON`
 and `-DMESHY_MESHCORE_BUILD_FUZZ=ON` two more ctests run (the SDR tool's
-end-to-end self-test and a short fuzz pass), 39 in all, and the SDR
+end-to-end self-test and a short fuzz pass), 30 in all, and the SDR
 tool's own pytest suite has 81 tests.
 
 ## How it was checked

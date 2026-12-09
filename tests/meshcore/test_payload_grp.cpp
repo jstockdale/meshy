@@ -45,7 +45,9 @@ int main() {
         vu::check_frame(v.frame, raw, f, /*with_crypto=*/true);
 
         // §12.2 hash over the original PSK bytes; §12.1 secret.
-        MCT_CHECK_EQ(static_cast<int>(channel_hash_from_psk(psk.span())), v.channel_hash);
+        std::uint8_t channel_hash = 0xEE;
+        MCT_CHECK_STATUS(channel_hash_from_psk(psk.span(), channel_hash), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(channel_hash), v.channel_hash);
         if (v.expected_channel_hash_hex) {
             const Buf h = hex(v.expected_channel_hash_hex);
             MCT_CHECK_EQ(static_cast<int>(h.data[0]), v.channel_hash);

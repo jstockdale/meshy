@@ -53,7 +53,7 @@ and `MESHY_MESHCORE_IMPLEMENTATION` before including it:
 | `MESHY_MESHCORE_IMPLEMENTATION` | emit the backend implementation in this file |
 | `MESHY_MESHCORE_CRYPTO_USE_OPENSSL` | OpenSSL 3.x backend |
 | `MESHY_MESHCORE_CRYPTO_USE_MBEDTLS` | mbedTLS 3.x (PSA) backend |
-| `MESHY_MESHCORE_CRYPTO_USE_NULL` | no crypto; every primitive aborts |
+| `MESHY_MESHCORE_CRYPTO_USE_NULL` | no crypto; every primitive refuses, and the functions that need one return `Status::BackendNotAvailable` |
 | `MESHY_MESHCORE_VERSION_MAJOR` / `_MINOR` / `_PATCH` | library version |
 
 The CMake target `meshy::meshcore` does this for you.
@@ -162,7 +162,7 @@ Limits: `kMaxFrameSize` 255, `kMaxPacketPayload` 184, `kMaxPath` 64,
 ## `transport_code.h` (§10)
 
 ```cpp
-void     transport_key_from_name(const_byte_span scope_name, uint8_t out_key[16]);
+Status   transport_key_from_name(const_byte_span scope_name, uint8_t out_key[16]);
 uint16_t compute_transport_code(const uint8_t key[16], uint8_t payload_type,
                                 const_byte_span payload);
 ```
@@ -206,7 +206,7 @@ and `AnonReqRepeaterLoginPlaintext { timestamp, password }`, each with
 ### `payload_chan_enc.h` (§12): shared channel key
 
 ```cpp
-uint8_t channel_hash_from_psk(const_byte_span psk);
+Status  channel_hash_from_psk(const_byte_span psk, uint8_t& out_hash);
 Status  channel_secret_from_psk(const_byte_span psk, uint8_t secret[32]);
 Status  chan_enc_encrypt(const uint8_t channel_secret[32], uint8_t channel_hash,
                          const_byte_span plaintext, byte_span out_wire,

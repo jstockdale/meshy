@@ -18,27 +18,42 @@
 //
 // Failure model
 // -------------
-// Primitives whose only inputs are correctly sized buffers the codec
-// itself controls (SHA-256, HMAC, AES, the RNGs) return void and treat
-// an internal library failure as fatal: it cannot be provoked by bytes
-// off the air.
+// No primitive aborts, on any input or any fault inside the crypto
+// library.  Every one returns bool:
 //
-// Primitives that can legitimately fail return bool, and the codec maps
-// `false` to a Status code instead of aborting:
+//   true    the operation was done and the output is complete.
+//   false   it was not.  The output buffer, where there is one, has been
+//           filled with zeros, so a caller that fails to look at the
+//           result is left with a value that matches nothing, never with
+//           stale stack contents or half an answer.
 //
+// The codec checks every result and turns `false` into a Status.  It
+// never continues with the output of a failed primitive.
+//
+//   sha256, hmac_sha256, aes128_ecb_encrypt, aes128_ecb_decrypt,
+//   random_secure, random_fast
+//       false when the library reports a failure (allocation, a provider
+//       that is not loaded, a PSA layer that did not initialise) or when
+//       the build has no crypto (the NULL backend).
+//       -> Status::BackendNotAvailable.
 //   ed25519_sign, ed25519_pubkey_from_seed
-//       false when the backend has no Ed25519 implementation (stock
-//       mbedTLS 3.6.x ships the PSA EdDSA API surface without the
+//       false additionally when the backend has no Ed25519 implementation
+//       (stock mbedTLS 3.6.x ships the PSA EdDSA API surface without the
 //       algorithm behind it).  -> Status::BackendNotAvailable.
 //   ed25519_verify
 //       false for a bad signature, a malformed public key, OR a backend
-//       without Ed25519.  Use ed25519_available() (identity.h) at
+//       that cannot verify.  Use ed25519_available() (identity.h) at
 //       start-up to tell the last case apart.
 //   x25519_ecdh_from_ed25519
 //       false when the peer's public key is unusable: an encoding with
 //       no Curve25519 image (y = 1 mod p) or a low-order point whose
 //       shared secret is all zero.  The peer key arrives off the air in
-//       ANON_REQ, so this MUST NOT abort.  -> Status::KeyRejected.
+//       ANON_REQ.  -> Status::KeyRejected.
+//
+// Up to 0.9.0 the first group returned void and called std::abort() on a
+// library failure, and the NULL backend aborted on every call.  On a
+// device an abort is a reboot, which is a worse answer to "the heap is
+// full" than refusing one frame.
 
 #ifndef MESHY_MESHCORE_DETAIL_CRYPTO_BACKEND_H
 #define MESHY_MESHCORE_DETAIL_CRYPTO_BACKEND_H
@@ -57,13 +72,13 @@ namespace detail {
 struct CryptoBackend {
 
     // SHA-256.  Writes 32 bytes to `out`.
-    void (*sha256)(const std::uint8_t* in,
+    bool (*sha256)(const std::uint8_t* in,
                    std::size_t         in_len,
                    std::uint8_t        out[32]);
 
     // HMAC-SHA-256.  Writes 32 bytes to `out`.  Caller truncates as
     // needed (the protocol uses 2-byte truncation everywhere).
-    void (*hmac_sha256)(const std::uint8_t* key,
+    bool (*hmac_sha256)(const std::uint8_t* key,
                         std::size_t         key_len,
                         const std::uint8_t* msg,
                         std::size_t         msg_len,
@@ -71,10 +86,10 @@ struct CryptoBackend {
 
     // AES-128-ECB single 16-byte block.  `key` is 16 bytes, `in` and
     // `out` are 16 bytes each.  No padding, no IV.
-    void (*aes128_ecb_encrypt)(const std::uint8_t key[16],
+    bool (*aes128_ecb_encrypt)(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]);
-    void (*aes128_ecb_decrypt)(const std::uint8_t key[16],
+    bool (*aes128_ecb_decrypt)(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]);
 
@@ -126,8 +141,11 @@ struct CryptoBackend {
     // On platforms with a hardware TRNG that is both fast and crypto-strength
     // (notably ESP32-P4 via esp_fill_random()), backends may collapse the two
     // surfaces to a single underlying source.
-    void (*random_secure)(std::uint8_t* out, std::size_t n);
-    void (*random_fast)  (std::uint8_t* out, std::size_t n);
+    //
+    // Both return false, with `out` zeroed, if the source fails.  A caller
+    // must not use the bytes then: zeros are not random.
+    bool (*random_secure)(std::uint8_t* out, std::size_t n);
+    bool (*random_fast)  (std::uint8_t* out, std::size_t n);
 };
 
 // Returns a pointer to the static backend selected at compile time.

@@ -87,7 +87,7 @@ void check_signature(const Advert& adv, const Buf& signer_seed, bool signature_v
 // Mock primitives for generate_identity: a constant "random" seed whose
 // "public key" always starts with the reserved byte 0xFF, so every
 // attempt is rejected (port of reproducer r05, case "identity").
-void mock_rng_5a(std::uint8_t* out, std::size_t n) { std::memset(out, 0x5A, n); }
+bool mock_rng_5a(std::uint8_t* out, std::size_t n) { std::memset(out, 0x5A, n); return true; }
 bool mock_pk_ff(const std::uint8_t*, std::uint8_t pk[32]) { std::memset(pk, 0xFF, 32); return true; }
 
 // The fixture whose public key is `pk`, or SIZE_MAX.

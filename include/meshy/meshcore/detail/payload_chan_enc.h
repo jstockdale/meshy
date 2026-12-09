@@ -94,12 +94,22 @@ inline Status encode_chan_enc_envelope(const ChanEncEnvelope& env,
 // §12.2: derive the 1-byte channel hash from the PSK.  Hash the
 // original PSK bytes -- 16 or 32 -- not the zero-padded 32-byte
 // storage representation.  The rest of the digest is wiped.
-inline std::uint8_t channel_hash_from_psk(const_byte_span psk) noexcept {
+//
+// Returns Status::BackendNotAvailable, with `out_hash` set to 0, if the
+// crypto backend could not hash.  0 is also a hash a real channel can
+// have, so look at the status, not the byte.  (Up to 0.9.0 this function
+// returned the byte and had no way to report a failure.)
+[[nodiscard]] inline Status channel_hash_from_psk(const_byte_span psk,
+                                                  std::uint8_t&   out_hash) noexcept {
+    out_hash = 0;
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(psk.data, psk.size, digest);
-    const std::uint8_t h = digest[0];
+    if (!detail::current_backend()->sha256(psk.data, psk.size, digest)) {
+        secure_zero(digest, sizeof digest);
+        return Status::BackendNotAvailable;
+    }
+    out_hash = digest[0];
     secure_zero(digest, sizeof digest);
-    return h;
+    return Status::Ok;
 }
 
 // §12.1 helper: derive the 32-byte "secret" from a 16- or 32-byte PSK.

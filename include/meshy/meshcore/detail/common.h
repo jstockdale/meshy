@@ -13,7 +13,7 @@
 
 #define MESHY_MESHCORE_VERSION_MAJOR 0
 #define MESHY_MESHCORE_VERSION_MINOR 9
-#define MESHY_MESHCORE_VERSION_PATCH 0
+#define MESHY_MESHCORE_VERSION_PATCH 1
 
 namespace meshy::meshcore {
 
@@ -119,7 +119,9 @@ enum class Status : int {
 
     // Capability / configuration errors (40..59) ----------------------------
     NoPrivateKey        = 40,  // attempted to sign or ECDH without private material
-    BackendNotAvailable = 41,  // crypto backend not initialised or selected NULL
+    BackendNotAvailable = 41,  // the crypto backend could not do it: the NULL backend,
+                               // an algorithm the backend lacks, or a failure inside
+                               // the crypto library.  Nothing was produced.
     RngExhausted        = 42,  // generate_identity ran out of retries (RNG broken)
 
     // Codec-utility errors (60..79) -----------------------------------------

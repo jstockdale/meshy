@@ -17,7 +17,7 @@
 
 using namespace meshy::meshcore;
 
-static void rng_always_ff(std::uint8_t* o, std::size_t n) { std::memset(o, 0x5A, n); }
+static bool rng_always_ff(std::uint8_t* o, std::size_t n) { std::memset(o, 0x5A, n); return true; }
 static bool pk_always_ff(const std::uint8_t*, std::uint8_t pk[32]) { std::memset(pk, 0xFF, 32); return true; }
 
 int main(int argc, char** argv) {

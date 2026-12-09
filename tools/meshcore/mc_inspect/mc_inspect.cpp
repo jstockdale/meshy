@@ -926,10 +926,15 @@ bool handle_line(State& st, const std::vector<std::string>& tok, mci::JsonWriter
         }
         ChannelKey k;
         k.name = tok[1];
-        const Status s = channel_secret_from_psk(const_byte_span{ buf, n }, k.secret);
-        k.hash = channel_hash_from_psk(const_byte_span{ buf, n });
+        const Status s  = channel_secret_from_psk(const_byte_span{ buf, n }, k.secret);
+        const Status hs = channel_hash_from_psk(const_byte_span{ buf, n }, k.hash);
         secure_zero(buf, sizeof buf);
         if (s != Status::Ok) { emit_error(j, cmd, "channel_secret_from_psk failed"); return true; }
+        if (hs != Status::Ok) {
+            secure_zero(k.secret, sizeof k.secret);
+            emit_error(j, cmd, "channel_hash_from_psk failed");
+            return true;
+        }
         st.channels.push_back(k);
         secure_zero(k.secret, sizeof k.secret);
         j.begin_object();
@@ -1040,7 +1045,11 @@ bool handle_line(State& st, const std::vector<std::string>& tok, mci::JsonWriter
             std::memcpy(k.key, buf, 16);
         } else {
             if (!hex_ok || n == 0) { emit_error(j, cmd, "scope name must be 1-64 bytes of hex"); return true; }
-            transport_key_from_name(const_byte_span{ buf, n }, k.key);
+            if (transport_key_from_name(const_byte_span{ buf, n }, k.key) != Status::Ok) {
+                secure_zero(buf, sizeof buf);
+                emit_error(j, cmd, "transport_key_from_name failed");
+                return true;
+            }
         }
         secure_zero(buf, sizeof buf);
         if (st.scopes.size() >= kMaxScopes) {

@@ -115,11 +115,11 @@ int main() {
         MCT_CHECK(std::strcmp(to_string(static_cast<Status>(-1)), "UnknownStatus") == 0);
     }
 
-    // ---- Version macros: 0.9.0 --------------------------------------------
+    // ---- Version macros: 0.9.1 --------------------------------------------
     {
         MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MAJOR, 0);
         MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MINOR, 9);
-        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_PATCH, 0);
+        MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_PATCH, 1);
 #if defined(MESHY_MESHCORE_TEST_PROJECT_VERSION_MAJOR)
         MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_TEST_PROJECT_VERSION_MAJOR);
         MCT_CHECK_EQ(MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_TEST_PROJECT_VERSION_MINOR);

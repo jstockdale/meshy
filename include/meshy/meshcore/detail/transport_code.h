@@ -50,11 +50,19 @@ inline constexpr std::uint16_t kTransportCodeReservedHigh = 0xFFFFu;
 // per §10.1.  The input is the bytes of the name itself: no separator,
 // no length prefix, no NULL terminator.  Conventionally scope names
 // begin with `#` (e.g. `#default`, `#tactical`).
-inline void transport_key_from_name(const_byte_span scope_name,
-                                    std::uint8_t out_key[kTransportKeySize]) noexcept {
+//
+// Returns Status::BackendNotAvailable, with `out_key` zeroed, if the
+// crypto backend could not hash.  An all-zero key is not a key: do not
+// use it.  (Up to 0.9.0 this function returned void.)
+[[nodiscard]] inline Status transport_key_from_name(const_byte_span scope_name,
+                                                    std::uint8_t out_key[kTransportKeySize]) noexcept {
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(scope_name.data, scope_name.size, digest);
+    if (!detail::current_backend()->sha256(scope_name.data, scope_name.size, digest)) {
+        std::memset(out_key, 0, kTransportKeySize);
+        return Status::BackendNotAvailable;
+    }
     std::memcpy(out_key, digest, kTransportKeySize);
+    return Status::Ok;
 }
 
 // Compute transport_code_1 for a packet given the 16-byte transport
@@ -63,9 +71,12 @@ inline void transport_key_from_name(const_byte_span scope_name,
 // successful result is always in [0x0001, 0xFFFE].
 //
 // Returns 0x0000 -- a value the derivation never produces -- if
-// `payload` is longer than the 184-byte payload field.  No frame that
-// came through decode_frame can trigger that; it guards the fixed-size
-// stack buffer against a hand-built oversize payload.
+// `payload` is longer than the 184-byte payload field, or if the crypto
+// backend could not compute the HMAC.  No frame that came through
+// decode_frame can trigger the first; it guards the fixed-size stack
+// buffer against a hand-built oversize payload.  Callers must treat
+// 0x0000 as "no code": matches_any_transport_scope (pipeline.h) never
+// matches it, and a sender must not put it in a frame.
 inline std::uint16_t compute_transport_code(const std::uint8_t key[kTransportKeySize],
                                             std::uint8_t       payload_type,
                                             const_byte_span    payload) noexcept {
@@ -83,10 +94,12 @@ inline std::uint16_t compute_transport_code(const std::uint8_t key[kTransportKey
     }
 
     std::uint8_t mac[32];
-    detail::current_backend()->hmac_sha256(
-        key, kTransportKeySize,
-        buf, n,
-        mac);
+    if (!detail::current_backend()->hmac_sha256(
+            key, kTransportKeySize,
+            buf, n,
+            mac)) {
+        return kTransportCodeReservedLow;
+    }
 
     std::uint16_t code = load_le_u16(mac);
     if (code == kTransportCodeReservedLow)  code = 0x0001u;

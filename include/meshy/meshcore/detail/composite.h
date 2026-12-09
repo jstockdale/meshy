@@ -57,21 +57,37 @@ inline bool constant_time_eq(const std::uint8_t* a,
     return diff == 0;
 }
 
+// What a failed key agreement means.  x25519_ecdh_from_ed25519 returns
+// false both for a peer key it will not use and for a backend that
+// cannot do the arithmetic at all (the NULL backend, a PSA layer that
+// did not initialise), and its result has one bit for the two.  A
+// backend that cannot hash cannot agree on a key either, so hashing
+// nothing tells them apart: the caller reports KeyRejected only when the
+// backend is alive, and BackendNotAvailable otherwise.
+inline Status ecdh_failure_status(const CryptoBackend* be) noexcept {
+    static constexpr std::uint8_t kNothing[1] = { 0 };
+    std::uint8_t digest[32];
+    return be->sha256(kNothing, 0, digest) ? Status::KeyRejected
+                                           : Status::BackendNotAvailable;
+}
+
 // Block-by-block ECB encrypt/decrypt with the §3 padding rule.
 // Helper used by both composite_encrypt and composite_decrypt to
 // keep the loop in one place.
-inline void ecb_blocks(const CryptoBackend* be,
-                       const std::uint8_t   key[16],
-                       const_byte_span      in,
-                       byte_span            out,
-                       bool                 encrypt) noexcept {
+//
+// Returns false as soon as the backend fails a block.  Blocks already
+// written stay in `out`; the caller wipes the whole of it.
+[[nodiscard]] inline bool ecb_blocks(const CryptoBackend* be,
+                                     const std::uint8_t   key[16],
+                                     const_byte_span      in,
+                                     byte_span            out,
+                                     bool                 encrypt) noexcept {
     std::size_t off = 0;
     while (off + 16 <= in.size) {
-        if (encrypt) {
-            be->aes128_ecb_encrypt(key, in.data + off, out.data + off);
-        } else {
-            be->aes128_ecb_decrypt(key, in.data + off, out.data + off);
-        }
+        const bool ok = encrypt
+            ? be->aes128_ecb_encrypt(key, in.data + off, out.data + off)
+            : be->aes128_ecb_decrypt(key, in.data + off, out.data + off);
+        if (!ok) return false;
         off += 16;
     }
     // Tail: encrypt path may have a partial block that gets zero-padded
@@ -81,15 +97,16 @@ inline void ecb_blocks(const CryptoBackend* be,
     if (rem > 0) {
         std::uint8_t padded[16] = {};
         std::memcpy(padded, in.data + off, rem);
-        if (encrypt) {
-            be->aes128_ecb_encrypt(key, padded, out.data + off);
-        } else {
-            // Should never run; guarded by the caller's size check.
-            be->aes128_ecb_decrypt(key, padded, out.data + off);
-        }
+        // The decrypt arm should never run; the caller's size check
+        // guards it.
+        const bool ok = encrypt
+            ? be->aes128_ecb_encrypt(key, padded, out.data + off)
+            : be->aes128_ecb_decrypt(key, padded, out.data + off);
         // The tail block held the last plaintext bytes.
         secure_zero(padded, sizeof padded);
+        if (!ok) return false;
     }
+    return true;
 }
 
 }  // namespace detail
@@ -108,13 +125,13 @@ inline void ecb_blocks(const CryptoBackend* be,
 //
 // Returns Status::BufferTooSmall if `out_ciphertext` is too short;
 // Status::InvalidArgument for a plaintext so long its padded size would
-// not fit in a size_t; Status::BackendNotAvailable if no backend is
-// wired up; Status::Ok on success.  Never aborts on bad inputs.  The
-// underlying primitives (`aes128_ecb_encrypt`, `hmac_sha256`) DO call
-// `ossl_panic` / `mbed_panic` on internal library failures, but those primitives
-// have a no-fail contract for valid inputs (correct key/block sizes,
-// non-null output buffers) -- conditions this function guarantees by
-// construction.  In practice the panic paths are unreachable here.
+// not fit in a size_t; Status::BackendNotAvailable if the crypto backend
+// could not encrypt or authenticate (the NULL backend, or a failure
+// inside the crypto library); Status::Ok on success.  Never aborts.
+//
+// On BackendNotAvailable the ciphertext area and `out_mac` are zeroed:
+// nothing partly encrypted, and no ciphertext without its tag, is left
+// for a caller to send.
 inline Status composite_encrypt(const std::uint8_t  secret_32[32],
                                 const_byte_span     plaintext,
                                 byte_span           out_ciphertext,
@@ -130,13 +147,20 @@ inline Status composite_encrypt(const std::uint8_t  secret_32[32],
 
     // aes_key is the first 16 bytes of secret_32.  mac_key is the full
     // 32 bytes.  The HMAC is computed over the ciphertext only -- no AAD.
-    detail::ecb_blocks(be, secret_32,
-                       plaintext,
-                       byte_span{ out_ciphertext.data, need },
-                       /*encrypt=*/true);
-
     std::uint8_t full_mac[32];
-    be->hmac_sha256(secret_32, 32, out_ciphertext.data, need, full_mac);
+    const bool ok =
+        detail::ecb_blocks(be, secret_32,
+                           plaintext,
+                           byte_span{ out_ciphertext.data, need },
+                           /*encrypt=*/true) &&
+        be->hmac_sha256(secret_32, 32, out_ciphertext.data, need, full_mac);
+    if (!ok) {
+        secure_zero(full_mac, sizeof full_mac);
+        secure_zero(out_ciphertext.data, need);
+        out_mac[0] = 0;
+        out_mac[1] = 0;
+        return Status::BackendNotAvailable;
+    }
     out_mac[0] = full_mac[0];
     out_mac[1] = full_mac[1];
     secure_zero(full_mac, sizeof full_mac);
@@ -161,7 +185,10 @@ inline Status composite_encrypt(const std::uint8_t  secret_32[32],
 //                            §3 composite itself does not carry the
 //                            unpadded length).
 //
-// Returns Status::MacMismatch on tag verification failure.
+// Returns Status::MacMismatch on tag verification failure, and
+// Status::BackendNotAvailable if the crypto backend could not compute the
+// tag or decrypt.  A backend failure is never reported as MacMismatch (the
+// frame may be genuine) and never as Ok: the output area is zeroed.
 inline Status composite_decrypt(const std::uint8_t  secret_32[32],
                                 const_byte_span     ciphertext,
                                 const std::uint8_t  mac[2],
@@ -176,15 +203,22 @@ inline Status composite_decrypt(const std::uint8_t  secret_32[32],
     // Verify MAC before doing any decryption work.  Constant-time
     // compare so a per-byte timing oracle cannot be built up.
     std::uint8_t full_mac[32];
-    be->hmac_sha256(secret_32, 32, ciphertext.data, ciphertext.size, full_mac);
+    if (!be->hmac_sha256(secret_32, 32, ciphertext.data, ciphertext.size, full_mac)) {
+        secure_zero(full_mac, sizeof full_mac);
+        return Status::BackendNotAvailable;
+    }
     const bool mac_ok = detail::constant_time_eq(full_mac, mac, 2);
     secure_zero(full_mac, sizeof full_mac);
     if (!mac_ok) return Status::MacMismatch;
 
-    detail::ecb_blocks(be, secret_32,
-                       ciphertext,
-                       byte_span{ out_padded_plaintext.data, ciphertext.size },
-                       /*encrypt=*/false);
+    if (!detail::ecb_blocks(be, secret_32,
+                            ciphertext,
+                            byte_span{ out_padded_plaintext.data, ciphertext.size },
+                            /*encrypt=*/false)) {
+        // Some blocks may have been decrypted before the failure.
+        secure_zero(out_padded_plaintext.data, ciphertext.size);
+        return Status::BackendNotAvailable;
+    }
 
     if (out_pt_len) *out_pt_len = ciphertext.size;
     return Status::Ok;

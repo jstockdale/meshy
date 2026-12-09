@@ -73,8 +73,9 @@ inline void check_frame(const FrameGtT& g, const Buf& raw,
         if (with_crypto) {
             // §10.1 key from the scope name, §10.2 code over the payload.
             std::uint8_t key[kTransportKeySize];
-            transport_key_from_name(
-                const_byte_span{ u8(g.tc_scope_name), std::strlen(g.tc_scope_name) }, key);
+            MCT_CHECK_STATUS(transport_key_from_name(
+                const_byte_span{ u8(g.tc_scope_name), std::strlen(g.tc_scope_name) }, key),
+                Status::Ok);
             const Buf want_key = hex(g.tc_key_hex);
             MCT_CHECK_BYTES_EQ(key, sizeof key, want_key.data, want_key.size);
             MCT_CHECK_EQ(static_cast<unsigned>(

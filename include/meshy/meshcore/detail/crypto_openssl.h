@@ -26,42 +26,42 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace meshy::meshcore {
 namespace detail {
 namespace openssl_be {
 
-// Bail out loudly on an internal OpenSSL failure in a primitive whose
-// inputs the codec fully controls (SHA-256, HMAC, AES, the RNGs): those
-// cannot fail on valid sizes, so a failure is a broken library or a
-// programming bug, not something bytes off the air can cause.
+// No function here calls abort.  A primitive that OpenSSL refuses to
+// perform (allocation failure, a provider that is not loaded, a FIPS
+// policy that forbids the algorithm) returns false with its output
+// zeroed, and the codec reports Status::BackendNotAvailable.  See the
+// failure model in crypto_backend.h.
 //
-// The asymmetric primitives do NOT use this.  They take key material
-// that can be hostile (a peer public key from an ANON_REQ) or that the
-// backend may not support, so they return false and let the codec turn
-// that into a Status.  See the failure model in crypto_backend.h.
-[[noreturn]] inline void ossl_panic(const char* what) noexcept {
-    std::fprintf(stderr, "meshy-meshcore/openssl: %s failed\n", what);
-    std::abort();
+// Each failure path also drains OpenSSL's error queue, so a refusal here
+// leaves nothing behind for the host application's own OpenSSL calls to
+// trip over.
+inline bool fail(std::uint8_t* out, std::size_t n) noexcept {
+    if (out != nullptr && n != 0) OPENSSL_cleanse(out, n);
+    ERR_clear_error();
+    return false;
 }
 
 // ---- SHA-256 -----------------------------------------------------------
 
-inline void sha256(const std::uint8_t* in, std::size_t in_len,
+inline bool sha256(const std::uint8_t* in, std::size_t in_len,
                    std::uint8_t out[32]) noexcept {
     std::size_t outlen = 32;
     if (EVP_Q_digest(nullptr, "SHA256", nullptr,
                      in, in_len, out, &outlen) != 1 || outlen != 32) {
-        ossl_panic("EVP_Q_digest(SHA256)");
+        return fail(out, 32);
     }
+    return true;
 }
 
 // ---- HMAC-SHA-256 ------------------------------------------------------
 
-inline void hmac_sha256(const std::uint8_t* key, std::size_t key_len,
+inline bool hmac_sha256(const std::uint8_t* key, std::size_t key_len,
                         const std::uint8_t* msg, std::size_t msg_len,
                         std::uint8_t out[32]) noexcept {
     std::size_t outlen = 32;
@@ -69,8 +69,9 @@ inline void hmac_sha256(const std::uint8_t* key, std::size_t key_len,
     if (EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA256", nullptr,
                   key, key_len, msg, msg_len,
                   out, 32, &outlen) == nullptr || outlen != 32) {
-        ossl_panic("EVP_Q_mac(HMAC, SHA256)");
+        return fail(out, 32);
     }
+    return true;
 }
 
 // ---- AES-128-ECB single block -----------------------------------------
@@ -78,47 +79,45 @@ inline void hmac_sha256(const std::uint8_t* key, std::size_t key_len,
 // The codec only ever operates on single 16-byte blocks (the §3
 // composite drives the chaining itself).  We disable PKCS#7 padding
 // explicitly so OpenSSL doesn't try to add or strip a block.
+//
+// The block is produced in a local buffer and copied out only when every
+// step has succeeded, so `out` never holds part of a block.
 
 namespace aes_helpers {
-inline void aes128_ecb(const std::uint8_t key[16],
+inline bool aes128_ecb(const std::uint8_t key[16],
                        const std::uint8_t in[16],
                        std::uint8_t       out[16],
                        int                enc) noexcept {
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    if (!ctx) ossl_panic("EVP_CIPHER_CTX_new");
+    // One block of slack: EVP_CipherUpdate may write up to a block more
+    // than it reports when padding is in play, and padding is only off
+    // once set_padding has succeeded.
+    std::uint8_t block[32];
+    int outl = 0, outl2 = 0;
 
-    if (EVP_CipherInit_ex(ctx, EVP_aes_128_ecb(), nullptr, key, nullptr, enc) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        ossl_panic("EVP_CipherInit_ex(AES-128-ECB)");
-    }
-    if (EVP_CIPHER_CTX_set_padding(ctx, 0) != 1) {
-        EVP_CIPHER_CTX_free(ctx);
-        ossl_panic("EVP_CIPHER_CTX_set_padding(0)");
-    }
-    int outl = 0;
-    if (EVP_CipherUpdate(ctx, out, &outl, in, 16) != 1 || outl != 16) {
-        EVP_CIPHER_CTX_free(ctx);
-        ossl_panic("EVP_CipherUpdate(AES-128-ECB, 16-byte block)");
-    }
-    int outl2 = 0;
-    if (EVP_CipherFinal_ex(ctx, out + outl, &outl2) != 1 || outl2 != 0) {
-        EVP_CIPHER_CTX_free(ctx);
-        ossl_panic("EVP_CipherFinal_ex(AES-128-ECB)");
-    }
-    EVP_CIPHER_CTX_free(ctx);
+    bool ok = ctx != nullptr;
+    ok = ok && EVP_CipherInit_ex(ctx, EVP_aes_128_ecb(), nullptr, key, nullptr, enc) == 1;
+    ok = ok && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1;
+    ok = ok && EVP_CipherUpdate(ctx, block, &outl, in, 16) == 1 && outl == 16;
+    ok = ok && EVP_CipherFinal_ex(ctx, block + 16, &outl2) == 1 && outl2 == 0;
+    EVP_CIPHER_CTX_free(ctx);          // accepts nullptr
+
+    if (ok) std::memcpy(out, block, 16);
+    OPENSSL_cleanse(block, sizeof block);
+    return ok ? true : fail(out, 16);
 }
 }  // namespace aes_helpers
 
-inline void aes128_ecb_encrypt(const std::uint8_t key[16],
+inline bool aes128_ecb_encrypt(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]) noexcept {
-    aes_helpers::aes128_ecb(key, in, out, 1);
+    return aes_helpers::aes128_ecb(key, in, out, 1);
 }
 
-inline void aes128_ecb_decrypt(const std::uint8_t key[16],
+inline bool aes128_ecb_decrypt(const std::uint8_t key[16],
                                const std::uint8_t in [16],
                                std::uint8_t       out[16]) noexcept {
-    aes_helpers::aes128_ecb(key, in, out, 0);
+    return aes_helpers::aes128_ecb(key, in, out, 0);
 }
 
 // ---- Ed25519 sign / verify --------------------------------------------
@@ -323,25 +322,28 @@ inline bool x25519_ecdh_from_ed25519(const std::uint8_t my_seed              [32
 
 // ---- RNGs -------------------------------------------------------------
 
-inline void random_secure(std::uint8_t* out, std::size_t n) noexcept {
+// RAND_bytes takes an int length.  Nothing in the codec asks for more
+// than a few dozen bytes; a request that does not fit an int is refused
+// instead of being truncated by a cast.
+inline bool random_secure(std::uint8_t* out, std::size_t n) noexcept {
     // Crypto-strength source.  RAND_priv_bytes is the documented
     // entry point for material that must be kept secret (the
     // "private DRBG"); we use it for keypair generation.
-    if (RAND_priv_bytes(out, static_cast<int>(n)) != 1) {
-        ossl_panic("RAND_priv_bytes");
-    }
+    if (n > 0x7FFFFFFFu) return fail(out, n);
+    if (RAND_priv_bytes(out, static_cast<int>(n)) != 1) return fail(out, n);
+    return true;
 }
 
-inline void random_fast(std::uint8_t* out, std::size_t n) noexcept {
+inline bool random_fast(std::uint8_t* out, std::size_t n) noexcept {
     // Identical source as random_secure on desktop. Spec
     // §17.6 splits these so embedded targets can swap in a cheaper
     // PRNG; on a desktop CI host the difference doesn't matter.  The
     // on-the-wire RNG outputs that flow through random_fast (PATH
     // dummy random4, TRACE tag, DISCOVER_REQ tag) are pinned by the
     // synthetic vectors anyway.
-    if (RAND_bytes(out, static_cast<int>(n)) != 1) {
-        ossl_panic("RAND_bytes");
-    }
+    if (n > 0x7FFFFFFFu) return fail(out, n);
+    if (RAND_bytes(out, static_cast<int>(n)) != 1) return fail(out, n);
+    return true;
 }
 
 // ---- vtable singleton --------------------------------------------------

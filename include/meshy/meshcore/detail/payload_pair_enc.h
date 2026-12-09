@@ -103,7 +103,8 @@ inline Status encode_pair_enc_envelope(const PairEncEnvelope& env,
 // Returns Status::PayloadTooLong if the payload would exceed 184 bytes
 // (a plaintext over 176 bytes), Status::BufferTooSmall if `out_wire`
 // cannot hold it, Status::KeyRejected if the peer key has no usable
-// ECDH image.  The shared secret is wiped before returning.
+// ECDH image, Status::BackendNotAvailable if the crypto backend could
+// not do the work.  The shared secret is wiped before returning.
 inline Status pair_enc_encrypt(const std::uint8_t my_seed [32],
                                const std::uint8_t peer_pk [32],
                                std::uint8_t       dest_hash,
@@ -123,7 +124,7 @@ inline Status pair_enc_encrypt(const std::uint8_t my_seed [32],
     std::uint8_t shared[32];
     if (!be->x25519_ecdh_from_ed25519(my_seed, peer_pk, shared)) {
         secure_zero(shared, sizeof shared);
-        return Status::KeyRejected;    // peer key has no usable ECDH image
+        return detail::ecdh_failure_status(be);
     }
 
     // composite_encrypt writes the ciphertext starting at out+4 and
@@ -172,7 +173,7 @@ inline Status pair_enc_decrypt(const std::uint8_t my_seed   [32],
     std::uint8_t shared[32];
     if (!be->x25519_ecdh_from_ed25519(my_seed, sender_pk, shared)) {
         secure_zero(shared, sizeof shared);
-        return Status::KeyRejected;    // sender key has no usable ECDH image
+        return detail::ecdh_failure_status(be);
     }
 
     s = composite_decrypt(

@@ -129,7 +129,7 @@ with `MESHY_MESHCORE_`, so `<meshy/meshy.h>` and
 |---|---|---|---|
 | `OPENSSL` | yes | yes | desktop default; everything works |
 | `MBEDTLS` | yes | **no, with stock mbedTLS 3.6** | ESP-IDF |
-| `NULL` | aborts | aborts | builds and tests the non-crypto half with no library present |
+| `NULL` | refuses | refuses | builds and tests the non-crypto half with no library present; everything that needs crypto returns `Status::BackendNotAvailable` |
 
 mbedTLS 3.6 declares the PSA EdDSA interface but ships no implementation
 of it. On that backend `ed25519_available()` returns false, identity
@@ -150,10 +150,10 @@ item on the roadmap and a condition of 1.0.0.
 
 | Build | ctest | Assertions |
 |---|---|---|
-| OpenSSL | 37 / 37 | 7,159 |
-| mbedTLS 3.6.0 | 36 passed, 1 skipped | 7,044 |
-| NULL | 27 / 27 | 3,284 |
-| OpenSSL + ASan + UBSan | 37 / 37 | 7,159 |
+| OpenSSL | 28 / 28 | 7,323 |
+| mbedTLS 3.6 | 27 passed, 1 skipped | 7,208 |
+| NULL | 18 / 18 | 3,348 |
+| OpenSSL + ASan + UBSan | 28 / 28 | 7,323 |
 
 All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
 and more. A deterministic mutation fuzzer (`tests/meshcore/fuzz/`) has run

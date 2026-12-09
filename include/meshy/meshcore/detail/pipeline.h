@@ -40,7 +40,7 @@
 //     if (decode_frame({buf, len}, f) != Status::Ok) return;        // 1
 //     if (is_flood_trace_drop(f)) return;                           // 1, R3.Q2
 //     std::uint8_t h[8];
-//     packet_hash(f, h);
+//     if (packet_hash(f, h) != Status::Ok) return;                  // no hash, no dedup: drop
 //     // (2: score-delay scheduling for floods, integrator's job)
 //
 //     if (f.payload_type == TRACE) {                                // 3

@@ -6,6 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the module follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Its version is independent of meshy's.
 
+## [0.9.1] — unreleased
+
+The crypto backends fail closed instead of aborting. First change made
+inside the meshy tree; see meshy's own `CHANGELOG.md` for the move.
+
+### Changed
+
+- **No crypto primitive aborts.** SHA-256, HMAC-SHA-256, AES-128 and the
+  two random sources return `bool` in the backend interface, as the
+  asymmetric ones already did, and zero their output when they fail. Up
+  to 0.9.0 a failure inside OpenSSL or mbedTLS called `abort()`.
+- Every codec function that reaches one of them checks the result and
+  returns `Status::BackendNotAvailable` with no output: `packet_hash`,
+  `composite_encrypt` and `composite_decrypt` (and through them the
+  pairwise, anonymous and channel envelopes), the three ACK CRC
+  functions, `generate_identity`. `compute_transport_code` returns
+  0x0000, which `matches_any_transport_scope` never matches.
+- A failed key agreement is `KeyRejected` only when the backend is
+  otherwise working, and `BackendNotAvailable` when it is not.
+- **API:** `transport_key_from_name` returns `Status` (was `void`).
+  `channel_hash_from_psk(psk, out_hash)` returns `Status` and gives the
+  hash through its second argument (was `uint8_t channel_hash_from_psk(psk)`,
+  which had no way to report a failure). Both are `[[nodiscard]]`.
+- The NULL backend refuses every primitive instead of aborting, so a build
+  without a crypto library reports `BackendNotAvailable` from everything
+  that needs one. `ed25519_available()` is false there and safe to call.
+- The mbedTLS backend no longer aborts if PSA fails to initialise; every
+  primitive then refuses.
+- The OpenSSL backend clears OpenSSL's error queue on each failure path
+  and refuses a random request too large for `RAND_bytes`.
+
+### Tests
+
+- `test_backend_failure` replaces the ten NULL-backend death tests: the
+  NULL primitives, every crypto call site with no backend, and every call
+  site with exactly one primitive failing (the failing stubs leave 0xCC in
+  their output, so a call site that used it anyway is caught).
+- 46 mutation entries, one per check; all are caught.
+
 ## [0.9.0] — 2026-11-30
 
 First tagged pre-release, for testing against real devices. The API may

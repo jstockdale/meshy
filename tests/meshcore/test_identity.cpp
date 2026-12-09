@@ -102,15 +102,16 @@ struct MockState {
 
 MockState g_mock;
 
-void mock_random_secure(std::uint8_t* out, std::size_t n) {
+bool mock_random_secure(std::uint8_t* out, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
         out[i] = static_cast<std::uint8_t>(g_mock.rng_calls + i);
     }
     g_mock.rng_calls++;
+    return true;
 }
 
-void mock_random_fast(std::uint8_t* out, std::size_t n) {
-    mock_random_secure(out, n);
+bool mock_random_fast(std::uint8_t* out, std::size_t n) {
+    return mock_random_secure(out, n);
 }
 
 bool mock_pubkey_from_seed(const std::uint8_t /*seed*/[32],

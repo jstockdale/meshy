@@ -73,8 +73,9 @@ Frame decode_ok(const std::uint8_t* p, std::size_t n) {
 }
 
 void key_from(const char* scope, std::uint8_t key[16]) {
-    transport_key_from_name(
-        const_byte_span{ reinterpret_cast<const std::uint8_t*>(scope), std::strlen(scope) }, key);
+    MCT_CHECK_STATUS(transport_key_from_name(
+        const_byte_span{ reinterpret_cast<const std::uint8_t*>(scope), std::strlen(scope) }, key),
+        Status::Ok);
 }
 
 }  // namespace

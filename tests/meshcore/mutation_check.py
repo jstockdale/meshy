@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 # Mutation check for the receive pipeline (pipeline.h, dedup.h, payload_ack.h,
-# payload_multipart.h, payload_control.h).
+# payload_multipart.h, payload_control.h) and for the checks of crypto
+# backend results (composite.h, transport_code.h, wire.h, payload_chan_enc.h,
+# payload_txt_msg.h, identity.h, crypto_null.h).
 #
 #   tests/meshcore/mutation_check.py <scratch dir> [path to the meshy tree]
 #
@@ -12,14 +14,16 @@
 # when a test fails or the code no longer compiles (a static_assert).  It
 # prints one line per mutation and a list of survivors.
 #
-# Expected on 0.9.0: 73
-# mutations; 70 caught by a failing test; 2 caught at compile time by a
+# Expected on 0.9.1: 119
+# mutations (73 on the pipeline, 46 on the fail-closed crypto checks); 116
+# caught by a failing test; 2 caught at compile time by a
 # static_assert in the tests (printed as "does not compile", and listed on
 # the final "survivors" line with "(no compile)" after their name: those
 # two ARE caught); 1 real survivor, "drr: no self_pk null guard", which is
 # equivalent (path_match_first rejects a null key itself, so removing the
 # guard changes nothing).  Any other name on the survivors line is a rule
-# no test protects: add the test.
+# no test protects: add the test.  The exit status says the same: 0 only
+# when nothing but the equivalent mutation survived.
 #
 # A mutation whose search text no longer matches the source is reported as
 # a pattern failure: update the mutation when you change that code, and add
@@ -123,7 +127,64 @@ MUT = [
  ('ctl: since w/o has_since', C, "    if (!req.has_since && req.since != 0) return Status::InvalidArgument;\n", ""),
 ]
 
-TESTS = ['test_pipeline', 'test_routing', 'test_payload_multipart', 'test_payload_control', 'test_payload_keepalive']
+# ---- Fail-closed crypto (0.9.1): every check of a backend result ----------
+#
+# Each of these puts back one way of carrying on after the crypto backend
+# said no.  test_backend_failure must catch every one.
+K, T, W, CH, TX, I, NB = (inc + 'composite.h', inc + 'transport_code.h', inc + 'wire.h',
+                          inc + 'payload_chan_enc.h', inc + 'payload_txt_msg.h', inc + 'identity.h',
+                          inc + 'crypto_null.h')
+MUT += [
+ ('fc: ecb full block failure ignored', K, "        if (!ok) return false;\n        off += 16;", "        off += 16;"),
+ ('fc: ecb tail block failure ignored', K, "        secure_zero(padded, sizeof padded);\n        if (!ok) return false;\n", "        secure_zero(padded, sizeof padded);\n"),
+ ('fc: encrypt carries on after a failure', K, "    if (!ok) {\n        secure_zero(full_mac, sizeof full_mac);\n        secure_zero(out_ciphertext.data, need);", "    if (false) {\n        secure_zero(full_mac, sizeof full_mac);\n        secure_zero(out_ciphertext.data, need);"),
+ ('fc: encrypt leaves ciphertext behind', K, "        secure_zero(full_mac, sizeof full_mac);\n        secure_zero(out_ciphertext.data, need);\n", "        secure_zero(full_mac, sizeof full_mac);\n"),
+ ('fc: encrypt leaves the tag as it was', K, "        out_mac[0] = 0;\n        out_mac[1] = 0;\n        return Status::BackendNotAvailable;", "        return Status::BackendNotAvailable;"),
+ ('fc: encrypt reports Ok after a failure', K, "        out_mac[0] = 0;\n        out_mac[1] = 0;\n        return Status::BackendNotAvailable;", "        out_mac[0] = 0;\n        out_mac[1] = 0;\n        return Status::Ok;"),
+ ('fc: decrypt compares a tag that was not computed', K, "    if (!be->hmac_sha256(secret_32, 32, ciphertext.data, ciphertext.size, full_mac)) {", "    if (!be->hmac_sha256(secret_32, 32, ciphertext.data, ciphertext.size, full_mac) && false) {"),
+ ('fc: decrypt calls a backend failure a forgery', K, "        secure_zero(full_mac, sizeof full_mac);\n        return Status::BackendNotAvailable;\n    }\n    const bool mac_ok", "        secure_zero(full_mac, sizeof full_mac);\n        return Status::MacMismatch;\n    }\n    const bool mac_ok"),
+ ('fc: decrypt block failure ignored', K, "                            /*encrypt=*/false)) {", "                            /*encrypt=*/false) && false) {"),
+ ('fc: decrypt leaves part of the plaintext', K, "        secure_zero(out_padded_plaintext.data, ciphertext.size);\n        return Status::BackendNotAvailable;", "        return Status::BackendNotAvailable;"),
+ ('fc: failed key agreement always blamed on the key', K, "    return be->sha256(kNothing, 0, digest) ? Status::KeyRejected\n                                           : Status::BackendNotAvailable;", "    return be->sha256(kNothing, 0, digest) ? Status::KeyRejected\n                                           : Status::KeyRejected;"),
+ ('fc: failed key agreement always blamed on the backend', K, "    return be->sha256(kNothing, 0, digest) ? Status::KeyRejected\n                                           : Status::BackendNotAvailable;", "    return be->sha256(kNothing, 0, digest) ? Status::BackendNotAvailable\n                                           : Status::BackendNotAvailable;"),
+ ('fc: transport key from a failed hash', T, "    if (!detail::current_backend()->sha256(scope_name.data, scope_name.size, digest)) {", "    if (!detail::current_backend()->sha256(scope_name.data, scope_name.size, digest) && false) {"),
+ ('fc: transport key not zeroed', T, "        std::memset(out_key, 0, kTransportKeySize);\n        return Status::BackendNotAvailable;", "        return Status::BackendNotAvailable;"),
+ ('fc: transport key failure reported Ok', T, "        std::memset(out_key, 0, kTransportKeySize);\n        return Status::BackendNotAvailable;", "        std::memset(out_key, 0, kTransportKeySize);\n        return Status::Ok;"),
+ ('fc: transport code from a failed HMAC', T, "            mac)) {\n        return kTransportCodeReservedLow;\n    }", "            mac) && false) {\n        return kTransportCodeReservedLow;\n    }"),
+ ('fc: packet hash from a failed hash', W, "    if (!detail::current_backend()->sha256(buf, n, digest)) {", "    if (!detail::current_backend()->sha256(buf, n, digest) && false) {"),
+ ('fc: packet hash failure reported Ok', W, "        return Status::BackendNotAvailable;     // `out` is already zero", "        return Status::Ok;"),
+ ('fc: channel hash from a failed hash', CH, "    if (!detail::current_backend()->sha256(psk.data, psk.size, digest)) {", "    if (!detail::current_backend()->sha256(psk.data, psk.size, digest) && false) {"),
+ ('fc: channel hash failure reported Ok', CH, "        secure_zero(digest, sizeof digest);\n        return Status::BackendNotAvailable;", "        secure_zero(digest, sizeof digest);\n        return Status::Ok;"),
+ ('fc: plain CRC from a failed hash', TX, "    std::memcpy(buf + off, sender_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);", "    std::memcpy(buf + off, sender_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    detail::take_first_4(digest, out);"),
+ ('fc: plain CRC failure reported Ok', TX, "    std::memcpy(buf + off, sender_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return hashed ? Status::Ok : Status::BackendNotAvailable;", "    std::memcpy(buf + off, sender_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return Status::Ok;"),
+ ('fc: signed CRC from a failed hash', TX, "    std::memcpy(buf + off, receiver_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);", "    std::memcpy(buf + off, receiver_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    detail::take_first_4(digest, out);"),
+ ('fc: signed CRC failure reported Ok', TX, "    std::memcpy(buf + off, receiver_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return hashed ? Status::Ok : Status::BackendNotAvailable;", "    std::memcpy(buf + off, receiver_pk, 32);\n    off += 32;\n\n    std::uint8_t digest[32];\n    const bool hashed = detail::current_backend()->sha256(buf, off, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return Status::Ok;"),
+ ('fc: keepalive CRC from a failed hash', TX, "    const bool hashed = detail::current_backend()->sha256(buf, sizeof buf, digest);\n    if (hashed) detail::take_first_4(digest, out);", "    const bool hashed = detail::current_backend()->sha256(buf, sizeof buf, digest);\n    detail::take_first_4(digest, out);"),
+ ('fc: keepalive CRC failure reported Ok', TX, "    const bool hashed = detail::current_backend()->sha256(buf, sizeof buf, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return hashed ? Status::Ok : Status::BackendNotAvailable;", "    const bool hashed = detail::current_backend()->sha256(buf, sizeof buf, digest);\n    if (hashed) detail::take_first_4(digest, out);\n    secure_zero(buf, sizeof buf);\n    secure_zero(digest, sizeof digest);\n    return Status::Ok;"),
+ ('fc: identity from a random source that failed', I, "        if (!be->random_secure(out.seed, 32) ||\n            !be->ed25519_pubkey_from_seed(out.seed, out.pubkey)) {", "        (void)be->random_secure(out.seed, 32);\n        if (!be->ed25519_pubkey_from_seed(out.seed, out.pubkey)) {"),
+]
+# The NULL backend: each primitive must refuse, and (where it has an output)
+# must zero it.  Two mutations per primitive, built from its signature's
+# last line so every pattern is unique.
+for prim, tail, zero in [
+    ('sha256',                   "inline bool sha256(const std::uint8_t*, std::size_t, std::uint8_t out[32]) {\n",  "    zero_out(out, 32);\n"),
+    ('hmac_sha256',              "                        std::uint8_t out[32]) {\n",                               "    zero_out(out, 32);\n"),
+    ('aes128_ecb_encrypt',       "inline bool aes128_ecb_encrypt(const std::uint8_t[16],\n                               const std::uint8_t[16],\n                               std::uint8_t out[16]) {\n", "    zero_out(out, 16);\n"),
+    ('aes128_ecb_decrypt',       "inline bool aes128_ecb_decrypt(const std::uint8_t[16],\n                               const std::uint8_t[16],\n                               std::uint8_t out[16]) {\n", "    zero_out(out, 16);\n"),
+    ('ed25519_sign',             "                         std::uint8_t sig[64]) {\n",                              "    zero_out(sig, 64);\n"),
+    ('ed25519_verify',           "                           const std::uint8_t*, std::size_t) {\n",                None),
+    ('ed25519_pubkey_from_seed', "                                     std::uint8_t pubkey[32]) {\n",               "    zero_out(pubkey, 32);\n"),
+    ('x25519_ecdh_from_ed25519', "                                     std::uint8_t shared_secret[32]) {\n",        "    zero_out(shared_secret, 32);\n"),
+    ('random_secure',            "inline bool random_secure(std::uint8_t* out, std::size_t n) {\n",                 "    zero_out(out, n);\n"),
+    ('random_fast',              "inline bool random_fast(std::uint8_t* out, std::size_t n) {\n",                   "    zero_out(out, n);\n"),
+]:
+    body = (zero or "") + "    return false;\n"
+    MUT.append((f'null: {prim} claims success', NB, tail + body, tail + (zero or "") + "    return true;\n"))
+    if zero:
+        MUT.append((f'null: {prim} leaves its output', NB, tail + body, tail + "    return false;\n"))
+
+TESTS = ['test_pipeline', 'test_routing', 'test_payload_multipart', 'test_payload_control', 'test_payload_keepalive',
+         'test_backend_failure']
 
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -171,3 +232,17 @@ for name, rel, old, new in MUT:
     finally:
         open(path, 'w').write(orig)
 print('\nsurvivors:', survivors if survivors else 'none', f'({len(MUT)} mutations)')
+
+# Exit status.  A mutation stopped by the compiler is caught.  One mutation
+# is known to change nothing (see the header); it must survive, and if it
+# stops surviving this list is out of date.  Anything else that survives, and
+# any pattern that no longer matches, fails the run.
+EQUIVALENT = {'drr: no self_pk null guard'}
+real = [s for s in survivors if not s.endswith(' (no compile)')]
+unexpected = sorted(s for s in real if s not in EQUIVALENT)
+now_caught = sorted(s for s in EQUIVALENT if s not in real)
+if unexpected:
+    print('NOT CAUGHT:', unexpected)
+if now_caught:
+    print('listed as equivalent but caught now (update EQUIVALENT):', now_caught)
+sys.exit(1 if unexpected or now_caught else 0)

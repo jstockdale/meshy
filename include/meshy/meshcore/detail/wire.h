@@ -555,7 +555,9 @@ inline Status encode_frame(const Frame& frame,
 // whose payload_type does not fit the 4-bit header field, or whose
 // payload span is a null pointer with a non-zero size (InvalidArgument)
 // is refused, with `out` zeroed, instead of being hashed into a
-// fixed-size stack buffer it would overflow.
+// fixed-size stack buffer it would overflow.  Status::BackendNotAvailable,
+// also with `out` zeroed, means the crypto backend could not hash: the
+// frame has no hash, so do not feed the zeros to a seen-table.
 inline Status packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
     if (out == nullptr) return Status::InvalidArgument;
     std::memset(out, 0, 8);
@@ -580,7 +582,9 @@ inline Status packet_hash(const Frame& frame, std::uint8_t out[8]) noexcept {
     }
 
     std::uint8_t digest[32];
-    detail::current_backend()->sha256(buf, n, digest);
+    if (!detail::current_backend()->sha256(buf, n, digest)) {
+        return Status::BackendNotAvailable;     // `out` is already zero
+    }
 
     std::memcpy(out, digest, 8);
     return Status::Ok;
