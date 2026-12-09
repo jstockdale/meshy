@@ -565,6 +565,19 @@ in (`meshy::meshcore`, `meshy::kestrel`). For Kestrel v1 wire and crypto
 specifications see <https://github.com/kitchensinklabs/kestrel>
 (RFC-0001..RFC-0006).
 
+### `kestrel/kestrel.h` (API notes)
+
+Key signatures and state-lifetime contracts on the `meshy::kestrel` side:
+
+| Symbol | Notes |
+|---|---|
+| `build_relay(inbound, my_relay_id, next_hop, add_transit_flags, out, out_len, max_mtu = kMaxLoraFrameLen)` | Rejects `kTransitViaBridge` when `ok_to_bridge` is unset (Axiom G3). `max_mtu` defaults to `kMaxLoraFrameLen` (255); pass `kMaxBleFrameLen` (512) when relaying BLE piconet frames. |
+| `verify_link_probe(frame, ks, hdr_out, role_out)` (mutable `KeyStore&`) | Preferred overload. Verifies the Ed25519 signature and enforces strict monotonic `(epoch, seq)` freshness against `PeerRecord::last_link_epoch` / `last_link_seq`, returning `Status::ReplayOrMissingKey` on replay. A `const KeyStore&` overload remains for stateless signature checks. |
+| `PeerRecord::last_link_epoch`, `PeerRecord::last_link_seq` | Per-peer `LINK_CONTROL` replay watermark updated by the mutable `verify_link_probe` overload. Carried over when an observed peer is promoted via `pin_peer` and zeroed on FIFO eviction. `restore_pinned` restores beacon counters only; link-probe replay state does not survive a restart unless persisted separately by the caller. |
+| `NoiseHandshake::write_msg1(...)` | Single-use phase guard (`Phase::Ready` -> `Phase::Msg1Done`). Calling `write_msg1` a second time on the same handshake instance returns `Status::InvalidHandshakeState` to prevent nonce reuse. |
+| `NoiseHandshake::read_msg1(...)` / `read_msg2(...)` | Stage transcript and cipher updates into a candidate `SymmetricState` and commit only after AEAD verification succeeds; forged frames do not corrupt an in-flight handshake. |
+| `DmSession::verify_ack_receipt(...)` | Tracks inbound `(epoch, seq)` with a 64-bit sliding replay bitmap and rejects replayed `ACK_RECEIPT` frames with `Status::ReplayOrMissingKey`. Preserves `prev_dh_priv_` / `prev_root_key_` so crossing DH ratchets still reconcile if an ACK arrives before the peer's stepped frame. |
+
 ---
 
 ## What's not exposed

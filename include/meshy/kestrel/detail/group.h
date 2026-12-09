@@ -135,7 +135,7 @@ inline Status check_group_allowed_port(const_byte_span cbor_payload) noexcept {
         return Status::CborUnsupportedType;
     }
     const std::uint8_t ai = static_cast<std::uint8_t>(head & 0x1Fu);
-    if (ai == 0u) return Status::CborUnsupportedType; // Security (FIND-13): reject empty map
+    if (ai == 0u) return Status::CborUnsupportedType; // Reject empty CBOR payload map.
     std::size_t map_hdr_len = 0;
     if (ai <= 23u)      map_hdr_len = 1u;
     else if (ai == 24u) map_hdr_len = 2u;

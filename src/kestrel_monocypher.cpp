@@ -166,7 +166,7 @@ bool monocypher_random_secure(std::uint8_t* out, std::size_t n) noexcept {
     if (n == 0u) return true;
     if (out == nullptr) return false;
 #if defined(ESP_PLATFORM)
-    // NOTE (FIND-04): On ESP-IDF builds without Wi-Fi or Bluetooth RF active, callers MUST
+    // NOTE: On ESP-IDF builds without Wi-Fi or Bluetooth RF active, callers MUST
     // invoke `bootloader_random_enable()` during startup so `esp_fill_random()` draws true
     // SAR ADC hardware entropy rather than PRNG output.
     esp_fill_random(out, n);

@@ -83,11 +83,9 @@ struct GatewayEnvelope {
 
 inline Status validate_net_tag(const std::uint8_t* b, std::size_t n) noexcept {
     if (b == nullptr || n == 0u || n > kMaxNetTagLen) return Status::GatewayInvalidNetTag;
+    // RFC-0006 §4.3: 1..16 printable ASCII bytes (0x21..=0x7E).
     for (std::size_t i = 0; i < n; ++i) {
-        const std::uint8_t c = b[i];
-        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
-        if (!ok) return Status::GatewayInvalidNetTag;
+        if (b[i] < 0x21u || b[i] > 0x7Eu) return Status::GatewayInvalidNetTag;
     }
     return Status::Ok;
 }
@@ -103,7 +101,7 @@ inline Status validate_origin_label(const std::uint8_t* b, std::size_t n) noexce
 }
 
 inline Status validate_gateway_envelope(const GatewayEnvelope& env) noexcept {
-    // Security (FIND-13): validate enum ranges explicitly before switching/encoding.
+    // Validate enum ranges explicitly before switching or encoding.
     const std::uint8_t dir_u8  = static_cast<std::uint8_t>(env.dir);
     const std::uint8_t tier_u8 = static_cast<std::uint8_t>(env.trust_tier);
     const std::uint8_t kind_u8 = static_cast<std::uint8_t>(env.payload_kind);
