@@ -12,7 +12,9 @@ edited) and writes, as C++ arrays:
     "public" test channel key from the pack's fixtures, which the frames the
     firmware builds itself are made with.
 
-These are published test keys for made-up nodes. They are not anyone's keys.
+The identities are published test keys for made-up nodes; they are nobody's.
+The channel key is the public channel's, which every user of the protocol
+has. The receive-only build also tries it on the group messages it hears.
 """
 import json
 import sys

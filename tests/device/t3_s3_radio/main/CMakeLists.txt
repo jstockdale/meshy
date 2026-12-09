@@ -15,6 +15,21 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SYNTH_PACK}"
                  "${CMAKE_CURRENT_LIST_DIR}/../make_frames.py")
+
+    # The Kestrel side's start-up checks compare the device with the Kestrel
+    # specification's own vector packs, the same way.
+    set(KS_VECTORS "${MESHY_REPO}/tests/kestrel/vectors")
+    set(KS_KAT_INC "${CMAKE_BINARY_DIR}/generated/kestrel_kat.inc")
+    execute_process(COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/../make_kestrel_kat.py"
+                            "${KS_VECTORS}/03_identity_beacons.json" "${KS_VECTORS}/04_noise_ik_and_ratchet.json"
+                            "${KS_VECTORS}/05_sender_key_groups.json" "${KS_KAT_INC}"
+                    RESULT_VARIABLE ks_rc)
+    if(NOT ks_rc EQUAL 0)
+        message(FATAL_ERROR "could not generate the Kestrel known answers from ${KS_VECTORS}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 "${KS_VECTORS}/03_identity_beacons.json" "${KS_VECTORS}/04_noise_ik_and_ratchet.json"
+                 "${KS_VECTORS}/05_sender_key_groups.json" "${CMAKE_CURRENT_LIST_DIR}/../make_kestrel_kat.py")
 endif()
 
 idf_component_register(SRCS "main.cpp"

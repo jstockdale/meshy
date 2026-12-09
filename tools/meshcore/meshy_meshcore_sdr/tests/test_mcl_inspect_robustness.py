@@ -34,6 +34,8 @@ def _hostile_lines(rng):
         "frame " + "x" * 65 + " 1100", "frame bad/id 1100", "frame a " + "11" * 600,
         "x" * 10000, "\x00\x01\x02", "frame a 11\x0000", "\xff\xfe", "version extra",
         "reset", "unknown " + SEED_HEX, "contact c " + "00" * 31, "scopename n " + "aa" * 70,
+        "channel_public", "channel_public p", "channel_public a b", "channel_public bad/name",
+        "channel_public " + "n" * 65, "channel_public " + PSK_HEX + " " + PSK_HEX,
         "   ", "# comment " + SEED_HEX, "\t\tframe\tt\t1100\r",
     ]
     # Every header byte with random tails, and structured near-misses.

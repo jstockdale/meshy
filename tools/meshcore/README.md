@@ -579,6 +579,7 @@ directly:
 
 ```
 channel   NAME PSK_HEX              16- or 32-byte channel PSK
+channel_public [NAME]               the public channel's key, built in (NAME defaults to #Public)
 identity  NAME SEED_HEX [PUB_HEX]   own Ed25519 seed; PUB_HEX only needed without Ed25519 (mbedTLS)
 contact   NAME PUBKEY_HEX           known peer public key
 scope     NAME KEY_HEX              16-byte transport key
@@ -591,6 +592,13 @@ quit
 
 Blank lines and `#` comments produce no output. Malformed input gets
 `{"type":"error",...}` and the program carries on.
+
+`channel_public` registers the one key the tool carries: the public
+channel's, which everyone who uses the protocol has and which hashes to
+0x11. It is the `public` fixture channel of the specification author's
+synthetic pack, and a test holds the built-in bytes to the pack. Anything
+decrypted with it is still other people's conversation: the rule about
+captures applies, and `listen --no-plaintext` keeps it out of the output.
 
 Hex arguments are never echoed. With mbedTLS, a public key passed with
 `identity` is not echoed either, because it cannot be checked against the

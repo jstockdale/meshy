@@ -276,6 +276,50 @@ def test_wrong_expectation_is_detected(decoded, synth_pack):
     assert not ok
 
 
+def test_channel_public_is_the_packs_public_channel(synth_pack, mc_inspect_bin):
+    """`channel_public` registers a key that is built into the tool.  It must be
+    the public channel of the specification's pack and nothing else: the same
+    hash byte, and the same reading of every frame in the pack as a tool that
+    was given that key in the ordinary way.  The expected values are the
+    pack's; none is typed here."""
+    pub = synth_pack["fixtures"]["channels"]["public"]
+    mine = [v for v in _frames(synth_pack) if v.get("channel_psk_hex") == pub["psk_hex"]]
+    other = [v for v in _frames(synth_pack) if v.get("channel_psk_hex") not in (None, pub["psk_hex"])]
+    assert len(mine) == 2 and other, "the pack no longer has frames on both a public and another channel"
+
+    given = KeySet()
+    given.channels.append(("pub", bytes.fromhex(pub["psk_hex"])))
+    with McInspect(mc_inspect_bin, given) as a, McInspect(mc_inspect_bin) as b:
+        r = b._request("channel_public pub")
+        assert r["type"] == "config" and r["ok"] is True
+        assert r["channel_hash"] == pub["channel_hash_hex"] == a.channel_hashes()["pub"]
+        assert r["psk_len"] == pub["psk_len"]
+        assert pub["psk_hex"] not in json.dumps(r).lower()          # a key is never echoed
+        for v in _frames(synth_pack):
+            a.reset()
+            b.reset()
+            raw = bytes.fromhex(v["raw_frame_hex"])
+            ra, rb = a.frame("v", raw), b.frame("v", raw)
+            assert ra == rb, v["label"]
+            if v in mine:
+                assert rb["payload"]["decrypted"] is True and rb["payload"]["channel"] == "pub", v["label"]
+            if v in other:
+                assert rb["payload"]["decrypted"] is False, v["label"]
+        text = [v for v in mine if "body" in v["ground_truth"]["chan_enc"]["plaintext"]]
+        assert text, "the pack no longer has a text message on the public channel"
+        for v in text:
+            b.reset()
+            got = b.frame("v", bytes.fromhex(v["raw_frame_hex"]))["payload"]["plaintext"]
+            want = v["ground_truth"]["chan_enc"]["plaintext"]
+            assert (got["body"], got["timestamp"], got["txt_type"]) == \
+                   (want["body"], want["timestamp"], want["txt_type"]), v["label"]
+
+    with McInspect(mc_inspect_bin) as c:
+        assert c._request("channel_public")["name"] == "#Public"     # the default name
+        assert c._request("channel_public a b")["type"] == "error"
+        assert c._request("channel_public bad/name")["type"] == "error"
+
+
 def test_keepalive_on_air_frame(keepalive_pack, mc_inspect_bin):
     vecs = [v for v in keepalive_pack["vectors"] if "full_frame_on_wire" in v]
     assert len(vecs) == 1

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// Two-protocol radio test firmware for the LilyGO T3-S3 (ESP32-S3 + SX1262).
-// It tunes the radio to a MeshCore or a Meshtastic setting, chosen from the
-// console, and hands every received frame to the side of meshy that
-// meshy::identify names from the radio's sync word. This is a test tool, not
-// part of the library: meshy has no radio driver.
+// Radio test firmware for the LilyGO T3-S3 (ESP32-S3 + SX1262), for all three
+// protocol sides. It tunes the radio to a MeshCore, a Meshtastic or a Kestrel
+// setting, chosen from the console, and hands every received frame to the
+// side of meshy that meshy::identify names from the radio's sync word. This
+// is a test tool, not part of the library: meshy has no radio driver.
 //
 // Receive only by default. The firmware can put the radio into transmit only
 // when built with -DMESHY_DEVICE_ALLOW_TX=1, and then only:
@@ -37,6 +37,10 @@
 //   Meshtastic tunings "RX" and "MESH" lines in the format of
 //                      ../t_display_p4_radio, so tools/replay and
 //                      tools/analyze.py work on a capture
+//   Kestrel tuning     the same JSON line per good frame, and a "# KS" line
+//                      with the header fields; a beacon also has its
+//                      signature checked. Receive only: nothing here sends
+//                      a Kestrel frame.
 //   everything else    lines beginning "# "
 //
 // A capture of a live network holds other people's traffic. Never commit one.
@@ -82,9 +86,14 @@
 // code that could send the frames.
 #include "test_frames.inc"
 
+// Seeds, frames and expected values from the Kestrel specification's vector
+// packs, generated at build time (make_kestrel_kat.py). Data only.
+#include "kestrel_kat.inc"
+
 namespace {
 
 namespace mc = meshy::meshcore;
+namespace ks = meshy::kestrel;
 
 // ---------------- Tunings ----------------
 struct Tuning {
@@ -108,6 +117,9 @@ struct Tuning {
 //
 // Meshtastic: the US default channels of two presets, filled in at start-up
 // from MeshSession::radioConfig().
+//
+// Kestrel: the radio profile RFC-0002 gives, as the Kestrel side's radio.h
+// has it. For listening only.
 Tuning g_tunings[] = {
     { '1', "mc-offnet-921",   meshy::Protocol::MeshCore,   921000000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, true  },
     { '2', "mc-us-ca",        meshy::Protocol::MeshCore,   910525000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, false },
@@ -115,6 +127,8 @@ Tuning g_tunings[] = {
                                                            mc::kDefaultCodingRate, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, false },
     { 'm', "mt-mediumfast",   meshy::Protocol::Meshtastic, 0, 0, 0, 0, 0, 0, false },
     { 'l', "mt-longfast",     meshy::Protocol::Meshtastic, 0, 0, 0, 0, 0, 0, false },
+    { 'k', "ks-default",      meshy::Protocol::Kestrel,    ks::kDefaultFrequencyHz, ks::kDefaultBandwidthHz, ks::kDefaultSpreadingFactor,
+                                                           ks::kDefaultCodingRate, ks::kLoRaPreambleSymbols, ks::kLoRaSyncWord, false },
 };
 constexpr int kTuningCount = sizeof(g_tunings) / sizeof(g_tunings[0]);
 
@@ -198,6 +212,8 @@ bool writeBuffer(const uint8_t* data, size_t n) {
 
 struct RadioState { bool tcxo = false; char version[17] = {0}; };
 RadioState g_radio;
+bool g_dcdc = true;                     // SetRegulatorMode: DC-DC at start-up; key g switches
+bool g_log_every_restart = false;       // key x: print every receiver restart, not only the first five
 
 bool boardInit() {
     gpio_config_t in = {};
@@ -261,15 +277,18 @@ bool radioInit() {
 
 // ---------------- Receiver watchdog ----------------
 //
-// Left alone in continuous receive on a busy band, this radio goes deaf.
-// Between one reading and the next, 5 ms apart, GetRssiInst steps up by
-// about 15 dB (-92 to -77 dBm at 62.5 kHz on this board) and stays there,
-// with no interrupt pending and the chip still reporting receive mode, and
-// from then on only strong frames get through. Here it happens every few
-// seconds. Sending SetRx again changes nothing; SetStandby and then SetRx
-// puts it right at once. Before this watchdog the board heard 4 frames in
-// an hour on a network that gives it several a minute. docs/VALIDATION.md
-// has the measurements.
+// Left alone in continuous receive near another transmitter, this radio
+// goes deaf. Between one reading and the next, 5 ms apart, GetRssiInst
+// steps up by about 15 dB (-92 to -77 dBm at 62.5 kHz on this board) and
+// stays there, with no interrupt pending and the chip still reporting
+// receive mode, and from then on only strong frames get through. What sets
+// it off is a node a few metres away transmitting on another frequency,
+// megahertz from this one: nearly every such transmission does it, and the
+// floor stays up after the transmission has ended. Where this board sits
+// that is every few seconds. Sending SetRx again changes nothing;
+// SetStandby and then SetRx puts it right at once. Before this watchdog the
+// board heard 4 frames in an hour on a network that gives it several a
+// minute. docs/VALIDATION.md has the measurements.
 //
 // The data sheet does not describe this. The nearest it comes is section
 // 13.4.9: in LoRa mode the modem locks as soon as it detects a LoRa symbol,
@@ -312,6 +331,7 @@ void watchNewTuning() {
     g_watch = fresh;
 }
 
+#if MESHY_DEVICE_CAN_TRANSMIT
 // Clear in-progress block / preamble accumulators while preserving the learned
 // quiet noise-floor baseline (used when returning to RX right after a TX).
 void watchResetTransient() {
@@ -320,6 +340,7 @@ void watchResetTransient() {
     g_watch.deaf_start_blocks = 0;
     g_watch.preamble_ms = 0;
 }
+#endif
 
 // Time on the air of the longest frame (255 bytes) on this tuning, with a
 // quarter added. Data sheet 6.1.4, explicit header, CRC on.
@@ -335,7 +356,7 @@ uint32_t maxAirtimeMs(const Tuning& t) {
 
 // Standby, then receive again.
 void restartReceive(const char* why, float level, bool print) {
-    if (print) {
+    if (print || g_log_every_restart) {
         std::printf("# RXRESTART t=%" PRIu32 " reason=%s level=%.1f baseline=%.1f\n", nowMs(), why, (double)level, (double)g_watch.baseline);
     }
     clearIrq(0xFFFF);
@@ -850,19 +871,159 @@ void knownAnswers() {
     std::printf("# KAT summary: %d ok, %d failed\n", pass, fail);
 }
 
+// ---------------- The Kestrel side on this device ----------------
+//
+// Every expected value below is the Kestrel specification's, out of its
+// vector packs: the device derives, verifies, builds and decrypts, and the
+// result is compared with what the specification says it must be. This is
+// the Monocypher backend, the one the ESP-IDF component uses. Nothing is
+// transmitted.
+void kestrelKnownAnswers() {
+    int pass = 0, fail = 0;
+    auto check = [&](const char* what, bool ok) { ok ? ++pass : ++fail; std::printf("# KAT kestrel %-46s %s\n", what, ok ? "ok" : "FAIL"); };
+    auto span  = [](const uint8_t* p, size_t n) { return ks::const_byte_span{ p, n }; };
+    const UBaseType_t stack_before = uxTaskGetStackHighWaterMark(nullptr);
+
+    // Identities: an Ed25519 and an X25519 key pair from separate seeds, and
+    // the node id the signing key gives.
+    ks::NodeIdentity alice, bob;
+    int64_t u0 = esp_timer_get_time();
+    bool ok = ks::NodeIdentity::from_seeds(kKsAliceEdSeed, kKsAliceXSeed, alice) == ks::Status::Ok;
+    int64_t u1 = esp_timer_get_time();
+    check("identity 1: keys and node id from its seeds",
+          ok && sameBytes(alice.ed_pub, kKsAliceEdPub, 32) && sameBytes(alice.x_pub, kKsAliceXPub, 32) && sameBytes(alice.node_id, kKsAliceNodeId, 8));
+    ok = ks::NodeIdentity::from_seeds(kKsBobEdSeed, kKsBobXSeed, bob) == ks::Status::Ok;
+    check("identity 2: keys and node id from its seeds",
+          ok && sameBytes(bob.ed_pub, kKsBobEdPub, 32) && sameBytes(bob.x_pub, kKsBobXPub, 32) && sameBytes(bob.node_id, kKsBobNodeId, 8));
+    check("one seed for both key pairs is refused",
+          ks::NodeIdentity::from_seeds(kKsAliceEdSeed, kKsAliceEdSeed, bob) == ks::Status::KeyReuseForbidden);
+    ks::NodeIdentity::from_seeds(kKsBobEdSeed, kKsBobXSeed, bob);
+
+    // Beacons: verify the specification's, build the same one here, and
+    // refuse its three invalid ones.
+    ks::VerifiedBeacon vb;
+    int64_t u2 = esp_timer_get_time();
+    ks::Status vs = ks::verify_beacon(span(kKsBeaconValid, sizeof kKsBeaconValid), vb);
+    int64_t u3 = esp_timer_get_time();
+    check("the specification's beacon verifies", vs == ks::Status::Ok && sameBytes(vb.header.src_id, kKsAliceNodeId, 8) && sameBytes(vb.ed_pub, kKsAliceEdPub, 32));
+    uint8_t frame[ks::kMaxLoraFrameLen];
+    size_t  frame_len = 0;
+    int64_t u4 = esp_timer_get_time();
+    ks::Status bs = vs == ks::Status::Ok
+        ? ks::build_beacon(alice, vb.header.epoch, vb.header.seq, vb.meta_cbor, vb.header.hop_start, vb.header.ok_to_bridge,
+                           ks::byte_span{ frame, sizeof frame }, &frame_len)
+        : ks::Status::InvalidArgument;
+    int64_t u5 = esp_timer_get_time();
+    check("the beacon built here is that beacon, byte for byte",
+          bs == ks::Status::Ok && frame_len == sizeof kKsBeaconValid && sameBytes(frame, kKsBeaconValid, frame_len));
+    bool refused = true;
+    for (const KsBadBeacon& b : kKsBadBeacons) {
+        ks::VerifiedBeacon scratch;
+        ks::Status s = ks::verify_beacon(span(b.bytes, b.len), scratch);
+        if (s == ks::Status::Ok) { refused = false; std::printf("# KAT kestrel   accepted the invalid beacon '%s'\n", b.name); }
+    }
+    check("its three invalid beacons are refused", refused);
+
+    // The Noise_IK handshake, with the specification's ephemeral keys: read
+    // its two messages, write the same two, and compare what both sides end
+    // up with.
+    ks::NoiseHandshake ha, hb;
+    ks::DmSession sess_a, sess_b;
+    uint8_t p1[64], p2[64];
+    size_t  n1 = 0, n2 = 0;
+    int64_t u6 = esp_timer_get_time();
+    ok = ha.init(alice, bob.node_id, bob.ed_pub, bob.x_pub, true, kKsEphemeralAlice) == ks::Status::Ok
+      && hb.init(bob, alice.node_id, alice.ed_pub, alice.x_pub, false, kKsEphemeralBob) == ks::Status::Ok
+      && hb.read_msg1(span(kKsMsg1, sizeof kKsMsg1), ks::byte_span{ p1, sizeof p1 }, &n1) == ks::Status::Ok
+      && ha.write_msg1(span(p1, n1), ks::byte_span{ frame, sizeof frame }, &frame_len) == ks::Status::Ok
+      && frame_len == sizeof kKsMsg1 && sameBytes(frame, kKsMsg1, frame_len);
+    check("Noise_IK message 1: read, and written byte for byte", ok);
+    ok = ok && ha.read_msg2(span(kKsMsg2, sizeof kKsMsg2), ks::byte_span{ p2, sizeof p2 }, &n2, sess_a) == ks::Status::Ok
+            && hb.write_msg2(span(p2, n2), ks::byte_span{ frame, sizeof frame }, &frame_len, sess_b) == ks::Status::Ok
+            && frame_len == sizeof kKsMsg2 && sameBytes(frame, kKsMsg2, frame_len);
+    int64_t u7 = esp_timer_get_time();
+    check("Noise_IK message 2: read, and written byte for byte", ok);
+    check("both sides hold the specification's code and hash",
+          ok && sess_a.sas_code() == kKsSasCode && sess_b.sas_code() == kKsSasCode
+             && sameBytes(sess_a.handshake_hash(), kKsHandshakeHash, 32) && sameBytes(sess_b.handshake_hash(), kKsHandshakeHash, 32));
+
+    // Direct messages: decrypt the specification's three (the third steps
+    // the DH ratchet), refuse a replay, and encrypt the same three here.
+    struct Dm { const uint8_t* bytes; size_t len; uint8_t pt[64]; size_t pt_len; ks::FrameHeader hdr; ks::Status st; };
+    Dm dm[3] = { { kKsDm1, sizeof kKsDm1, {0}, 0, {}, ks::Status::InvalidArgument },
+                 { kKsDm2, sizeof kKsDm2, {0}, 0, {}, ks::Status::InvalidArgument },
+                 { kKsDm3, sizeof kKsDm3, {0}, 0, {}, ks::Status::InvalidArgument } };
+    int64_t u8 = esp_timer_get_time();
+    for (Dm& d : dm) d.st = sess_b.decrypt_dm(span(d.bytes, d.len), ks::byte_span{ d.pt, sizeof d.pt }, d.hdr, &d.pt_len);
+    int64_t u9 = esp_timer_get_time();
+    check("its three direct messages decrypt, the third across a DH step",
+          dm[0].st == ks::Status::Ok && dm[1].st == ks::Status::Ok && dm[2].st == ks::Status::Ok);
+    {
+        // The third message stepped the ratchet, so the first now belongs to a
+        // generation that is over, and the third to the current one.
+        uint8_t scratch[64]; size_t sl = 0; ks::FrameHeader h;
+        check("the first, offered again, is refused: its generation is over",
+              sess_b.decrypt_dm(span(kKsDm1, sizeof kKsDm1), ks::byte_span{ scratch, sizeof scratch }, h, &sl) == ks::Status::UnknownDhGeneration);
+        check("the third, offered again, is refused as a replay",
+              sess_b.decrypt_dm(span(kKsDm3, sizeof kKsDm3), ks::byte_span{ scratch, sizeof scratch }, h, &sl) == ks::Status::ReplayOrMissingKey);
+    }
+    bool same_out = dm[0].st == ks::Status::Ok && dm[1].st == ks::Status::Ok && dm[2].st == ks::Status::Ok;
+    for (int i = 0; i < 3 && same_out; ++i) {
+        const Dm& d = dm[i];
+        ks::Status es = sess_a.encrypt_dm(d.hdr.epoch, d.hdr.seq, span(d.pt, d.pt_len), d.hdr.hop_start, d.hdr.want_ack, d.hdr.ok_to_bridge,
+                                          i == 2 ? kKsRatchetKeyAlice2 : nullptr, ks::byte_span{ frame, sizeof frame }, &frame_len);
+        same_out = es == ks::Status::Ok && frame_len == d.len && sameBytes(frame, d.bytes, frame_len);
+    }
+    check("the same three, encrypted here, are its bytes", same_out);
+    ks::VerifiedAck ack;
+    check("its ACK receipt verifies, for the message it names",
+          sess_a.verify_ack_receipt(span(kKsAck, sizeof kKsAck), ack) == ks::Status::Ok && ack.acked_seq == kKsAckedSeq);
+
+    // Groups: a signed sender-key frame and a forgery by another member,
+    // then a symmetric-group frame.
+    ks::KeyStore<4, 4> peers;
+    bool pinned = peers.pin_peer(alice.node_id, alice.ed_pub, alice.x_pub) == ks::KeyStoreStatus::Ok
+               && peers.pin_peer(bob.node_id, bob.ed_pub, bob.x_pub) == ks::KeyStoreStatus::Ok;
+    ks::GroupChannel<4> ga, gb;
+    ks::DecryptedGroupFrame res;
+    uint8_t gpt[128];
+    ok = pinned && ga.init(kKsGroupId, ks::GroupMode::SignedSenderKeys) == ks::Status::Ok
+                && sameBytes(ga.group_tag(), kKsGroupTag, 4)
+                && ga.set_sender_chain(alice.node_id, kKsAliceChain) == ks::Status::Ok;
+    check("group Mode A: a frame forged by another member is refused",
+          ok && ga.decrypt_group(span(kKsModeAForged, sizeof kKsModeAForged), peers, ks::byte_span{ gpt, sizeof gpt }, res) == ks::Status::InvalidSignature);
+    check("group Mode A: the specification's frame decrypts, signed",
+          ok && ga.decrypt_group(span(kKsModeAFrame, sizeof kKsModeAFrame), peers, ks::byte_span{ gpt, sizeof gpt }, res) == ks::Status::Ok
+             && res.individually_signed);
+    ok = gb.init(kKsOtherGroupId, ks::GroupMode::SymmetricGroup, kKsSymSecret) == ks::Status::Ok;
+    check("group Mode B: the specification's frame decrypts",
+          ok && gb.decrypt_group(span(kKsModeBFrame, sizeof kKsModeBFrame), peers, ks::byte_span{ gpt, sizeof gpt }, res) == ks::Status::Ok
+             && !res.individually_signed);
+    check("group Mode B: the same frame again is refused",
+          ok && gb.decrypt_group(span(kKsModeBFrame, sizeof kKsModeBFrame), peers, ks::byte_span{ gpt, sizeof gpt }, res) == ks::Status::ReplayOrMissingKey);
+    ks::secure_zero(gpt, sizeof gpt);
+
+    const UBaseType_t stack_after = uxTaskGetStackHighWaterMark(nullptr);
+    std::printf("# KAT kestrel timing on this device: identity %" PRId64 " us, beacon verify %" PRId64 " us, beacon build %" PRId64
+                " us, handshake (4 messages, both sides) %" PRId64 " us, 3 direct messages decrypted %" PRId64 " us\n",
+                u1 - u0, u3 - u2, u5 - u4, u7 - u6, u9 - u8);
+    std::printf("# KAT kestrel stack: %u bytes deeper than anything before it on this task\n",
+                (unsigned)((stack_before > stack_after) ? (stack_before - stack_after) * sizeof(StackType_t) : 0));
+    std::printf("# KAT kestrel summary: %d ok, %d failed\n", pass, fail);
+}
+
 MeshSession  g_session;
 MeshRxResult g_rx;
 uint8_t      g_frame[256];
 
-// Public user-documented default MeshCore "#Public" channel PSK (base64
-// "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept strictly in this
-// device test tool (never in the protocol library); see docs/meshcore/CORRECTIONS.md.
-// Used only to verify CHAN-ENC decryption metadata on live #Public GRP_TXT
-// frames — decrypted message text is immediately wiped and never logged.
-constexpr uint8_t kPublicChannelPsk[16] = {
-    0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
-    0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
-};
+// The public channel's key, for checking CHAN-ENC decryption against group
+// messages heard on a network. It is the "public" fixture channel of the
+// specification author's synthetic pack, which the build already turns into
+// kTestChannelPsk (test_frames.inc), so it is taken from there and not typed
+// in here. It is the key every user of the protocol has; it is kept in this
+// test tool and is not in the protocol library (see
+// docs/meshcore/CORRECTIONS.md). Only a status, a length and a timestamp are
+// logged: the decrypted text is wiped and never printed.
 uint8_t g_pub_secret[32] = {0};
 uint8_t g_pub_hash       = 0;
 bool    g_pub_ready      = false;
@@ -904,12 +1065,14 @@ extern "C" void app_main(void) {
 #if MESHY_DEVICE_ALLOW_NET_ADVERT && MESHY_DEVICE_ALLOW_TX
     std::printf("# also built with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm)\n", kTestTxDbm);
 #endif
-    std::printf("# meshy MeshCore support %d.%d.%d; Meshtastic sync word 0x%02x, MeshCore sync word 0x%02x\n",
+    std::printf("# meshy MeshCore support %d.%d.%d, Kestrel support %d.%d.%d; sync words: Meshtastic 0x%02x, MeshCore 0x%02x, Kestrel 0x%02x\n",
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
-                meshy::kSyncWordMeshtastic, meshy::kSyncWordMeshCore);
+                MESHY_KESTREL_VERSION_MAJOR, MESHY_KESTREL_VERSION_MINOR, MESHY_KESTREL_VERSION_PATCH,
+                meshy::kSyncWordMeshtastic, meshy::kSyncWordMeshCore, meshy::kSyncWordKestrel);
     knownAnswers();
+    kestrelKnownAnswers();
     {
-        mc::const_byte_span psk{ kPublicChannelPsk, sizeof(kPublicChannelPsk) };
+        mc::const_byte_span psk{ kTestChannelPsk, sizeof(kTestChannelPsk) };
         g_pub_ready = mc::channel_secret_from_psk(psk, g_pub_secret) == mc::Status::Ok
                    && mc::channel_hash_from_psk(psk, g_pub_hash) == mc::Status::Ok;
         std::printf("# PUBLIC_CH ready=%d hash=0x%02x (metadata-only decrypt check; text never logged)\n",
@@ -930,7 +1093,7 @@ extern "C" void app_main(void) {
     if (!radioListen(*tuning)) { std::printf("# TEST radio did not enter RX\n# === TEST ABORT ===\n"); return; }
     std::printf("# TEST ready. keys:");
     for (int i = 0; i < kTuningCount; ++i) std::printf(" %c=%s", g_tunings[i].key, g_tunings[i].name);
-    std::printf(", n noise floor, w receiver watchdog off/on, r start reception again");
+    std::printf(", n noise floor, w receiver watchdog off/on, r start reception again, g regulator dcdc/ldo, x log every restart");
 #if MESHY_DEVICE_ALLOW_TX
     std::printf(", v send the vector frames, b send the built frames");
 #endif
@@ -945,6 +1108,7 @@ extern "C" void app_main(void) {
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, mc_ok = 0, mc_bad = 0, mt_parsed = 0, mt_dec = 0, last_stat = nowMs();
     uint32_t adv_valid = 0, adv_not_valid = 0, grp_pub_ok = 0, grp_pub_fail = 0;
+    uint32_t ks_ok = 0, ks_bad = 0, ks_beacon_ok = 0, ks_beacon_bad = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
         if (ch == 'n') {
@@ -957,6 +1121,18 @@ extern "C" void app_main(void) {
             std::printf("# WATCHDOG %s\n", g_watch.on ? "on" : "off");
         } else if (ch == 'r') {
             restartReceive("key", rssiInst(), true);
+        } else if (ch == 'x') {
+            // Every restart with its time, for setting them beside something else's clock.
+            g_log_every_restart = !g_log_every_restart;
+            std::printf("# RXRESTART_LOG %s\n", g_log_every_restart ? "every" : "first_five");
+        } else if (ch == 'g') {
+            // The radio's own supply: its DC-DC converter (the start-up choice) or its
+            // LDO. For comparing how the receiver behaves on each (data sheet 13.1.4).
+            g_dcdc = !g_dcdc;
+            cmd({0x80, 0x00});                          // SetStandby(STDBY_RC)
+            cmd({0x96, (uint8_t)(g_dcdc ? 0x01 : 0x00)});
+            std::printf("# REGULATOR %s\n", g_dcdc ? "dcdc" : "ldo");
+            radioListen(*tuning);
 #if MESHY_DEVICE_ALLOW_TX
         } else if (ch == 'v') {
             sendVectorFrames(*tuning);
@@ -1091,6 +1267,32 @@ extern "C" void app_main(void) {
                         }
 #endif
                     },
+                    [&](meshy::KestrelBytes bytes) {
+                        std::printf("{\"n\":%" PRIu32 ",\"t_ms\":%" PRIu32 ",\"len\":%u,\"rssi_dbm\":%.1f,\"snr_db\":%.2f,\"tuning\":\"%s\",\"freq_hz\":%" PRIu32
+                                    ",\"bw_hz\":%" PRIu32 ",\"sf\":%u,\"raw_frame_hex\":\"", seq, t_ms, len, (double)rssi, (double)snr, tuning->name,
+                                    tuning->freq_hz, tuning->bw_hz, tuning->sf);
+                        printHex(g_frame, len);
+                        std::printf("\"}\n");
+                        ks::Frame f;
+                        ks::Status s = ks::decode_frame(bytes, f);
+                        if (s != ks::Status::Ok) {
+                            ++ks_bad;
+                            std::printf("# KS n=%" PRIu32 " not a Kestrel frame: %s\n", seq, ks::status_to_string(s));
+                            return;
+                        }
+                        ++ks_ok;
+                        std::printf("# KS n=%" PRIu32 " type=%u hops=%u/%u want_ack=%d broadcast=%d epoch=%u seq=%" PRIu32 " body_len=%u\n", seq,
+                                    static_cast<unsigned>(f.header.frame_type), f.header.hop_limit, f.header.hop_start, f.header.want_ack,
+                                    f.header.is_broadcast, f.header.epoch, f.header.seq, (unsigned)f.body.size);
+                        if (f.header.frame_type == ks::FrameType::BeaconIdentity) {
+                            // A beacon proves its own node id and is signed. Checked here;
+                            // what it says about its node is not printed.
+                            ks::VerifiedBeacon vb;
+                            ks::Status bs = ks::verify_beacon(ks::const_byte_span{ bytes.data(), bytes.size() }, vb);
+                            if (bs == ks::Status::Ok) ++ks_beacon_ok; else ++ks_beacon_bad;
+                            std::printf("# KSB n=%" PRIu32 " beacon=%s\n", seq, ks::status_to_string(bs));
+                        }
+                    },
                     [&](const meshy::Identified&) {
                         std::printf("# RX n=%" PRIu32 " not identified (sync word 0x%02x)\n", seq, tuning->sync_word);
                     });
@@ -1114,9 +1316,11 @@ extern "C" void app_main(void) {
             std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
                         " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
                         " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32
-                        " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 " ks_ok=%" PRIu32 " ks_bad=%" PRIu32 " ks_beacons_valid=%" PRIu32
+                        " ks_beacons_not_valid=%" PRIu32 " regulator=%s\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
                         mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus(), (double)g_watch.baseline, g_watch.on ? "on" : "off",
-                        g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail);
+                        g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail,
+                        ks_ok, ks_bad, ks_beacon_ok, ks_beacon_bad, g_dcdc ? "dcdc" : "ldo");
         }
         sleepMs(2);
     }

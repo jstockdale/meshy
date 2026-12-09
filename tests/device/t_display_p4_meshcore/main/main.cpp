@@ -493,14 +493,15 @@ void knownAnswers() {
 
 uint8_t g_frame[256];
 
-// Public user-documented default MeshCore "#Public" channel PSK (base64
-// "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept strictly in this
-// device test tool (never in the protocol library); see docs/meshcore/CORRECTIONS.md.
-// Used only for metadata-only CHAN-ENC verification; text is wiped and never logged.
-constexpr uint8_t kPublicChannelPsk[16] = {
-    0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
-    0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
-};
+// The public channel's key (kPublicChannelPsk) and the hash byte it must give
+// (kPublicChannelHash). The build takes both from the "public" fixture channel
+// of the specification author's synthetic pack (make_public_channel.py), so
+// neither is typed in here. It is the key every user of the protocol has; it
+// is kept in this test tool and is not in the protocol library (see
+// docs/meshcore/CORRECTIONS.md). The sniffer uses it to report whether a group
+// message decrypts: a status, a length and a timestamp. The text is wiped and
+// never printed.
+#include "public_channel.inc"
 uint8_t g_pub_secret[32] = {0};
 uint8_t g_pub_hash       = 0;
 bool    g_pub_ready      = false;
@@ -516,7 +517,8 @@ extern "C" void app_main(void) {
     {
         mc::const_byte_span psk{ kPublicChannelPsk, sizeof(kPublicChannelPsk) };
         g_pub_ready = mc::channel_secret_from_psk(psk, g_pub_secret) == mc::Status::Ok
-                   && mc::channel_hash_from_psk(psk, g_pub_hash) == mc::Status::Ok;
+                   && mc::channel_hash_from_psk(psk, g_pub_hash) == mc::Status::Ok
+                   && g_pub_hash == kPublicChannelHash;   // what the device computes is what the pack states
         std::printf("# PUBLIC_CH ready=%d hash=0x%02x (metadata-only decrypt check; text never logged)\n",
                     g_pub_ready ? 1 : 0, g_pub_hash);
     }

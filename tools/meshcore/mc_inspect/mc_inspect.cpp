@@ -11,8 +11,8 @@
 // Protocol (stdin -> stdout, one line in, one JSON line out, flushed):
 //
 //   channel        NAME PSK_HEX         16- or 32-byte channel PSK (§12)
-//   channel_public [NAME]               register default #Public channel PSK
-//                                       (operating param from user docs; hash 0x11)
+//   channel_public [NAME]               the public channel's key, built in
+//                                       (hash 0x11; NAME defaults to #Public)
 //   identity  NAME SEED_HEX [PUB_HEX]   own Ed25519 seed (§4); PUB_HEX is
 //                                       needed only when the backend has no
 //                                       Ed25519 (stock mbedTLS)
@@ -901,9 +901,11 @@ bool handle_line(State& st, const std::vector<std::string>& tok, mci::JsonWriter
             emit_error(j, cmd, "too many channels");
             return true;
         }
-        // Public user-documented default MeshCore "#Public" channel PSK
-        // (base64 "izOH6cXN6mrJ5e26oRXNcg==", SHA-256[0] == 0x11). Kept only in
-        // inspection/device tooling (see docs/meshcore/CORRECTIONS.md).
+        // The public channel's key, which every user of the protocol has. It
+        // is the "public" fixture channel of the specification author's
+        // synthetic pack, and the tool's tests hold these bytes to the pack
+        // (test_channel_public_is_the_packs_public_channel). Kept in the
+        // tools, not in the protocol library; see docs/meshcore/CORRECTIONS.md.
         static const std::uint8_t kPublicPsk[16] = {
             0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
             0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72,
