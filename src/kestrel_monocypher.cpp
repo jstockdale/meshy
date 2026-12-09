@@ -64,11 +64,15 @@ bool monocypher_ed25519_sign(const std::uint8_t  seed[32],
                              const std::uint8_t* msg,
                              std::size_t         msg_len,
                              std::uint8_t        sig[64]) noexcept {
+    if (seed == nullptr || sig == nullptr || (msg == nullptr && msg_len > 0u)) {
+        if (sig != nullptr) mono::crypto_wipe(sig, 64);
+        return false;
+    }
     std::uint8_t secret_key[64];
     std::uint8_t pub[32];
     expand_ed25519_seed(seed, secret_key, pub);
     const std::uint8_t empty = 0;
-    const std::uint8_t* m = (msg != nullptr) ? msg : &empty;
+    const std::uint8_t* m = (msg_len > 0u) ? msg : &empty;
     mono::crypto_ed25519_sign(sig, secret_key, m, msg_len);
     mono::crypto_wipe(secret_key, sizeof secret_key);
     return true;
@@ -78,8 +82,11 @@ bool monocypher_ed25519_verify(const std::uint8_t  pubkey[32],
                                const std::uint8_t  sig[64],
                                const std::uint8_t* msg,
                                std::size_t         msg_len) noexcept {
+    if (pubkey == nullptr || sig == nullptr || (msg == nullptr && msg_len > 0u)) {
+        return false;
+    }
     const std::uint8_t empty = 0;
-    const std::uint8_t* m = (msg != nullptr) ? msg : &empty;
+    const std::uint8_t* m = (msg_len > 0u) ? msg : &empty;
     return mono::crypto_ed25519_check(sig, pubkey, m, msg_len) == 0;
 }
 
@@ -104,8 +111,10 @@ bool monocypher_aead_encrypt(const std::uint8_t  key[32],
                              std::size_t         pt_len,
                              std::uint8_t*       ct_out,
                              std::uint8_t        tag_out[16]) noexcept {
-    if (pt_len > 0u && (ct_out == nullptr || pt == nullptr)) {
-        std::memset(tag_out, 0, 16);
+    if (key == nullptr || nonce == nullptr || tag_out == nullptr ||
+        (aad == nullptr && aad_len > 0u) ||
+        (pt_len > 0u && (ct_out == nullptr || pt == nullptr))) {
+        if (tag_out != nullptr) std::memset(tag_out, 0, 16);
         return false;
     }
     const std::uint8_t empty = 0;
@@ -113,10 +122,10 @@ bool monocypher_aead_encrypt(const std::uint8_t  key[32],
     mono::crypto_aead_ctx ctx;
     mono::crypto_aead_init_ietf(&ctx, key, nonce);
     mono::crypto_aead_write(&ctx,
-                            (ct_out != nullptr) ? ct_out : &dummy_out,
+                            (pt_len > 0u) ? ct_out : &dummy_out,
                             tag_out,
-                            (aad != nullptr) ? aad : &empty, aad_len,
-                            (pt != nullptr)  ? pt  : &empty, pt_len);
+                            (aad_len > 0u) ? aad : &empty, aad_len,
+                            (pt_len > 0u)  ? pt  : &empty, pt_len);
     mono::crypto_wipe(&ctx, sizeof ctx);
     return true;
 }
@@ -129,7 +138,9 @@ bool monocypher_aead_decrypt(const std::uint8_t  key[32],
                              std::size_t         ct_len,
                              const std::uint8_t  tag[16],
                              std::uint8_t*       pt_out) noexcept {
-    if (ct_len > 0u && (pt_out == nullptr || ct == nullptr)) {
+    if (key == nullptr || nonce == nullptr || tag == nullptr ||
+        (aad == nullptr && aad_len > 0u) ||
+        (ct_len > 0u && (pt_out == nullptr || ct == nullptr))) {
         return false;
     }
     const std::uint8_t empty = 0;
@@ -137,10 +148,10 @@ bool monocypher_aead_decrypt(const std::uint8_t  key[32],
     mono::crypto_aead_ctx ctx;
     mono::crypto_aead_init_ietf(&ctx, key, nonce);
     const int rc = mono::crypto_aead_read(&ctx,
-                                          (pt_out != nullptr) ? pt_out : &dummy_out,
+                                          (ct_len > 0u) ? pt_out : &dummy_out,
                                           tag,
-                                          (aad != nullptr) ? aad : &empty, aad_len,
-                                          (ct != nullptr)  ? ct  : &empty, ct_len);
+                                          (aad_len > 0u) ? aad : &empty, aad_len,
+                                          (ct_len > 0u)  ? ct  : &empty, ct_len);
     mono::crypto_wipe(&ctx, sizeof ctx);
     if (rc != 0) {
         if (pt_out != nullptr && ct_len > 0u) {
@@ -155,6 +166,9 @@ bool monocypher_random_secure(std::uint8_t* out, std::size_t n) noexcept {
     if (n == 0u) return true;
     if (out == nullptr) return false;
 #if defined(ESP_PLATFORM)
+    // NOTE (FIND-04): On ESP-IDF builds without Wi-Fi or Bluetooth RF active, callers MUST
+    // invoke `bootloader_random_enable()` during startup so `esp_fill_random()` draws true
+    // SAR ADC hardware entropy rather than PRNG output.
     esp_fill_random(out, n);
     return true;
 #elif defined(_WIN32)

@@ -127,6 +127,8 @@ inline Status validate_header(const FrameHeader& h) noexcept {
         case FrameType::LinkControl:
             if (h.hop_start != 0u || h.hop_limit != 0u) return Status::InvalidFieldCombination;
             break;
+        default:
+            return Status::UnknownFrameType;
     }
     return Status::Ok;
 }
@@ -216,14 +218,19 @@ inline Status decode_frame(const_byte_span input, Frame& out,
 
 inline Status build_relay(const_byte_span inbound, std::uint16_t my_relay_id,
                           std::uint16_t next_hop, std::uint8_t add_transit_flags,
-                          byte_span out, std::size_t* out_len) noexcept {
+                          byte_span out, std::size_t* out_len,
+                          std::size_t max_mtu = kMaxLoraFrameLen) noexcept {
     if (out_len != nullptr) *out_len = 0;
     FrameHeader hdr{};
-    const Status st = decode_header(inbound, hdr, kMaxBleFrameLen);
+    const Status st = decode_header(inbound, hdr, max_mtu);
     if (st != Status::Ok) return st;
     if (hdr.hop_limit == 0u) return Status::InvalidHopCounts;
     if ((add_transit_flags & static_cast<std::uint8_t>(~kTransitValidMask)) != 0u) {
         return Status::ReservedBitsSet;
+    }
+    // Security (FIND-13): enforce Axiom G3 — never stamp VIA_BRIDGE on non-consented frames.
+    if ((add_transit_flags & kTransitViaBridge) != 0u && !hdr.ok_to_bridge) {
+        return Status::InvalidFieldCombination;
     }
     if (out.data == nullptr || out.size < inbound.size) {
         return Status::BufferTooSmall;

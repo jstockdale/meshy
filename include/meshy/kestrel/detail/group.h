@@ -135,6 +135,7 @@ inline Status check_group_allowed_port(const_byte_span cbor_payload) noexcept {
         return Status::CborUnsupportedType;
     }
     const std::uint8_t ai = static_cast<std::uint8_t>(head & 0x1Fu);
+    if (ai == 0u) return Status::CborUnsupportedType; // Security (FIND-13): reject empty map
     std::size_t map_hdr_len = 0;
     if (ai <= 23u)      map_hdr_len = 1u;
     else if (ai == 24u) map_hdr_len = 2u;
@@ -144,15 +145,17 @@ inline Status check_group_allowed_port(const_byte_span cbor_payload) noexcept {
     if (map_hdr_len > cbor_payload.size) return Status::CborTruncated;
     CborReader r(cbor_payload.subspan(map_hdr_len, cbor_payload.size - map_hdr_len));
     std::uint64_t k0 = 0;
-    if (r.read_uint(k0) == Status::Ok && k0 == 0u) {
-        std::uint64_t port = 0;
-        if (r.read_uint(port) == Status::Ok) {
-            if (port == kAppPortAdmin ||
-                port == kAppPortSenderKeyDist ||
-                port == kAppPortGatewayControl) {
-                return Status::DmOnlyPortForbidden;
-            }
-        }
+    if (r.read_uint(k0) != Status::Ok || k0 != 0u) {
+        return Status::CborUnsupportedType;
+    }
+    std::uint64_t port = 0;
+    if (r.read_uint(port) != Status::Ok) {
+        return Status::CborUnsupportedType;
+    }
+    if (port == kAppPortAdmin ||
+        port == kAppPortSenderKeyDist ||
+        port == kAppPortGatewayControl) {
+        return Status::DmOnlyPortForbidden;
     }
     return Status::Ok;
 }

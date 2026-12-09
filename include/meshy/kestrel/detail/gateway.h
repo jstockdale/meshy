@@ -84,7 +84,10 @@ struct GatewayEnvelope {
 inline Status validate_net_tag(const std::uint8_t* b, std::size_t n) noexcept {
     if (b == nullptr || n == 0u || n > kMaxNetTagLen) return Status::GatewayInvalidNetTag;
     for (std::size_t i = 0; i < n; ++i) {
-        if (b[i] < 0x21u || b[i] > 0x7Eu) return Status::GatewayInvalidNetTag;
+        const std::uint8_t c = b[i];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return Status::GatewayInvalidNetTag;
     }
     return Status::Ok;
 }
@@ -100,6 +103,16 @@ inline Status validate_origin_label(const std::uint8_t* b, std::size_t n) noexce
 }
 
 inline Status validate_gateway_envelope(const GatewayEnvelope& env) noexcept {
+    // Security (FIND-13): validate enum ranges explicitly before switching/encoding.
+    const std::uint8_t dir_u8  = static_cast<std::uint8_t>(env.dir);
+    const std::uint8_t tier_u8 = static_cast<std::uint8_t>(env.trust_tier);
+    const std::uint8_t kind_u8 = static_cast<std::uint8_t>(env.payload_kind);
+    if (dir_u8 > 2u || kind_u8 > 3u) {
+        return Status::GatewayInvalidField;
+    }
+    if (tier_u8 > 3u) {
+        return Status::GatewayInvalidTrustTier;
+    }
     // Axiom G1: External and cross-network envelopes can never claim NativeKestrelVerified,
     // and InboundFromExternal envelopes must originate from an external network family (1..=255).
     if ((env.src_net_family != net_family::kKestrel ||

@@ -127,15 +127,16 @@ void test_01_wire_headers() {
         CHECK(S, bytes_eq(reenc, 26, raw));
 
         // Relay build decrements hop_limit, sets relay_id/next_hop/transit_flags, preserves imm_hdr
+        // (raw has ok_to_bridge=false, so use kTransitFallbackFlood; kTransitViaBridge is rejected by Axiom G3)
         std::uint8_t relayed[26];
         std::size_t relayed_len = 0;
-        CHECK(S, build_relay(span_of(raw), 0x5678u, 0x9ABCu, kTransitViaBridge,
+        CHECK(S, build_relay(span_of(raw), 0x5678u, 0x9ABCu, kTransitFallbackFlood,
                              byte_span{ relayed, sizeof relayed }, &relayed_len) == Status::Ok);
         CHECK(S, relayed_len == 26u);
         Frame rf{};
         CHECK(S, decode_frame(const_byte_span{ relayed, relayed_len }, rf) == Status::Ok);
         CHECK(S, rf.header.hop_limit == 2u && rf.header.relay_id == 0x5678u &&
-                 rf.header.next_hop == 0x9ABCu && rf.header.transit_flags == kTransitViaBridge);
+                 rf.header.next_hop == 0x9ABCu && rf.header.transit_flags == kTransitFallbackFlood);
         CHECK(S, bytes_eq(rf.immutable_header.data, rf.immutable_header.size, exp_imm));
     }
     {
@@ -323,8 +324,14 @@ void test_03_identity_beacons() {
     std::uint8_t prole = 0;
     CHECK(S, verify_link_probe(const_byte_span{ probe, probe_len }, ks, phdr, prole) == Status::Ok);
     CHECK(S, prole == 2u && phdr.seq == 10u);
-    probe[kHeaderLen] ^= 0x01u;
-    CHECK(S, verify_link_probe(const_byte_span{ probe, probe_len }, ks, phdr, prole) == Status::InvalidSignature);
+    // Replaying identical probe must fail with ReplayOrMissingKey (FIND-05)
+    CHECK(S, verify_link_probe(const_byte_span{ probe, probe_len }, ks, phdr, prole) == Status::ReplayOrMissingKey);
+    // Fresh seq=11 probe with 1-bit tamper must fail with InvalidSignature
+    std::uint8_t probe2[kMaxLoraFrameLen];
+    std::size_t  probe2_len = 0;
+    CHECK(S, build_link_probe(alice, 1u, 11u, 2u, byte_span{ probe2, sizeof probe2 }, &probe2_len) == Status::Ok);
+    probe2[kHeaderLen] ^= 0x01u;
+    CHECK(S, verify_link_probe(const_byte_span{ probe2, probe2_len }, ks, phdr, prole) == Status::InvalidSignature);
 }
 
 // ---------------------------------------------------------------------------
@@ -1033,6 +1040,113 @@ void test_security_crypto_hardening() {
         std::memcpy(bframe + kHeaderLen + 64, fake_sig, 64);
         VerifiedBeacon vb{};
         CHECK(S, verify_beacon(const_byte_span{ bframe, sizeof bframe }, vb) == Status::InvalidSignature);
+    }
+
+    // 6. FIND-01: Transactional NoiseHandshake::read_msg1 and read_msg2 survive forged frames!
+    {
+        NoiseHandshake hsi{}, hsr{};
+        const std::uint8_t e_i[32] = { 0x61, 0x62 };
+        const std::uint8_t e_r[32] = { 0x63, 0x64 };
+        CHECK(S, hsi.init(alice, bob.node_id, bob.ed_pub, bob.x_pub, true, e_i) == Status::Ok);
+        CHECK(S, hsr.init(bob, alice.node_id, alice.ed_pub, alice.x_pub, false, e_r) == Status::Ok);
+        // Phase guard: cannot read_msg2 before write_msg1!
+        std::uint8_t dummy[64] = {}, pt[64] = {};
+        std::size_t dummy_l = 0;
+        DmSession tmp_s{};
+        CHECK(S, hsi.read_msg2(const_byte_span{ dummy, 48 }, byte_span{ pt, sizeof pt }, &dummy_l, tmp_s) == Status::InvalidHandshakeState);
+        // Write valid msg1
+        std::uint8_t m1[160] = {}, m2[160] = {};
+        std::size_t m1_l = 0, m2_l = 0;
+        CHECK(S, hsi.write_msg1(const_byte_span{}, byte_span{ m1, sizeof m1 }, &m1_l) == Status::Ok);
+        // Second write_msg1 must fail (phase guard)!
+        CHECK(S, hsi.write_msg1(const_byte_span{}, byte_span{ m2, sizeof m2 }, &m2_l) == Status::InvalidHandshakeState);
+        // Corrupt msg1 -> read_msg1 fails WITHOUT corrupting responder handshake state
+        std::uint8_t bad_m1[160] = {};
+        std::memcpy(bad_m1, m1, m1_l);
+        bad_m1[m1_l - 1u] ^= 0xFFu;
+        CHECK(S, hsr.read_msg1(const_byte_span{ bad_m1, m1_l }, byte_span{ pt, sizeof pt }, &dummy_l) != Status::Ok);
+        // Genuine msg1 MUST still succeed!
+        CHECK(S, hsr.read_msg1(const_byte_span{ m1, m1_l }, byte_span{ pt, sizeof pt }, &dummy_l) == Status::Ok);
+        DmSession sb{};
+        CHECK(S, hsr.write_msg2(const_byte_span{}, byte_span{ m2, sizeof m2 }, &m2_l, sb) == Status::Ok);
+        // Corrupt msg2 -> read_msg2 fails WITHOUT corrupting initiator handshake state
+        std::uint8_t bad_m2[160] = {};
+        std::memcpy(bad_m2, m2, m2_l);
+        bad_m2[m2_l - 1u] ^= 0xFFu;
+        DmSession sa{};
+        CHECK(S, hsi.read_msg2(const_byte_span{ bad_m2, m2_l }, byte_span{ pt, sizeof pt }, &dummy_l, sa) != Status::Ok);
+        // Genuine msg2 MUST still succeed!
+        CHECK(S, hsi.read_msg2(const_byte_span{ m2, m2_l }, byte_span{ pt, sizeof pt }, &dummy_l, sa) == Status::Ok);
+        CHECK(S, sa.sas_code() == sb.sas_code());
+
+        // FIND-05: Replayed ACK_RECEIPT MUST be rejected!
+        std::uint8_t ack_f[128] = {};
+        std::size_t ack_l = 0;
+        CHECK(S, sb.build_ack_receipt(1u, 1u, 1u, 1u, 0u, 0u, 2u, byte_span{ ack_f, sizeof ack_f }, &ack_l) == Status::Ok);
+        VerifiedAck vack{};
+        CHECK(S, sa.verify_ack_receipt(const_byte_span{ ack_f, ack_l }, vack) == Status::Ok);
+        CHECK(S, sa.verify_ack_receipt(const_byte_span{ ack_f, ack_l }, vack) == Status::ReplayOrMissingKey);
+    }
+
+    // 7. FIND-02: (nullptr, len > 0) MUST fail closed without over-read!
+    {
+        const std::uint8_t key[32] = { 0x11 };
+        const std::uint8_t nonce[12] = { 0x22 };
+        std::uint8_t out[32] = {};
+        std::size_t ol = 0;
+        CHECK(S, aead_encrypt_detached(key, nonce, const_byte_span{ nullptr, 8u }, const_byte_span{},
+                                       byte_span{ out, sizeof out }, &ol) != Status::Ok);
+        CHECK(S, ed25519_verify_checked(alice.ed_pub, out, const_byte_span{ nullptr, 8u }) == Status::InvalidSignature);
+    }
+
+    // 8. FIND-08: KeyStore::restore_pinned when full preserves existing observed peer!
+    {
+        KeyStore<1, 4> ks{};
+        CHECK(S, ks.pin_peer(alice.node_id, alice.ed_pub, alice.x_pub) == KeyStoreStatus::Ok);
+        std::uint8_t b_frame[255] = {};
+        std::size_t b_len = 0;
+        CHECK(S, build_beacon(bob, 1u, 1u, const_byte_span{}, 3u, false, byte_span{ b_frame, sizeof b_frame }, &b_len) == Status::Ok);
+        VerifiedBeacon vb{};
+        CHECK(S, verify_beacon(const_byte_span{ b_frame, b_len }, vb) == Status::Ok);
+        CHECK(S, ks.observe_beacon(vb) == KeyStoreStatus::Ok);
+        CHECK(S, ks.pin_peer(bob.node_id, bob.ed_pub, bob.x_pub) == KeyStoreStatus::PinnedStoreFull);
+        CHECK(S, ks.get(bob.node_id) != nullptr); // bob still preserved in observed!
+
+        // FIND-05: stateful verify_link_probe rejects replayed LINK_CONTROL probe!
+        std::uint8_t lp[128] = {};
+        std::size_t lp_l = 0;
+        CHECK(S, build_link_probe(bob, 1u, 1u, 1u, byte_span{ lp, sizeof lp }, &lp_l) == Status::Ok);
+        FrameHeader lh{};
+        std::uint8_t rbyte = 0;
+        CHECK(S, verify_link_probe(const_byte_span{ lp, lp_l }, ks, lh, rbyte) == Status::Ok);
+        CHECK(S, verify_link_probe(const_byte_span{ lp, lp_l }, ks, lh, rbyte) == Status::ReplayOrMissingKey);
+    }
+
+    // 9. FIND-09: Non-canonical y >= 2^255-19 MUST be rejected identically on all backends!
+    {
+        std::uint8_t non_canon[32];
+        std::memset(non_canon, 0xFF, sizeof non_canon);
+        non_canon[0]  = 0xEDu; // y = 2^255 - 19 = p
+        non_canon[31] = 0x7Fu;
+        CHECK(S, !is_canonical_ed25519_y(non_canon));
+        std::uint8_t fake_sig[64] = {};
+        const std::uint8_t msg[] = { 'x' };
+        CHECK(S, ed25519_verify_checked(non_canon, fake_sig, span_of(msg)) == Status::InvalidSignature);
+    }
+
+    // 10. FIND-13: build_relay rejects VIA_BRIDGE without consent; empty CBOR map rejected in GroupChannel.
+    {
+        std::uint8_t b_frame[255] = {};
+        std::size_t b_len = 0;
+        CHECK(S, build_beacon(alice, 1u, 1u, const_byte_span{}, 3u, false, byte_span{ b_frame, sizeof b_frame }, &b_len) == Status::Ok);
+
+        std::uint8_t r_out[255] = {};
+        std::size_t r_len = 0;
+        CHECK(S, build_relay(const_byte_span{ b_frame, b_len }, 0x1234u, 0u, kTransitViaBridge,
+                             byte_span{ r_out, sizeof r_out }, &r_len) == Status::InvalidFieldCombination);
+
+        const std::uint8_t empty_map[] = { 0xA0u };
+        CHECK(S, detail::check_group_allowed_port(span_of(empty_map)) != Status::Ok);
     }
 }
 
