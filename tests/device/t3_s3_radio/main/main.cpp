@@ -22,6 +22,12 @@
 // Auto-ACKs and relay frames meshy builds on the Meshtastic side are counted
 // and discarded, never sent.
 //
+// A second option, -DMESHY_DEVICE_ALLOW_NET_ADVERT=1, is the opposite case:
+// one real frame where a network does listen. It adds the keys T, p and A,
+// which set the clock, build one signed ADVERT and send it once; the rules
+// are with that code below. The two options are separate, so a build made
+// for a network need not hold the test frames' transmitter at all.
+//
 // Console output:
 //
 //   MeshCore tunings   one JSON line per good frame (raw_frame_hex, RSSI,
@@ -50,6 +56,11 @@
 #ifndef MESHY_DEVICE_ALLOW_TX
 #define MESHY_DEVICE_ALLOW_TX 0
 #endif
+#ifndef MESHY_DEVICE_ALLOW_NET_ADVERT
+#define MESHY_DEVICE_ALLOW_NET_ADVERT 0
+#endif
+// Whether this build has any code that can put the radio into transmit.
+#define MESHY_DEVICE_CAN_TRANSMIT (MESHY_DEVICE_ALLOW_TX || MESHY_DEVICE_ALLOW_NET_ADVERT)
 
 #include <meshy/protocols.h>
 
@@ -171,7 +182,7 @@ bool readBuffer(uint8_t offset, uint8_t* out, size_t n) {
     }
     return true;
 }
-#if MESHY_DEVICE_ALLOW_TX
+#if MESHY_DEVICE_CAN_TRANSMIT
 bool writeBuffer(const uint8_t* data, size_t n) {
     size_t done = 0;
     while (done < n) {
@@ -247,6 +258,118 @@ bool radioInit() {
     return true;
 }
 
+// ---------------- Receiver watchdog ----------------
+//
+// Left alone in continuous receive on a busy band, this radio goes deaf.
+// Between one reading and the next, 5 ms apart, GetRssiInst steps up by
+// about 15 dB (-92 to -77 dBm at 62.5 kHz on this board) and stays there,
+// with no interrupt pending and the chip still reporting receive mode, and
+// from then on only strong frames get through. Here it happens every few
+// seconds. Sending SetRx again changes nothing; SetStandby and then SetRx
+// puts it right at once. Before this watchdog the board heard 4 frames in
+// an hour on a network that gives it several a minute. docs/VALIDATION.md
+// has the measurements.
+//
+// The data sheet does not describe this. The nearest it comes is section
+// 13.4.9: in LoRa mode the modem locks as soon as it detects a LoRa symbol,
+// which can be a false detection. Its remedy there, SetLoRaSymbNumTimeout,
+// was tried and is not one for continuous receive: with a symbol count set
+// the chip raises Timeout and drops to standby every time that many symbols
+// pass with nothing detected, about every 23 ms here.
+//
+// So the receive loop watches the floor itself and starts reception again,
+// through standby, when it has sat 8 dB or more above the quietest seen on
+// this tuning for two blocks of readings (about 0.3 s), steadily, with no
+// frame arriving. It does the same when a preamble has been detected and,
+// after the longest frame this tuning can carry, neither a frame nor an
+// error has followed. A restart costs a few milliseconds, so a channel
+// whose floor really has risen only costs restarts; they are counted, and
+// printed for the first few. Key w turns the watchdog off and on, to see
+// the difference; key r restarts reception by hand.
+struct RxWatch {
+    bool     on = true;
+    float    baseline = 0.0f;           // quietest steady floor seen on this tuning, dBm; 0 = none yet
+    float    sum = 0.0f, lo = 0.0f, hi = -200.0f;
+    int      n = 0;                     // readings in the block being gathered
+    uint32_t last_sample_ms = 0;
+    int      high_blocks = 0;
+    uint32_t preamble_ms = 0;           // when a preamble was first seen without an end; 0 = none
+    uint32_t restarts_floor = 0, restarts_preamble = 0;
+    uint32_t deaf_ms = 0;               // time spent with the floor up, watchdog on or off
+};
+RxWatch g_watch;
+
+constexpr int   kWatchBlock     = 30;   // readings per block, one every 5 ms
+constexpr float kWatchRiseDb    = 8.0f;
+constexpr float kWatchSteadyDb  = 4.0f; // a block whose readings spread more than this is not a floor
+
+void watchNewTuning() {
+    RxWatch fresh;
+    fresh.on = g_watch.on;
+    g_watch = fresh;
+}
+
+// Time on the air of the longest frame (255 bytes) on this tuning, with a
+// quarter added. Data sheet 6.1.4, explicit header, CRC on.
+uint32_t maxAirtimeMs(const Tuning& t) {
+    uint32_t symbol_us = (uint32_t)(((uint64_t)1000000u << t.sf) / t.bw_hz);
+    uint32_t de = (symbol_us >= 16380u) ? 2u : 0u;
+    uint32_t num = 8u * 255u + 28u + 16u - 4u * t.sf;
+    uint32_t den = 4u * (t.sf - de);
+    uint32_t payload_symbols = 8u + ((num + den - 1u) / den) * t.cr;
+    uint64_t us = (uint64_t)(t.preamble + 5u + payload_symbols) * symbol_us;
+    return (uint32_t)(us * 5u / 4000u) + 100u;
+}
+
+// Standby, then receive again.
+void restartReceive(const char* why, float level, bool print) {
+    if (print) {
+        std::printf("# RXRESTART t=%" PRIu32 " reason=%s level=%.1f baseline=%.1f\n", nowMs(), why, (double)level, (double)g_watch.baseline);
+    }
+    clearIrq(0xFFFF);
+    cmd({0x80, 0x00});                                  // SetStandby(STDBY_RC)
+    cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
+    g_watch.sum = 0.0f; g_watch.lo = 0.0f; g_watch.hi = -200.0f; g_watch.n = 0;
+    g_watch.high_blocks = 0;
+    g_watch.preamble_ms = 0;
+}
+
+// Called once per turn of the receive loop, after any finished frame has
+// been read and its interrupt bits cleared. `irq` is what the radio reported
+// this turn.
+void watchReceiver(const Tuning& t, uint16_t irq) {
+    RxWatch& w = g_watch;
+    uint32_t now = nowMs();
+    bool in_frame = (irq & (0x0004 | 0x0010)) != 0 && (irq & (0x0002 | 0x0020 | 0x0040)) == 0;
+
+    if (in_frame) { if (w.preamble_ms == 0) w.preamble_ms = now ? now : 1; }
+    else          w.preamble_ms = 0;
+    if (w.on && w.preamble_ms != 0 && now - w.preamble_ms > maxAirtimeMs(t)) {
+        restartReceive("preamble_without_frame", rssiInst(), ++w.restarts_preamble <= 5);
+        return;
+    }
+
+    if (now - w.last_sample_ms < 5) return;
+    w.last_sample_ms = now;
+    float r = rssiInst();
+    if (in_frame) { w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0; return; }     // a frame's power is not the floor
+    w.sum += r;
+    if (r < w.lo) w.lo = r;
+    if (r > w.hi) w.hi = r;
+    if (++w.n < kWatchBlock) return;
+    float avg = w.sum / (float)w.n;
+    bool steady = (w.hi - w.lo) <= kWatchSteadyDb;
+    w.sum = 0.0f; w.lo = 0.0f; w.hi = -200.0f; w.n = 0;
+    if (!steady) { w.high_blocks = 0; return; }
+    if (w.baseline == 0.0f || avg < w.baseline) w.baseline = avg;
+    if (avg < w.baseline + kWatchRiseDb) { w.high_blocks = 0; return; }
+
+    w.deaf_ms += (uint32_t)(kWatchBlock * 5);
+    if (++w.high_blocks < 2) return;
+    if (!w.on) return;                                  // watchdog off: counted, not acted on
+    restartReceive("floor", avg, ++w.restarts_floor <= 5);
+}
+
 // Data sheet Table 13-48, LoRa ModParam2. A bandwidth not listed is refused.
 bool bandwidthCode(uint32_t bw_hz, uint8_t* code) {
     switch (bw_hz) {
@@ -280,7 +403,7 @@ bool radioListen(const Tuning& t) {
     writeReg(0x0740, sw, 2);
     uint8_t iq = 0; readReg(0x0736, &iq, 1); iq |= 0x04; writeReg(0x0736, &iq, 1);         // section 15.4: bit 2 set for standard IQ
     const uint16_t mask = 0x0002 | 0x0020 | 0x0040;     // RxDone | HeaderErr | CrcErr
-    const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid for listen-before-talk
+    const uint16_t status_mask = mask | 0x0004 | 0x0010; // also latch PreambleDetected and HeaderValid: the watchdog and listen-before-talk read them
     cmd({0x08, (uint8_t)(status_mask >> 8), (uint8_t)status_mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
     clearIrq(0xFFFF);
     cmd({0x82, 0xFF, 0xFF, 0xFF});                      // SetRx(continuous)
@@ -288,6 +411,7 @@ bool radioListen(const Tuning& t) {
     uint8_t back[2] = {0}; readReg(0x0740, back, 2);
     uint8_t st = getStatus();
     bool sync_ok = back[0] == sw[0] && back[1] == sw[1];
+    watchNewTuning();
     std::printf("# RADIO tuned '%s' (%s) %" PRIu32 " Hz (frf=0x%08" PRIx32 ") bw=%" PRIu32 " Hz (code 0x%02x) sf=%u cr=4/%u symbol=%" PRIu32 " us ldro=%u preamble=%u "
                 "sync=0x%02x->reg %02x%02x readback %02x%02x (%s); status=0x%02x (mode %u, 5 = RX) errors=0x%04x\n",
                 t.name, meshy::to_string(t.protocol), t.freq_hz, frf, t.bw_hz, bw, t.sf, t.cr, symbol_us, ldro, t.preamble, t.sync_word,
@@ -296,24 +420,22 @@ bool radioListen(const Tuning& t) {
 }
 
 void printHex(const uint8_t* p, size_t n) { for (size_t i = 0; i < n; ++i) std::printf("%02x", p[i]); }
+bool sameBytes(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcmp(a, b, n) == 0; }
 
-#if MESHY_DEVICE_ALLOW_TX
-// The only power the test transmitter uses: the SX1262's minimum.
-constexpr int8_t kTestTxDbm = -9;
-
-// Transmit one frame on tuning `t`, then return to continuous receive there.
-// Returns 1 if sent, 0 if the radio timed out, -1 if a frame was arriving
+#if MESHY_DEVICE_CAN_TRANSMIT
+// Transmit one frame on tuning `t` at `dbm`, then return to continuous
+// receive there. This routine has no say in what may be sent where: each of
+// the two callers below has its own rule and checks it first, and nothing
+// else calls this.
+// Returns 1 if sent, 0 if the radio timed out, -1 if the channel was in use
 // (try again), -2 if refused.
-int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
-    // The rule this firmware exists to keep: test frames go out only on the
-    // tuning set aside for them.
-    if (!t.test_tx || t.protocol != meshy::Protocol::MeshCore || t.freq_hz != 921000000u) {
-        std::printf("# TX refused: the test transmitter works only on the off-network tuning (key 1), not on '%s'\n", t.name);
-        return -2;
-    }
+int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t dbm) {
     if (frame == nullptr || len < 2 || len > 255) { std::printf("# TX refused: bad length %u\n", (unsigned)len); return -2; }
+    if (dbm < -9 || dbm > 22) { std::printf("# TX refused: %d dBm is outside the SX1262's range\n", dbm); return -2; }
 
-    // Listen before talk: 300 ms with no preamble or header seen.
+    // Listen before talk: 300 ms with no preamble or header seen. A frame
+    // that finishes arriving meanwhile is the caller's to read first, and a
+    // channel that does not go quiet in 5 s is not talked over.
     uint32_t t0 = nowMs();
     int quiet = 0;
     clearIrq(0x0004 | 0x0010);
@@ -325,6 +447,7 @@ int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
         quiet = busy ? 0 : quiet + 1;
         sleepMs(10);
     }
+    if (quiet < 30) return -1;
 
     cmd({0x80, 0x00});                                                   // standby
     cmd({0x8C, (uint8_t)(t.preamble >> 8), (uint8_t)t.preamble, 0x00, (uint8_t)len, 0x01, 0x00});
@@ -334,7 +457,7 @@ int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
     q = (t.bw_hz == 500000u) ? (uint8_t)(q & ~0x04) : (uint8_t)(q | 0x04);
     writeReg(0x0889, &q, 1);
     cmd({0x95, 0x04, 0x07, 0x00, 0x01});                                 // SetPaConfig: SX1262
-    cmd({0x8E, (uint8_t)kTestTxDbm, 0x04});                              // SetTxParams: power, 200 us ramp
+    cmd({0x8E, (uint8_t)dbm, 0x04});                                     // SetTxParams: power, 200 us ramp
     uint8_t clamp = 0; readReg(0x08D8, &clamp, 1); clamp |= 0x1E; writeReg(0x08D8, &clamp, 1);   // data sheet 15.2: TX clamp
     const uint16_t mask = 0x0001 | 0x0200;                               // TxDone | Timeout
     cmd({0x08, (uint8_t)(mask >> 8), (uint8_t)mask, (uint8_t)(mask >> 8), (uint8_t)mask, 0, 0, 0, 0});
@@ -347,9 +470,24 @@ int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
     uint16_t errs = getErrors();
     clearIrq(0xFFFF);
     std::printf("# TXDONE irq=0x%04x %s on_air_ms=%" PRId64 " power_dbm=%d errors=0x%04x\n", irq,
-                (irq & 0x0001) ? "tx_done" : "TIMEOUT", (u1 - u0) / 1000, kTestTxDbm, errs);
+                (irq & 0x0001) ? "tx_done" : "TIMEOUT", (u1 - u0) / 1000, dbm, errs);
     radioListen(t);
     return (irq & 0x0001) ? 1 : 0;
+}
+#endif // MESHY_DEVICE_CAN_TRANSMIT
+
+#if MESHY_DEVICE_ALLOW_TX
+// The only power the test transmitter uses: the SX1262's minimum.
+constexpr int8_t kTestTxDbm = -9;
+
+// The test transmitter's way in, and the rule this firmware exists to keep:
+// test frames go out only on the tuning set aside for them.
+int radioTransmit(const Tuning& t, const uint8_t* frame, size_t len) {
+    if (!t.test_tx || t.protocol != meshy::Protocol::MeshCore || t.freq_hz != 921000000u) {
+        std::printf("# TX refused: the test transmitter works only on the off-network tuning (key 1), not on '%s'\n", t.name);
+        return -2;
+    }
+    return radioTransmitRaw(t, frame, len, kTestTxDbm);
 }
 
 // Send one test frame, retrying while the channel is busy, and print it.
@@ -446,6 +584,153 @@ void sendBuiltFrames(const Tuning& t) {
 }
 #endif // MESHY_DEVICE_ALLOW_TX
 
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+// ---------------- One real ADVERT on a MeshCore network ----------------
+//
+// The other transmitter. The test transmitter sends made-up frames where
+// nobody listens; this sends one real frame where a network does: a signed
+// ADVERT (specification sections 11.7 and 13) for a node of type chat named
+// kNetNodeName, flood-routed, with an empty path and no position, which is
+// what a chat node sends when its user asks it to advertise. The rules:
+//
+//   * only on a MeshCore tuning that is not the test tuning;
+//   * one per boot: once it has gone out the firmware refuses another;
+//   * only after the host has set the clock (key T), because an ADVERT
+//     carries the time and a made-up one would not be a real frame;
+//   * key p builds the frame and prints it without sending, so that it can
+//     be checked on the desktop first; key A sends exactly those bytes;
+//   * the identity is made on the board for this one frame, and its seed is
+//     wiped as soon as the ADVERT is signed, so nothing more can be sent
+//     as this node, by this firmware or by anyone reading its memory.
+//
+// kNetTxDbm is the SX1262's full power. A flood frame is worth sending
+// only if a repeater hears it.
+constexpr int8_t kNetTxDbm      = 22;
+constexpr char   kNetNodeName[] = "meshy-test";
+
+uint32_t g_clock_unix = 0, g_clock_set_ms = 0;
+bool     clockIsSet() { return g_clock_unix != 0; }
+uint32_t unixNow()    { return g_clock_unix + (nowMs() - g_clock_set_ms) / 1000u; }
+
+uint8_t  g_advert_air[mc::kMaxFrameSize];
+size_t   g_advert_air_len     = 0;      // 0 until key p has built the frame
+size_t   g_advert_payload_off = 0;      // where the ADVERT payload starts in it
+bool     g_advert_sent        = false;
+uint32_t g_advert_echoes      = 0;
+
+bool networkTuning(const Tuning& t) { return t.protocol == meshy::Protocol::MeshCore && !t.test_tx; }
+
+// Key T: the rest of the line is the time in Unix seconds, from the host.
+void readClock() {
+    uint64_t v = 0;
+    int digits = 0;
+    bool bad = false;
+    uint32_t t0 = nowMs();
+    for (;;) {
+        int c = std::fgetc(stdin);
+        if (c == '\n' || c == '\r') break;
+        if (c >= '0' && c <= '9') { if (digits < 10) v = v * 10 + (uint64_t)(c - '0'); ++digits; continue; }
+        if (c > 0) { bad = true; break; }                       // anything else is not a time
+        if (nowMs() - t0 > 1000) { bad = true; break; }         // the line never ended
+        sleepMs(2);
+    }
+    // 2026-01-01 to 2040-01-01. A number outside that is a slip, not a clock.
+    if (bad || digits < 9 || digits > 10 || v < 1767225600ull || v >= 2208988800ull) {
+        std::printf("# CLOCK refused: send T, the time in Unix seconds, and a newline\n");
+        return;
+    }
+    g_clock_unix   = (uint32_t)v;
+    g_clock_set_ms = nowMs();
+    std::printf("# CLOCK set to %" PRIu32 " (Unix seconds), from the host\n", g_clock_unix);
+}
+
+// Key p: make the identity, build and sign the ADVERT, read it back the way
+// a receiver would, and print it. Sends nothing.
+bool buildNetworkAdvert(const Tuning& t) {
+    if (g_advert_air_len != 0) { std::printf("# ADVERT already built in this boot; it is not rebuilt\n"); return true; }
+    if (!networkTuning(t)) { std::printf("# ADVERT refused: '%s' is not a MeshCore network tuning\n", t.name); return false; }
+    if (!clockIsSet()) { std::printf("# ADVERT refused: the clock is not set (key T)\n"); return false; }
+
+    mc::Identity id;
+    if (mc::generate_identity(id) != mc::Status::Ok) { std::printf("# ADVERT FAILED: no identity\n"); return false; }
+
+    mc::AdvertAppData ad;
+    ad.type     = static_cast<uint8_t>(mc::AdvertType::Chat);
+    ad.has_name = true;
+    ad.name     = mc::const_byte_span{ reinterpret_cast<const uint8_t*>(kNetNodeName), sizeof(kNetNodeName) - 1 };
+    uint8_t app[mc::kAdvertMaxAppData], payload[mc::kAdvertHeaderSize + mc::kAdvertMaxAppData], air[mc::kMaxFrameSize];
+    size_t  app_len = 0, payload_len = 0, air_len = 0;
+    mc::Advert adv;
+    std::memcpy(adv.pubkey, id.pubkey, 32);
+    adv.timestamp = unixNow();
+    bool ok = mc::encode_advert_app_data(ad, mc::byte_span{ app, sizeof(app) }, &app_len) == mc::Status::Ok;
+    adv.app_data = mc::const_byte_span{ app, app_len };
+    ok = ok && mc::sign_advert(id.seed, adv) == mc::Status::Ok;
+    mc::secure_zero(id.seed, sizeof(id.seed));                  // signed or not, the seed is done with
+    ok = ok && mc::encode_advert(adv, mc::byte_span{ payload, sizeof(payload) }, &payload_len) == mc::Status::Ok;
+    mc::Frame f;                                                // path-length byte 0: no hops yet, one-byte hashes
+    f.route_type   = static_cast<uint8_t>(mc::RouteType::Flood);
+    f.payload_type = static_cast<uint8_t>(mc::PayloadType::Advert);
+    f.payload      = mc::const_byte_span{ payload, payload_len };
+    ok = ok && mc::encode_frame(f, mc::byte_span{ air, sizeof(air) }, &air_len) == mc::Status::Ok;
+
+    // Nothing is kept unless the finished bytes decode, verify and say what
+    // was meant.
+    mc::Frame back;
+    mc::Advert badv;
+    mc::AdvertAppData bad;
+    ok = ok && mc::decode_frame(mc::const_byte_span{ air, air_len }, back) == mc::Status::Ok
+            && back.route_type == static_cast<uint8_t>(mc::RouteType::Flood)
+            && back.payload_type == static_cast<uint8_t>(mc::PayloadType::Advert)
+            && !back.has_transport_codes && back.path_length_byte == 0 && back.path.size == 0
+            && mc::decode_advert(back.payload, badv) == mc::Status::Ok
+            && mc::verify_advert(badv)
+            && badv.timestamp == adv.timestamp && sameBytes(badv.pubkey, id.pubkey, 32)
+            && mc::decode_advert_app_data(badv.app_data, bad) == mc::Status::Ok
+            && bad.type == static_cast<uint8_t>(mc::AdvertType::Chat) && bad.has_name
+            && !bad.has_lat_lon && !bad.has_feature_1 && !bad.has_feature_2
+            && bad.name.size == sizeof(kNetNodeName) - 1
+            && std::memcmp(bad.name.data, kNetNodeName, sizeof(kNetNodeName) - 1) == 0;
+    if (!ok) { std::printf("# ADVERT FAILED: not built, nothing kept\n"); return false; }
+
+    std::memcpy(g_advert_air, air, air_len);
+    g_advert_air_len     = air_len;
+    g_advert_payload_off = (size_t)(back.payload.data - air);
+    std::printf("# ADVERT built name=%s type=chat timestamp=%" PRIu32 " len=%u self_check=ok pubkey=", kNetNodeName, adv.timestamp, (unsigned)air_len);
+    printHex(id.pubkey, 32);
+    std::printf(" hex=");
+    printHex(g_advert_air, g_advert_air_len);
+    std::printf("\n");
+    return true;
+}
+
+// Key A: send the frame key p built, once. Returns true when there is
+// nothing more to try: it went out, or it was refused for good.
+bool sendNetworkAdvert(const Tuning& t) {
+    if (g_advert_sent) { std::printf("# ADVERT refused: one per boot, and it has gone\n"); return true; }
+    if (!networkTuning(t)) { std::printf("# ADVERT refused: '%s' is not a MeshCore network tuning\n", t.name); return true; }
+    if (g_advert_air_len == 0) { std::printf("# ADVERT refused: build it first (key p)\n"); return true; }
+    int r = radioTransmitRaw(t, g_advert_air, g_advert_air_len, kNetTxDbm);
+    if (r == -1) return false;                                  // the channel was in use; the caller tries again
+    // A transmit that timed out may still have put something on the air, so
+    // it counts: this firmware does not risk a second frame.
+    if (r == 1 || r == 0) g_advert_sent = true;
+    std::printf("# ADVERT sent=%d tuning=%s freq_hz=%" PRIu32 " power_dbm=%d len=%u hex=", r, t.name, t.freq_hz, kNetTxDbm, (unsigned)g_advert_air_len);
+    printHex(g_advert_air, g_advert_air_len);
+    std::printf("\n");
+    return true;
+}
+
+// A received frame that carries our ADVERT's payload is a repeater passing
+// it on: the payload of a flooded packet does not change, its path grows.
+bool isOurAdvert(const mc::Frame& f) {
+    return g_advert_sent && g_advert_air_len != 0
+        && f.payload_type == static_cast<uint8_t>(mc::PayloadType::Advert)
+        && f.payload.size == g_advert_air_len - g_advert_payload_off
+        && std::memcmp(f.payload.data, g_advert_air + g_advert_payload_off, f.payload.size) == 0;
+}
+#endif // MESHY_DEVICE_ALLOW_NET_ADVERT
+
 const char* routeName(uint8_t rt) {
     switch (static_cast<mc::RouteType>(rt)) {
         case mc::RouteType::TransportFlood:  return "transport_flood";
@@ -457,7 +742,6 @@ const char* routeName(uint8_t rt) {
 }
 
 // Known-answer checks of the MeshCore side's crypto backend on this device.
-bool sameBytes(const uint8_t* a, const uint8_t* b, size_t n) { return std::memcmp(a, b, n) == 0; }
 void knownAnswers() {
     const mc::detail::CryptoBackend* be = mc::detail::current_backend();
     int pass = 0, fail = 0;
@@ -552,10 +836,15 @@ void startMeshtasticSession(const Tuning& t, uint32_t node) {
 
 extern "C" void app_main(void) {
     sleepMs(1500);      // let the USB console attach before the first lines
-#if MESHY_DEVICE_ALLOW_TX
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+    std::printf("\n# === meshy T3-S3 radio test, ABLE TO SEND ONE REAL ADVERT on a MeshCore network tuning (keys T, p, A; %d dBm) ===\n", kNetTxDbm);
+#elif MESHY_DEVICE_ALLOW_TX
     std::printf("\n# === meshy T3-S3 radio test, with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm) ===\n", kTestTxDbm);
 #else
     std::printf("\n# === meshy T3-S3 radio test (receive only: this build cannot transmit) ===\n");
+#endif
+#if MESHY_DEVICE_ALLOW_NET_ADVERT && MESHY_DEVICE_ALLOW_TX
+    std::printf("# also built with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm)\n", kTestTxDbm);
 #endif
     std::printf("# meshy MeshCore support %d.%d.%d; Meshtastic sync word 0x%02x, MeshCore sync word 0x%02x\n",
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
@@ -576,24 +865,47 @@ extern "C" void app_main(void) {
     if (!radioListen(*tuning)) { std::printf("# TEST radio did not enter RX\n# === TEST ABORT ===\n"); return; }
     std::printf("# TEST ready. keys:");
     for (int i = 0; i < kTuningCount; ++i) std::printf(" %c=%s", g_tunings[i].key, g_tunings[i].name);
+    std::printf(", n noise floor, w receiver watchdog off/on, r start reception again");
 #if MESHY_DEVICE_ALLOW_TX
-    std::printf(", n noise floor, v send the vector frames, b send the built frames\n");
-#else
-    std::printf(", n noise floor\n");
+    std::printf(", v send the vector frames, b send the built frames");
+#endif
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+    std::printf(", T<unix seconds> set the clock, p build the ADVERT, A send it once");
+#endif
+    std::printf("\n");
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+    bool     advert_wanted = false;
+    uint32_t advert_wanted_ms = 0;
 #endif
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, mc_ok = 0, mc_bad = 0, mt_parsed = 0, mt_dec = 0, last_stat = nowMs();
+    uint32_t adv_valid = 0, adv_not_valid = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
         if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
             for (int i = 0; i < 50; ++i) { float r = rssiInst(); if (r < lo) lo = r; if (r > hi) hi = r; sum += r; sleepMs(2); }
-            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm\n", (double)lo, (double)(sum / 50), (double)hi);
+            std::printf("# NOISE rssi_inst min=%.1f avg=%.1f max=%.1f dBm irq=0x%04x status=0x%02x errors=0x%04x\n", (double)lo, (double)(sum / 50), (double)hi,
+                        getIrq(), getStatus(), getErrors());
+        } else if (ch == 'w') {
+            g_watch.on = !g_watch.on;
+            std::printf("# WATCHDOG %s\n", g_watch.on ? "on" : "off");
+        } else if (ch == 'r') {
+            restartReceive("key", rssiInst(), true);
 #if MESHY_DEVICE_ALLOW_TX
         } else if (ch == 'v') {
             sendVectorFrames(*tuning);
         } else if (ch == 'b') {
             sendBuiltFrames(*tuning);
+#endif
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+        } else if (ch == 'T') {
+            readClock();
+        } else if (ch == 'p') {
+            buildNetworkAdvert(*tuning);
+        } else if (ch == 'A') {
+            advert_wanted    = true;
+            advert_wanted_ms = nowMs();
 #endif
         } else if (ch > 0) {
             for (int i = 0; i < kTuningCount; ++i) {
@@ -671,17 +983,51 @@ extern "C" void app_main(void) {
                                     f.payload_type, f.path_length_byte, (unsigned)f.path.size, (unsigned)f.payload.size);
                         if (hs == mc::Status::Ok) printHex(h, 8); else std::printf("(%s)", mc::to_string(hs));
                         std::printf("\n");
+                        if (f.payload_type == static_cast<uint8_t>(mc::PayloadType::Advert)) {
+                            // An ADVERT is signed by the node it describes. The signature
+                            // is checked here, on the board; what it says is not printed.
+                            mc::Advert adv;
+                            mc::Status as = mc::decode_advert(f.payload, adv);
+                            int64_t v0 = esp_timer_get_time();
+                            bool sig_ok = as == mc::Status::Ok && mc::verify_advert(adv);
+                            int64_t v1 = esp_timer_get_time();
+                            if (sig_ok) ++adv_valid; else ++adv_not_valid;
+                            std::printf("# ADV n=%" PRIu32 " decode=%s signature=%s verify_us=%" PRId64 "\n", seq, mc::to_string(as),
+                                        sig_ok ? "valid" : "NOT_VALID", v1 - v0);
+                        }
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+                        if (isOurAdvert(f)) {
+                            ++g_advert_echoes;
+                            std::printf("# ECHO n=%" PRIu32 " our ADVERT, passed on by a repeater: path_byte=0x%02x path_len=%u rssi=%.1f snr=%.2f (%" PRIu32 " heard so far)\n",
+                                        seq, f.path_length_byte, (unsigned)f.path.size, (double)rssi, (double)snr, g_advert_echoes);
+                        }
+#endif
                     },
                     [&](const meshy::Identified&) {
                         std::printf("# RX n=%" PRIu32 " not identified (sync word 0x%02x)\n", seq, tuning->sync_word);
                     });
             }
         }
+        watchReceiver(*tuning, irq);
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+        // After the receive handling above, so that a frame which arrived
+        // while listening before talking is read before the next try.
+        if (advert_wanted) {
+            if (sendNetworkAdvert(*tuning)) {
+                advert_wanted = false;
+            } else if (nowMs() - advert_wanted_ms > 30000) {
+                std::printf("# ADVERT not sent: the channel stayed in use for 30 s\n");
+                advert_wanted = false;
+            }
+        }
+#endif
         if (nowMs() - last_stat >= 30000) {
             last_stat = nowMs();
             std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
-                        " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
-                        mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus());
+                        " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
+                        " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus(), (double)g_watch.baseline, g_watch.on ? "on" : "off",
+                        g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid);
         }
         sleepMs(2);
     }

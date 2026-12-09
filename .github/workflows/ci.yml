@@ -188,6 +188,12 @@ jobs:
           idf.py set-target esp32s3
           idf.py build
           idf.py -DMESHY_DEVICE_ALLOW_TX=1 build
+          # The one-ADVERT build, as it is meant to be made: in a build
+          # directory of its own, without the test frames' transmitter.
+          idf.py -B build-advert -DMESHY_DEVICE_ALLOW_NET_ADVERT=1 build
+          if grep -q 'MESHY_DEVICE_ALLOW_TX' build-advert/CMakeCache.txt; then
+            echo "the one-ADVERT build must not be made with the test transmitter"; exit 1
+          fi
       - name: The sniffer has no transmit path
         run: |
           # SetTx is opcode 0x83, SetPaConfig 0x95, SetTxParams 0x8E, WriteBuffer 0x0E.

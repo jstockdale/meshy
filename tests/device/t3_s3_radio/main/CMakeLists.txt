@@ -30,3 +30,12 @@ endif()
 if(MESHY_DEVICE_ALLOW_TX)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_DEVICE_ALLOW_TX=1)
 endif()
+
+# Also off unless asked for, and a different thing: one real, signed ADVERT
+# on a MeshCore network tuning, at full power, once per boot. See main.cpp.
+# idf.py keeps -D settings in the build directory, so a later build there
+# without the option still has it: use a build directory of its own, or
+# pass -DMESHY_DEVICE_ALLOW_NET_ADVERT=0 to go back.
+if(MESHY_DEVICE_ALLOW_NET_ADVERT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_DEVICE_ALLOW_NET_ADVERT=1)
+endif()

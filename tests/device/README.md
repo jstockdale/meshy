@@ -155,8 +155,10 @@ The console is the board's own USB port. Keys: `1` a MeshCore test
 frequency that is no network's (921.000 MHz, 62.5 kHz, SF7), `2` the US
 MeshCore setting from community listings, `3` the specification's default,
 `m` and `l` the US MediumFast and LongFast default channels of a Meshtastic
-network, `n` the noise floor. On a MeshCore tuning the output is the
-sniffer's (a JSON line per frame, `#` lines otherwise); on a Meshtastic
+network, `n` the noise floor and the radio's interrupt flags, `w` the
+receiver watchdog off and on, `r` start reception again. On a MeshCore
+tuning the output is the sniffer's (a JSON line per frame, `#` lines
+otherwise); on a Meshtastic
 tuning it is the `RX` and `MESH` lines of `t_display_p4_radio`, so `replay`
 and `analyze.py` work on a capture as described above. At start-up it prints
 the same `# KAT` known-answer lines as the sniffer, more for Ed25519 (the
@@ -164,6 +166,25 @@ public keys of two test identities from their seeds, a signature made and
 checked, an ADVERT signed and verified, and how long each operation takes
 on the board), and what it found out about the radio module (TCXO or
 crystal).
+
+**The receiver watchdog.** Left in continuous receive on a busy band, this
+board's SX1262 goes deaf every few seconds: the reading of `GetRssiInst`
+steps from about -92 to -77 dBm between two readings 5 ms apart and stays
+there, with no interrupt pending and the chip still reporting receive mode,
+and from then on only strong frames are received. `SetRx` again does not
+cure it; `SetStandby` and then `SetRx` does, at once. The receive loop
+therefore watches the floor and restarts reception through standby when it
+has risen 8 dB for about 0.3 s with no frame arriving, and also when a
+preamble was detected and no frame or error followed in the time the
+longest frame takes. The `# STAT` line counts the restarts and the time
+spent deaf. Without the watchdog the board heard 4 frames in an hour on a
+network that, with it, gives several a minute; `docs/VALIDATION.md` has the
+measurements. The data sheet's `SetLoRaSymbNumTimeout` (section 13.4.9) is
+not a cure in continuous receive: with a symbol count set, the chip raises
+Timeout and drops to standby whenever that many symbols pass with nothing
+detected. A driver for this radio that listens for long needs something
+like this watchdog. meshy has no radio driver, so this lives in the test
+firmware.
 
 ### Off-network transmit test
 
@@ -189,6 +210,43 @@ of `tools/meshcore/README.md`, section 8.3.
 This transmits. Only use it where you are allowed to, and flash the default
 build again afterwards so the board is left unable to transmit.
 
+### One real ADVERT on a network
+
+```sh
+idf.py -B build-advert -DMESHY_DEVICE_ALLOW_NET_ADVERT=1 build
+idf.py -B build-advert -p PORT flash
+python ../tools/net_advert.py PORT advert.log --check-only      # builds and checks, sends nothing
+python ../tools/net_advert.py PORT advert.log --listen 300      # sends it, once
+idf.py -p PORT flash                                            # the default build again
+```
+
+The opposite case from the test transmitter: one real frame where a network
+listens. With that flag the firmware can send a single signed ADVERT for a
+chat node named `meshy-test`, flood-routed, with an empty path and no
+position, at +22 dBm, on a MeshCore tuning that is not the test tuning.
+The rules are in the code and the driver holds to them:
+
+- one per boot, and the build made for this need not contain the test
+  frames' transmitter at all (leave `MESHY_DEVICE_ALLOW_TX` off);
+- the time in the ADVERT is real: the host sets the board's clock (key
+  `T`), and the board refuses to build an ADVERT without it;
+- the identity is generated on the board for that one frame and its seed is
+  wiped as soon as the ADVERT is signed, so nothing else can be sent as
+  that node;
+- key `p` builds and prints the frame and sends nothing. `net_advert.py`
+  then checks those bytes on the desktop three ways that share no code
+  (the layout by hand, the signature with the `cryptography` package, and
+  meshy's desktop decoder against the specification author's reference
+  parser), and only if all pass does it press `A`, which sends exactly
+  those bytes;
+- it then listens, and counts frames that carry the same ADVERT payload
+  behind a longer path: a repeater passing it on.
+
+This puts a frame, and a node name, in front of everyone on that network.
+Each run needs to have been agreed beforehand, for that run. Use a build
+directory of its own (`-B`), because `idf.py` remembers `-D` settings, and
+flash the default build afterwards.
+
 ## `common/meshy/`
 
 An ESP-IDF component wrapper that points at this checkout's `include/` and
@@ -200,4 +258,5 @@ builds meshy through its real component manifest.
 
 `capture.py` resets a board over its USB-UART bridge and records the
 console, optionally sending keystrokes at set times. `replay.cpp` and
-`analyze.py` are described above.
+`analyze.py` are described above. `net_advert.py` drives the one-ADVERT
+build of `t3_s3_radio`, as described there.
