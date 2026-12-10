@@ -344,6 +344,14 @@ inline Status decode_gateway_envelope_cbor(const_byte_span buf, GatewayEnvelope&
     return Status::Ok;
 }
 
+// RFC-0006 §5.2 transit-mask bit for a network family.
+// Families 0..31 map to bit `family`; private families 32..255 map to bit 31
+// (`1u << min(family, 31)`) so loop detection never shifts by >= 32 (UB) or yields 0.
+constexpr std::uint32_t family_transit_bit(std::uint8_t family) noexcept {
+    const std::uint8_t shift = (family < 32u) ? family : 31u;
+    return std::uint32_t{1} << shift;
+}
+
 // Compute the 16-byte RFC-0006 §4.3 gateway deduplication key:
 // BLAKE2s-256("kestrel-v1-gw-dedup" || src_net_family || origin_msg_id || BLAKE2s-256(payload))[0..16].
 inline void gateway_dedup_key(const GatewayEnvelope& env, std::uint8_t out[16]) noexcept {

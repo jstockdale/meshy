@@ -1356,6 +1356,197 @@ void test_security_crypto_hardening() {
     }
 }
 
+void test_rfc_wire_audit_sync() {
+    const char* S = "rfc_wire_audit_sync";
+
+    // 1. RFC-0004 §2.1 full-frame relay dedup digest covers frame[6..], catching tail mutations.
+    {
+        std::uint8_t f1[kHeaderLen + 64] = {};
+        FrameHeader h{};
+        h.hop_limit = 3; h.hop_start = 3;
+        h.frame_type = FrameType::DmData;
+        h.src_id[0] = 0x11; h.dst_tag[0] = 0x22;
+        h.epoch = 1; h.seq = 7;
+        CHECK(S, encode_header(h, byte_span{ f1, sizeof f1 }) == Status::Ok);
+        for (std::size_t i = kHeaderLen; i < sizeof f1; ++i) f1[i] = static_cast<std::uint8_t>(i);
+        std::uint8_t f2[sizeof f1];
+        std::memcpy(f2, f1, sizeof f1);
+        f2[sizeof f2 - 1u] ^= 0x80u;  // mutate tail byte well past first 32 body bytes
+        std::uint8_t d1[12] = {}, d2[12] = {}, d3[12] = {};
+        CHECK(S, frame_relay_digest(const_byte_span{ f1, sizeof f1 }, d1) == Status::Ok);
+        CHECK(S, frame_relay_digest(const_byte_span{ f2, sizeof f2 }, d2) == Status::Ok);
+        CHECK(S, !ct_equal(d1, d2, 12u));
+        // Mutating mutable prefix [0..6] must NOT change relay digest.
+        f1[0] = 2u; f1[4] = 0xAAu;
+        CHECK(S, frame_relay_digest(const_byte_span{ f1, sizeof f1 }, d3) == Status::Ok);
+        CHECK(S, ct_equal(d1, d3, 12u));
+    }
+
+    // 2. SX126x / AN1200.13 LDRO threshold parity (t_sym >= 16.38 ms).
+    {
+        CHECK(S, lora_should_enable_ldro(12u, 250.0f));
+        CHECK(S, !lora_should_enable_ldro(11u, 250.0f));
+        CHECK(S, lora_should_enable_ldro(11u, 125.0f));
+        CHECK(S, !lora_should_enable_ldro(10u, 125.0f));
+        CHECK(S, !lora_should_enable_ldro(9u, 250.0f));
+        CHECK(S, !lora_should_enable_ldro(4u, 125.0f));
+    }
+
+    // 3. RFC-0006 §5.2 private gateway family transit bit (never 0 / never shifts >= 32).
+    {
+        CHECK(S, family_transit_bit(0u) == 1u);
+        CHECK(S, family_transit_bit(1u) == 2u);
+        CHECK(S, family_transit_bit(31u) == (std::uint32_t{1} << 31));
+        CHECK(S, family_transit_bit(128u) == (std::uint32_t{1} << 31));
+        CHECK(S, family_transit_bit(255u) == (std::uint32_t{1} << 31));
+    }
+
+    if (!crypto_available()) return;
+
+    // 4. RFC-0003 §3.1 Noise_IK header-bound handshake (write/read_msg1_bound & msg2_bound).
+    {
+        const std::uint8_t a_ed[32] = { 0x11 }; const std::uint8_t a_x[32] = { 0x12 };
+        const std::uint8_t b_ed[32] = { 0x21 }; const std::uint8_t b_x[32] = { 0x22 };
+        NodeIdentity a{}, b{};
+        CHECK(S, NodeIdentity::from_seeds(a_ed, a_x, a) == Status::Ok);
+        CHECK(S, NodeIdentity::from_seeds(b_ed, b_x, b) == Status::Ok);
+
+        const std::uint8_t hdr1[20] = { 0x11, 0x03, 1,2,3,4,5,6,7,8, 9,10,11,12, 1,0, 1,0,0,0 };
+        std::uint8_t hdr1_bad[20];
+        std::memcpy(hdr1_bad, hdr1, 20);
+        hdr1_bad[16] = 2u;  // attacker rewrites seq 1 -> 2
+
+        const std::uint8_t ea[32] = { 0x51 };
+        const std::uint8_t eb[32] = { 0x52 };
+        NoiseHandshake ha{}, hb_bad{}, hb{};
+        CHECK(S, ha.init(a, b.node_id, b.ed_pub, b.x_pub, true, ea) == Status::Ok);
+        CHECK(S, hb_bad.init(b, a.node_id, a.ed_pub, a.x_pub, false, eb) == Status::Ok);
+        CHECK(S, hb.init(b, a.node_id, a.ed_pub, a.x_pub, false, eb) == Status::Ok);
+
+        std::uint8_t m1[160] = {}, pt[64] = {};
+        std::size_t n1 = 0, pn = 0;
+        CHECK(S, ha.write_msg1_bound(const_byte_span{ hdr1, 20 }, const_byte_span{},
+                                     byte_span{ m1, sizeof m1 }, &n1) == Status::Ok);
+        CHECK(S, hb_bad.read_msg1_bound(const_byte_span{ hdr1_bad, 20 },
+                                        const_byte_span{ m1, n1 },
+                                        byte_span{ pt, sizeof pt }, &pn) == Status::AuthFailed);
+        CHECK(S, hb.read_msg1_bound(const_byte_span{ hdr1, 20 },
+                                    const_byte_span{ m1, n1 },
+                                    byte_span{ pt, sizeof pt }, &pn) == Status::Ok);
+
+        const std::uint8_t hdr2[20] = { 0x11, 0x03, 9,8,7,6,5,4,3,2, 1,2,3,4, 1,0, 5,0,0,0 };
+        std::uint8_t hdr2_bad[20];
+        std::memcpy(hdr2_bad, hdr2, 20);
+        hdr2_bad[14] = 9u;  // attacker tampers epoch
+        std::uint8_t m2[160] = {};
+        std::size_t n2 = 0;
+        DmSession sb{}, sa{};
+        CHECK(S, hb.write_msg2_bound(const_byte_span{ hdr2, 20 }, const_byte_span{},
+                                     byte_span{ m2, sizeof m2 }, &n2, sb) == Status::Ok);
+        CHECK(S, ha.read_msg2_bound(const_byte_span{ hdr2_bad, 20 },
+                                    const_byte_span{ m2, n2 },
+                                    byte_span{ pt, sizeof pt }, &pn, sa) == Status::AuthFailed);
+        CHECK(S, ha.read_msg2_bound(const_byte_span{ hdr2, 20 },
+                                    const_byte_span{ m2, n2 },
+                                    byte_span{ pt, sizeof pt }, &pn, sa) == Status::Ok);
+        CHECK(S, sa.sas_code() == sb.sas_code());
+
+        // 5. BLE 512-byte MTU DM round-trip (RFC-0006 §2.3).
+        std::uint8_t big_cbor[300];
+        CborWriter cw(byte_span{ big_cbor, sizeof big_cbor });
+        CHECK(S, cw.write_map_header(2u) == Status::Ok);
+        CHECK(S, cw.write_uint(0u) == Status::Ok);
+        CHECK(S, cw.write_uint(kAppPortText) == Status::Ok);
+        CHECK(S, cw.write_uint(1u) == Status::Ok);
+        std::uint8_t big_txt[260];
+        std::memset(big_txt, 'B', sizeof big_txt);
+        CHECK(S, cw.write_bytes(const_byte_span{ big_txt, sizeof big_txt }) == Status::Ok);
+        std::uint8_t big_frame[kMaxBleFrameLen] = {};
+        std::size_t bf_len = 0;
+        CHECK(S, sa.encrypt_dm(1u, 1u, const_byte_span{ big_cbor, cw.len() }, 0u, false, false,
+                               nullptr, byte_span{ big_frame, sizeof big_frame }, &bf_len,
+                               kMaxBleFrameLen) == Status::Ok);
+        CHECK(S, bf_len > kMaxLoraFrameLen && bf_len <= kMaxBleFrameLen);
+        std::uint8_t dec_buf[kMaxBleFrameLen] = {};
+        FrameHeader dec_hdr{};
+        std::size_t dec_len = 0;
+        CHECK(S, sb.decrypt_dm(const_byte_span{ big_frame, bf_len },
+                               byte_span{ dec_buf, sizeof dec_buf }, dec_hdr, &dec_len,
+                               kMaxBleFrameLen) == Status::Ok);
+        CHECK(S, dec_len == cw.len() && ct_equal(dec_buf, big_cbor, dec_len));
+    }
+
+    // 6. Mode A one-way epoch root reboot resync, out-of-order skipped keys, SkipLimitExceeded,
+    //    explicit allowlist enforcement, and Mode B port-6 / restore_last_tx checks.
+    {
+        const std::uint8_t s_ed[32] = { 0x31 }; const std::uint8_t s_x[32] = { 0x32 };
+        const std::uint8_t o_ed[32] = { 0x41 }; const std::uint8_t o_x[32] = { 0x42 };
+        NodeIdentity alice{}, outsider{};
+        CHECK(S, NodeIdentity::from_seeds(s_ed, s_x, alice) == Status::Ok);
+        CHECK(S, NodeIdentity::from_seeds(o_ed, o_x, outsider) == Status::Ok);
+        KeyStore<4, 8> ks{};
+        CHECK(S, ks.pin_peer(alice.node_id, alice.ed_pub, alice.x_pub) == KeyStoreStatus::Ok);
+        CHECK(S, ks.pin_peer(outsider.node_id, outsider.ed_pub, outsider.x_pub) == KeyStoreStatus::Ok);
+
+        const std::uint8_t gid[32] = { 0x77 };
+        const std::uint8_t init_ck[32] = { 0x33 };
+        GroupChannel<8> tx{}, rx{};
+        CHECK(S, tx.init(gid, GroupMode::SignedSenderKeys) == Status::Ok);
+        CHECK(S, rx.init(gid, GroupMode::SignedSenderKeys) == Status::Ok);
+        rx.set_require_allowlist(true);
+        // Outsider blocked when allowlist is required.
+        CHECK(S, rx.set_sender_chain(outsider.node_id, init_ck) == Status::UnauthorizedMember);
+        CHECK(S, rx.allow_member(alice.node_id) == Status::Ok);
+        CHECK(S, rx.set_sender_chain_for_epoch(alice.node_id, 1u, init_ck) == Status::Ok);
+        CHECK(S, tx.set_sender_chain_for_epoch(alice.node_id, 1u, init_ck) == Status::Ok);
+
+        const std::uint8_t p1[] = { 0xA2, 0x00, 0x00, 0x01, 0x62, 'm', '1' };
+        const std::uint8_t p2[] = { 0xA2, 0x00, 0x00, 0x01, 0x62, 'm', '2' };
+        const std::uint8_t p3[] = { 0xA2, 0x00, 0x00, 0x01, 0x62, 'm', '3' };
+        std::uint8_t f1[255] = {}, f2[255] = {}, f3[255] = {}, pt[255] = {};
+        std::size_t n1 = 0, n2 = 0, n3 = 0;
+        CHECK(S, tx.encrypt_group(alice, 1u, 1u, const_byte_span{ p1, sizeof p1 }, 3u, false,
+                                  byte_span{ f1, sizeof f1 }, &n1) == Status::Ok);
+        CHECK(S, tx.encrypt_group(alice, 1u, 2u, const_byte_span{ p2, sizeof p2 }, 3u, false,
+                                  byte_span{ f2, sizeof f2 }, &n2) == Status::Ok);
+        // Out-of-order: deliver f2 then f1 via 8-slot skipped-key cache.
+        DecryptedGroupFrame res{};
+        CHECK(S, rx.decrypt_group(const_byte_span{ f2, n2 }, ks, byte_span{ pt, sizeof pt }, res) == Status::Ok);
+        CHECK(S, res.plaintext_len == sizeof p2 && ct_equal(pt, p2, sizeof p2));
+        CHECK(S, rx.decrypt_group(const_byte_span{ f1, n1 }, ks, byte_span{ pt, sizeof pt }, res) == Status::Ok);
+        CHECK(S, res.plaintext_len == sizeof p1 && ct_equal(pt, p1, sizeof p1));
+
+        // Sender reboots to epoch 2: advances one-way epoch root; receiver catches up cleanly!
+        CHECK(S, tx.encrypt_group(alice, 2u, 1u, const_byte_span{ p3, sizeof p3 }, 3u, false,
+                                  byte_span{ f3, sizeof f3 }, &n3) == Status::Ok);
+        CHECK(S, rx.decrypt_group(const_byte_span{ f3, n3 }, ks, byte_span{ pt, sizeof pt }, res) == Status::Ok);
+        CHECK(S, res.plaintext_len == sizeof p3 && ct_equal(pt, p3, sizeof p3));
+        std::uint16_t rx_ep = 0u;
+        CHECK(S, rx.get_sender_chain_full(alice.node_id, &rx_ep, nullptr, nullptr) && rx_ep == 2u);
+        // Past epoch frame must return SkipLimitExceeded once epoch root advanced.
+        CHECK(S, rx.decrypt_group(const_byte_span{ f1, n1 }, ks, byte_span{ pt, sizeof pt }, res) == Status::SkipLimitExceeded);
+
+        // Revoking alice immediately blocks future frames with UnauthorizedMember.
+        rx.revoke_member(alice.node_id);
+        std::uint8_t f4[255] = {};
+        std::size_t n4 = 0;
+        CHECK(S, tx.encrypt_group(alice, 2u, 2u, const_byte_span{ p1, sizeof p1 }, 3u, false,
+                                  byte_span{ f4, sizeof f4 }, &n4) == Status::Ok);
+        CHECK(S, rx.decrypt_group(const_byte_span{ f4, n4 }, ks, byte_span{ pt, sizeof pt }, res) == Status::UnauthorizedMember);
+
+        // Mode B: restore_last_tx blocks epoch/seq reuse, and port 6 (GatewayEnvelope) is forbidden.
+        const std::uint8_t sec[32] = { 0x5C };
+        GroupChannel<4> mb{};
+        CHECK(S, mb.init(gid, GroupMode::SymmetricGroup, sec) == Status::Ok);
+        mb.restore_last_tx(1u, 1u);
+        CHECK(S, mb.encrypt_group(alice, 1u, 1u, const_byte_span{ p1, sizeof p1 }, 3u, false,
+                                  byte_span{ f1, sizeof f1 }, &n1) == Status::ReplayOrMissingKey);
+        const std::uint8_t gw_cbor[] = { 0xA2, 0x00, static_cast<std::uint8_t>(kAppPortGatewayEnvelope), 0x01, 0x62, 'g', 'w' };
+        CHECK(S, mb.encrypt_group(alice, 2u, 1u, const_byte_span{ gw_cbor, sizeof gw_cbor }, 3u, false,
+                                  byte_span{ f1, sizeof f1 }, &n1) == Status::DmOnlyPortForbidden);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fail-closed NULL backend tests
 // ---------------------------------------------------------------------------
@@ -1398,6 +1589,7 @@ int main() {
     test_three_protocol_front_door();
     test_checked_in_vector_packs();
     test_security_gateway_trust_tier_bypass();
+    test_rfc_wire_audit_sync();
 
     if (have_crypto) {
         test_03_identity_beacons();

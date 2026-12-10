@@ -23,9 +23,11 @@
 
 namespace meshy::kestrel {
 
-inline constexpr std::uint16_t kDomainGroupData   = 0x0002u;
-inline constexpr std::uint16_t kDirGroupOrLink    = 0x0000u;
-inline constexpr std::size_t   kMaxSenderSkip     = 32u;
+inline constexpr std::uint16_t kDomainGroupData        = 0x0002u;
+inline constexpr std::uint16_t kDirGroupOrLink         = 0x0000u;
+inline constexpr std::size_t   kMaxSenderSkip          = 32u;
+inline constexpr std::uint16_t kMaxEpochRatchetJump    = 64u;
+inline constexpr std::size_t   kMaxGroupSkippedKeys    = 8u;
 inline constexpr std::size_t   kMaxSenderKeyDistCborLen = 96u;
 
 enum class GroupMode : std::uint8_t {
@@ -126,7 +128,42 @@ inline void build_group_aad(const_byte_span    imm_hdr,
     std::memcpy(out + 34, group_id, 32);
 }
 
-inline Status check_group_allowed_port(const_byte_span cbor_payload) noexcept {
+inline void derive_epoch_init_root(const std::uint8_t chain_key[32],
+                                   std::uint8_t       root_out[32]) noexcept {
+    static constexpr std::uint8_t kInitLabel[25] = {
+        'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','e','p','o','c','h','-','i','n','i','t'
+    };
+    const const_byte_span parts[1] = { const_byte_span{ kInitLabel, sizeof kInitLabel } };
+    hkdf_expand_32(chain_key, parts, 1, root_out);
+}
+
+inline void advance_epoch_root_one_way(const std::uint8_t root_in[32],
+                                       std::uint16_t      steps,
+                                       std::uint8_t       root_out[32],
+                                       std::uint8_t       ck_out[32]) noexcept {
+    static constexpr std::uint8_t kRootLabel[25] = {
+        'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','e','p','o','c','h','-','r','o','o','t'
+    };
+    static constexpr std::uint8_t kChainLabel[26] = {
+        'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','e','p','o','c','h','-','c','h','a','i','n'
+    };
+    std::uint8_t cur[32];
+    std::memcpy(cur, root_in, 32);
+    const const_byte_span r_parts[1] = { const_byte_span{ kRootLabel, sizeof kRootLabel } };
+    for (std::uint16_t i = 0; i < steps; ++i) {
+        std::uint8_t next[32];
+        hkdf_expand_32(cur, r_parts, 1, next);
+        std::memcpy(cur, next, 32);
+        secure_zero(next, sizeof next);
+    }
+    std::memcpy(root_out, cur, 32);
+    const const_byte_span c_parts[1] = { const_byte_span{ kChainLabel, sizeof kChainLabel } };
+    hkdf_expand_32(cur, c_parts, 1, ck_out);
+    secure_zero(cur, sizeof cur);
+}
+
+inline Status check_group_allowed_port(const_byte_span cbor_payload,
+                                       GroupMode       mode = GroupMode::SignedSenderKeys) noexcept {
     Status st = validate_deterministic_cbor(cbor_payload);
     if (st != Status::Ok) return st;
     if (cbor_payload.size == 0u) return Status::CborTruncated;
@@ -154,7 +191,8 @@ inline Status check_group_allowed_port(const_byte_span cbor_payload) noexcept {
     }
     if (port == kAppPortAdmin ||
         port == kAppPortSenderKeyDist ||
-        port == kAppPortGatewayControl) {
+        port == kAppPortGatewayControl ||
+        (mode == GroupMode::SymmetricGroup && port == kAppPortGatewayEnvelope)) {
         return Status::DmOnlyPortForbidden;
     }
     return Status::Ok;
@@ -171,11 +209,22 @@ public:
     void clear() noexcept {
         secure_zero(group_secret_, sizeof group_secret_);
         has_group_secret_ = false;
+        require_allowlist_ = false;
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             secure_zero(chains_[i].chain_key, sizeof chains_[i].chain_key);
+            secure_zero(chains_[i].epoch_root, sizeof chains_[i].epoch_root);
             chains_[i].used = false;
+            chains_[i].sender_epoch = 0u;
+            allowed_members_[i].used = false;
+            std::memset(allowed_members_[i].member_id, 0, 8);
             sym_replay_[i]  = SymReplaySlot{};
         }
+        for (std::size_t i = 0; i < kMaxGroupSkippedKeys; ++i) {
+            secure_zero(skipped_keys_[i].chain_key, sizeof skipped_keys_[i].chain_key);
+            skipped_keys_[i].used  = false;
+            skipped_keys_[i].epoch = 0u;
+        }
+        skipped_cursor_  = 0u;
         has_last_tx_     = false;
         last_tx_epoch_   = 0u;
         last_tx_seq_     = 0u;
@@ -203,23 +252,118 @@ public:
     const std::uint8_t* group_tag() const noexcept { return group_tag_; }
     GroupMode           mode()      const noexcept { return mode_; }
 
+    // Enable or disable strict per-group Mode A member allowlist enforcement (RFC-0003 §5.1).
+    void set_require_allowlist(bool require) noexcept { require_allowlist_ = require; }
+    bool require_allowlist() const noexcept { return require_allowlist_; }
+
+    Status allow_member(const std::uint8_t member_id[8]) noexcept {
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            if (allowed_members_[i].used && ct_equal(allowed_members_[i].member_id, member_id, 8)) {
+                return Status::Ok;
+            }
+        }
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            if (!allowed_members_[i].used) {
+                allowed_members_[i].used = true;
+                std::memcpy(allowed_members_[i].member_id, member_id, 8);
+                return Status::Ok;
+            }
+        }
+        return Status::MemberTableFull;
+    }
+
+    bool is_member_allowed(const std::uint8_t member_id[8]) const noexcept {
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            if (allowed_members_[i].used && ct_equal(allowed_members_[i].member_id, member_id, 8)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void revoke_member(const std::uint8_t member_id[8]) noexcept {
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            if (allowed_members_[i].used && ct_equal(allowed_members_[i].member_id, member_id, 8)) {
+                allowed_members_[i].used = false;
+                std::memset(allowed_members_[i].member_id, 0, 8);
+            }
+            if (chains_[i].used && ct_equal(chains_[i].sender_id, member_id, 8)) {
+                secure_zero(chains_[i].chain_key, sizeof chains_[i].chain_key);
+                secure_zero(chains_[i].epoch_root, sizeof chains_[i].epoch_root);
+                chains_[i].used = false;
+                chains_[i].sender_epoch = 0u;
+            }
+        }
+        for (std::size_t i = 0; i < kMaxGroupSkippedKeys; ++i) {
+            if (skipped_keys_[i].used && ct_equal(skipped_keys_[i].sender_id, member_id, 8)) {
+                secure_zero(skipped_keys_[i].chain_key, sizeof skipped_keys_[i].chain_key);
+                skipped_keys_[i].used  = false;
+                skipped_keys_[i].epoch = 0u;
+            }
+        }
+    }
+
+    void restore_last_tx(std::uint16_t epoch, std::uint32_t seq) noexcept {
+        if (epoch > 0u && seq > 0u) {
+            has_last_tx_   = true;
+            last_tx_epoch_ = epoch;
+            last_tx_seq_   = seq;
+        }
+    }
+    bool          has_last_tx()   const noexcept { return has_last_tx_; }
+    std::uint16_t last_tx_epoch() const noexcept { return last_tx_epoch_; }
+    std::uint32_t last_tx_seq()   const noexcept { return last_tx_seq_; }
+
     Status set_sender_chain(const std::uint8_t sender_id[8],
                             const std::uint8_t chain_key[32]) noexcept {
+        return set_sender_chain_for_epoch(sender_id, 0u, chain_key);
+    }
+
+    Status set_sender_chain_for_epoch(const std::uint8_t sender_id[8],
+                                      std::uint16_t      sender_epoch,
+                                      const std::uint8_t chain_key[32]) noexcept {
+        std::uint8_t root[32];
+        detail::derive_epoch_init_root(chain_key, root);
+        const Status st = set_sender_chain_with_epoch(sender_id, sender_epoch, chain_key, root);
+        secure_zero(root, sizeof root);
+        return st;
+    }
+
+    Status set_sender_chain_with_epoch(const std::uint8_t sender_id[8],
+                                       std::uint16_t      sender_epoch,
+                                       const std::uint8_t chain_key[32],
+                                       const std::uint8_t epoch_root[32]) noexcept {
+        if (mode_ == GroupMode::SignedSenderKeys && require_allowlist_ &&
+            !is_member_allowed(sender_id)) {
+            return Status::UnauthorizedMember;
+        }
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             if (chains_[i].used && ct_equal(chains_[i].sender_id, sender_id, 8)) {
+                chains_[i].sender_epoch = sender_epoch;
                 std::memcpy(chains_[i].chain_key, chain_key, 32);
+                std::memcpy(chains_[i].epoch_root, epoch_root, 32);
                 return Status::Ok;
             }
         }
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             if (!chains_[i].used) {
                 chains_[i].used = true;
+                chains_[i].sender_epoch = sender_epoch;
                 std::memcpy(chains_[i].sender_id, sender_id, 8);
                 std::memcpy(chains_[i].chain_key, chain_key, 32);
+                std::memcpy(chains_[i].epoch_root, epoch_root, 32);
                 return Status::Ok;
             }
         }
         return Status::MemberTableFull;
+    }
+
+    void bind_sender_epoch(const std::uint8_t sender_id[8], std::uint16_t epoch) noexcept {
+        if (epoch == 0u) return;
+        SenderChain* slot = find_chain_mut(sender_id);
+        if (slot != nullptr && slot->sender_epoch == 0u) {
+            slot->sender_epoch = epoch;
+        }
     }
 
     bool get_sender_chain(const std::uint8_t sender_id[8],
@@ -227,6 +371,21 @@ public:
         for (std::size_t i = 0; i < MaxMembers; ++i) {
             if (chains_[i].used && ct_equal(chains_[i].sender_id, sender_id, 8)) {
                 std::memcpy(chain_key_out, chains_[i].chain_key, 32);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool get_sender_chain_full(const std::uint8_t sender_id[8],
+                               std::uint16_t*     sender_epoch_out,
+                               std::uint8_t       chain_key_out[32],
+                               std::uint8_t       epoch_root_out[32]) const noexcept {
+        for (std::size_t i = 0; i < MaxMembers; ++i) {
+            if (chains_[i].used && ct_equal(chains_[i].sender_id, sender_id, 8)) {
+                if (sender_epoch_out != nullptr) *sender_epoch_out = chains_[i].sender_epoch;
+                if (chain_key_out != nullptr) std::memcpy(chain_key_out, chains_[i].chain_key, 32);
+                if (epoch_root_out != nullptr) std::memcpy(epoch_root_out, chains_[i].epoch_root, 32);
                 return true;
             }
         }
@@ -254,7 +413,7 @@ public:
                 return Status::ReplayOrMissingKey;
             }
         }
-        Status st = detail::check_group_allowed_port(cbor_payload);
+        Status st = detail::check_group_allowed_port(cbor_payload, mode_);
         if (st != Status::Ok) return st;
 
         const std::size_t sig_overhead = (mode_ == GroupMode::SignedSenderKeys) ? 64u : 0u;
@@ -289,12 +448,32 @@ public:
         std::uint8_t nonce[12];
         build_nonce(kDomainGroupData, kDirGroupOrLink, epoch, seq, nonce);
 
-        std::uint8_t mk[32];
-        SenderChain* mode_a_slot = nullptr;
-        std::uint8_t next_ck[32] = {};
+        std::uint8_t  mk[32];
+        SenderChain*  mode_a_slot = nullptr;
+        std::uint16_t eff_epoch   = 0u;
+        std::uint8_t  eff_root[32] = {};
+        std::uint8_t  next_ck[32]  = {};
         if (mode_ == GroupMode::SignedSenderKeys) {
             mode_a_slot = find_chain_mut(sender.node_id);
             if (mode_a_slot == nullptr) return Status::MissingSenderChain;
+
+            std::uint8_t eff_ck[32];
+            if (mode_a_slot->sender_epoch == 0u) {
+                eff_epoch = epoch;
+                std::memcpy(eff_root, mode_a_slot->epoch_root, 32);
+                std::memcpy(eff_ck, mode_a_slot->chain_key, 32);
+            } else if (epoch > mode_a_slot->sender_epoch) {
+                const std::uint16_t jump = static_cast<std::uint16_t>(epoch - mode_a_slot->sender_epoch);
+                if (jump > kMaxEpochRatchetJump) {
+                    return Status::SkipLimitExceeded;
+                }
+                eff_epoch = epoch;
+                detail::advance_epoch_root_one_way(mode_a_slot->epoch_root, jump, eff_root, eff_ck);
+            } else {
+                eff_epoch = mode_a_slot->sender_epoch;
+                std::memcpy(eff_root, mode_a_slot->epoch_root, 32);
+                std::memcpy(eff_ck, mode_a_slot->chain_key, 32);
+            }
 
             static constexpr std::uint8_t kMkLabel[17] = {
                 'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','m','k'
@@ -311,12 +490,13 @@ public:
                 const_byte_span{ ep_le, 2 },
                 const_byte_span{ sq_le, 4 },
             };
-            hkdf_expand_32(mode_a_slot->chain_key, mk_parts, 3, mk);
+            hkdf_expand_32(eff_ck, mk_parts, 3, mk);
 
             const const_byte_span ck_parts[1] = {
                 const_byte_span{ kCkLabel, sizeof kCkLabel },
             };
-            hkdf_expand_32(mode_a_slot->chain_key, ck_parts, 1, next_ck);
+            hkdf_expand_32(eff_ck, ck_parts, 1, next_ck);
+            secure_zero(eff_ck, sizeof eff_ck);
         } else {
             if (!has_group_secret_) return Status::InvalidArgument;
             static constexpr std::uint8_t kSymLabel[17] = {
@@ -339,6 +519,7 @@ public:
             &ct_len);
         secure_zero(mk, sizeof mk);
         if (st != Status::Ok) {
+            secure_zero(eff_root, sizeof eff_root);
             secure_zero(next_ck, sizeof next_ck);
             return st;
         }
@@ -347,9 +528,10 @@ public:
             static constexpr std::uint8_t kSigLabel[18] = {
                 'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','s','i','g'
             };
-            std::uint8_t sig_in[18 + 20 + 32 + 255];
+            std::uint8_t sig_in[18 + 20 + 32 + kMaxLoraFrameLen];
             const std::size_t sig_in_len = 18u + 20u + 32u + ct_len;
             if (sig_in_len > sizeof sig_in) {
+                secure_zero(eff_root, sizeof eff_root);
                 secure_zero(next_ck, sizeof next_ck);
                 return Status::FrameTooLarge;
             }
@@ -361,11 +543,15 @@ public:
             std::uint8_t sig[64];
             st = sender.sign(const_byte_span{ sig_in, sig_in_len }, sig);
             if (st != Status::Ok) {
+                secure_zero(eff_root, sizeof eff_root);
                 secure_zero(next_ck, sizeof next_ck);
                 return st;
             }
             std::memcpy(out.data + kHeaderLen + ct_len, sig, 64);
+            mode_a_slot->sender_epoch = eff_epoch;
+            std::memcpy(mode_a_slot->epoch_root, eff_root, 32);
             std::memcpy(mode_a_slot->chain_key, next_ck, 32);
+            secure_zero(eff_root, sizeof eff_root);
             secure_zero(next_ck, sizeof next_ck);
             if (out_len != nullptr) *out_len = kHeaderLen + ct_len + 64u;
         } else {
@@ -381,9 +567,10 @@ public:
     Status decrypt_group(const_byte_span                        frame,
                          const KeyStore<MaxPinned, MaxObserved>& ks,
                          byte_span                              pt_out,
-                         DecryptedGroupFrame&                   res_out) noexcept {
+                         DecryptedGroupFrame&                   res_out,
+                         std::size_t                            max_mtu = kMaxLoraFrameLen) noexcept {
         Frame parsed{};
-        Status st = decode_frame(frame, parsed, kMaxLoraFrameLen);
+        Status st = decode_frame(frame, parsed, max_mtu);
         if (st != Status::Ok) return st;
         if (parsed.header.frame_type != FrameType::GroupData ||
             !ct_equal(parsed.header.dst_tag, group_tag_, 4)) {
@@ -399,6 +586,21 @@ public:
         std::size_t pt_len = 0;
         bool signed_flag = false;
 
+        // Staged Mode A commit state (committed ONLY after AEAD + CBOR port validation succeed).
+        SenderChain*  commit_slot       = nullptr;
+        std::size_t   commit_skip_hit   = kMaxGroupSkippedKeys;
+        std::uint16_t commit_epoch      = 0u;
+        std::uint8_t  commit_root[32]   = {};
+        std::uint8_t  commit_next_ck[32]= {};
+        std::uint8_t  staged_skips[kMaxGroupSkippedKeys][32] = {};
+        std::size_t   staged_skip_len   = 0u;
+
+        auto zero_staged = [&]() noexcept {
+            secure_zero(commit_root, sizeof commit_root);
+            secure_zero(commit_next_ck, sizeof commit_next_ck);
+            secure_zero(staged_skips, sizeof staged_skips);
+        };
+
         if (mode_ == GroupMode::SignedSenderKeys) {
             if (parsed.body.size < kAeadTagLen + 64u + 1u) {
                 return Status::TruncatedFrame;
@@ -408,6 +610,9 @@ public:
             std::uint8_t sig[64];
             std::memcpy(sig, parsed.body.data + ct_len, 64);
 
+            if (require_allowlist_ && !is_member_allowed(parsed.header.src_id)) {
+                return Status::UnauthorizedMember;
+            }
             const PeerRecord* peer = ks.get(parsed.header.src_id);
             if (peer == nullptr) return Status::NodeIdMismatch;
 
@@ -415,7 +620,7 @@ public:
             static constexpr std::uint8_t kSigLabel[18] = {
                 'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','s','i','g'
             };
-            std::uint8_t sig_in[18 + 20 + 32 + 255];
+            std::uint8_t sig_in[18 + 20 + 32 + kMaxBleFrameLen];
             const std::size_t sig_in_len = 18u + 20u + 32u + ct_len;
             if (sig_in_len > sizeof sig_in) return Status::FrameTooLarge;
             std::memcpy(sig_in + 0,  kSigLabel, 18);
@@ -426,10 +631,6 @@ public:
             st = ed25519_verify_checked(peer->ed_pub, sig,
                                         const_byte_span{ sig_in, sig_in_len });
             if (st != Status::Ok) return st;
-
-            // 2. Bounded forward ratchet lookahead (0..=32) for lost LoRa packets
-            SenderChain* slot = find_chain_mut(parsed.header.src_id);
-            if (slot == nullptr) return Status::MissingSenderChain;
 
             static constexpr std::uint8_t kMkLabel[17] = {
                 'k','e','s','t','r','e','l','-','v','1','-','g','r','p','-','m','k'
@@ -450,32 +651,83 @@ public:
                 const_byte_span{ kCkLabel, sizeof kCkLabel },
             };
 
-            std::uint8_t cand_ck[32];
-            std::memcpy(cand_ck, slot->chain_key, 32);
-            bool found = false;
-            for (std::size_t step = 0; step <= kMaxSenderSkip; ++step) {
-                std::uint8_t mk[32];
-                hkdf_expand_32(cand_ck, mk_parts, 3, mk);
-                const Status dec = aead_decrypt_detached(
-                    mk, nonce, const_byte_span{ aad, sizeof aad }, ct, pt_out, &pt_len);
-                secure_zero(mk, sizeof mk);
-                if (dec == Status::Ok) {
-                    std::uint8_t next_ck[32];
-                    hkdf_expand_32(cand_ck, ck_parts, 1, next_ck);
-                    std::memcpy(slot->chain_key, next_ck, 32);
-                    secure_zero(next_ck, sizeof next_ck);
-                    found = true;
-                    break;
-                }
-                if (step < kMaxSenderSkip) {
-                    std::uint8_t next_ck[32];
-                    hkdf_expand_32(cand_ck, ck_parts, 1, next_ck);
-                    std::memcpy(cand_ck, next_ck, 32);
-                    secure_zero(next_ck, sizeof next_ck);
+            // 2. Check cached skipped chain keys for out-of-order Mode A packets first.
+            for (std::size_t i = 0; i < kMaxGroupSkippedKeys; ++i) {
+                const SkippedGroupKey& sk = skipped_keys_[i];
+                if (sk.used && sk.epoch == parsed.header.epoch &&
+                    ct_equal(sk.sender_id, parsed.header.src_id, 8)) {
+                    std::uint8_t mk[32];
+                    hkdf_expand_32(sk.chain_key, mk_parts, 3, mk);
+                    const Status dec = aead_decrypt_detached(
+                        mk, nonce, const_byte_span{ aad, sizeof aad }, ct, pt_out, &pt_len);
+                    secure_zero(mk, sizeof mk);
+                    if (dec == Status::Ok) {
+                        commit_skip_hit = i;
+                        break;
+                    }
                 }
             }
-            secure_zero(cand_ck, sizeof cand_ck);
-            if (!found) return Status::AuthFailed;
+
+            if (commit_skip_hit == kMaxGroupSkippedKeys) {
+                // 3. One-way epoch root advancement + bounded forward lookahead (0..=32).
+                SenderChain* slot = find_chain_mut(parsed.header.src_id);
+                if (slot == nullptr) return Status::MissingSenderChain;
+
+                std::uint8_t cand_ck[32];
+                if (slot->sender_epoch == 0u) {
+                    commit_epoch = parsed.header.epoch;
+                    std::memcpy(commit_root, slot->epoch_root, 32);
+                    std::memcpy(cand_ck, slot->chain_key, 32);
+                } else if (parsed.header.epoch > slot->sender_epoch) {
+                    const std::uint16_t jump =
+                        static_cast<std::uint16_t>(parsed.header.epoch - slot->sender_epoch);
+                    if (jump > kMaxEpochRatchetJump) {
+                        return Status::SkipLimitExceeded;
+                    }
+                    commit_epoch = parsed.header.epoch;
+                    detail::advance_epoch_root_one_way(slot->epoch_root, jump, commit_root, cand_ck);
+                } else if (parsed.header.epoch == slot->sender_epoch) {
+                    commit_epoch = slot->sender_epoch;
+                    std::memcpy(commit_root, slot->epoch_root, 32);
+                    std::memcpy(cand_ck, slot->chain_key, 32);
+                } else {
+                    return Status::SkipLimitExceeded;
+                }
+
+                bool found = false;
+                for (std::size_t step = 0; step <= kMaxSenderSkip; ++step) {
+                    std::uint8_t mk[32];
+                    hkdf_expand_32(cand_ck, mk_parts, 3, mk);
+                    const Status dec = aead_decrypt_detached(
+                        mk, nonce, const_byte_span{ aad, sizeof aad }, ct, pt_out, &pt_len);
+                    secure_zero(mk, sizeof mk);
+                    if (dec == Status::Ok) {
+                        hkdf_expand_32(cand_ck, ck_parts, 1, commit_next_ck);
+                        commit_slot = slot;
+                        found = true;
+                        break;
+                    }
+                    if (step < kMaxSenderSkip) {
+                        if (staged_skip_len < kMaxGroupSkippedKeys) {
+                            std::memcpy(staged_skips[staged_skip_len], cand_ck, 32);
+                            ++staged_skip_len;
+                        } else {
+                            std::memmove(staged_skips[0], staged_skips[1],
+                                         (kMaxGroupSkippedKeys - 1u) * 32u);
+                            std::memcpy(staged_skips[kMaxGroupSkippedKeys - 1u], cand_ck, 32);
+                        }
+                        std::uint8_t next_ck[32];
+                        hkdf_expand_32(cand_ck, ck_parts, 1, next_ck);
+                        std::memcpy(cand_ck, next_ck, 32);
+                        secure_zero(next_ck, sizeof next_ck);
+                    }
+                }
+                secure_zero(cand_ck, sizeof cand_ck);
+                if (!found) {
+                    zero_staged();
+                    return Status::SkipLimitExceeded;
+                }
+            }
             signed_flag = true;
         } else {
             if (!has_group_secret_) return Status::InvalidArgument;
@@ -500,15 +752,37 @@ public:
             signed_flag = false;
         }
 
-        st = detail::check_group_allowed_port(const_byte_span{ pt_out.data, pt_len });
+        st = detail::check_group_allowed_port(const_byte_span{ pt_out.data, pt_len }, mode_);
         if (st != Status::Ok) {
+            zero_staged();
             if (pt_out.data != nullptr && pt_len > 0u) {
                 secure_zero(pt_out.data, pt_len);
             }
             return st;
         }
 
-        if (mode_ == GroupMode::SymmetricGroup) {
+        // Commit Mode A ratchet/skipped-key state ONLY after AEAD + port checks succeed.
+        if (mode_ == GroupMode::SignedSenderKeys) {
+            if (commit_skip_hit < kMaxGroupSkippedKeys) {
+                secure_zero(skipped_keys_[commit_skip_hit].chain_key, 32);
+                skipped_keys_[commit_skip_hit].used  = false;
+                skipped_keys_[commit_skip_hit].epoch = 0u;
+            } else if (commit_slot != nullptr) {
+                commit_slot->sender_epoch = commit_epoch;
+                std::memcpy(commit_slot->epoch_root, commit_root, 32);
+                std::memcpy(commit_slot->chain_key, commit_next_ck, 32);
+                for (std::size_t i = 0; i < staged_skip_len; ++i) {
+                    const std::size_t idx = skipped_cursor_ % kMaxGroupSkippedKeys;
+                    secure_zero(skipped_keys_[idx].chain_key, 32);
+                    skipped_keys_[idx].used  = true;
+                    std::memcpy(skipped_keys_[idx].sender_id, parsed.header.src_id, 8);
+                    skipped_keys_[idx].epoch = parsed.header.epoch;
+                    std::memcpy(skipped_keys_[idx].chain_key, staged_skips[i], 32);
+                    ++skipped_cursor_;
+                }
+            }
+            zero_staged();
+        } else {
             record_sym_seen(parsed.header.src_id, parsed.header.epoch, parsed.header.seq);
         }
 
@@ -520,9 +794,23 @@ public:
 
 private:
     struct SenderChain {
+        bool          used           = false;
+        std::uint8_t  sender_id[8]   = {};
+        std::uint16_t sender_epoch   = 0u;
+        std::uint8_t  chain_key[32]  = {};
+        std::uint8_t  epoch_root[32] = {};
+    };
+
+    struct AllowedMember {
         bool         used         = false;
-        std::uint8_t sender_id[8] = {};
-        std::uint8_t chain_key[32] = {};
+        std::uint8_t member_id[8] = {};
+    };
+
+    struct SkippedGroupKey {
+        bool          used          = false;
+        std::uint8_t  sender_id[8]  = {};
+        std::uint16_t epoch         = 0u;
+        std::uint8_t  chain_key[32] = {};
     };
 
     struct SymReplaySlot {
@@ -602,17 +890,21 @@ private:
         return nullptr;
     }
 
-    std::uint8_t  group_id_[32]            = {};
-    std::uint8_t  group_tag_[4]            = {};
-    GroupMode     mode_                    = GroupMode::SignedSenderKeys;
-    bool          has_group_secret_        = false;
-    std::uint8_t  group_secret_[32]        = {};
-    SenderChain   chains_[MaxMembers]      = {};
-    bool          has_last_tx_             = false;
-    std::uint16_t last_tx_epoch_           = 0u;
-    std::uint32_t last_tx_seq_             = 0u;
-    SymReplaySlot sym_replay_[MaxMembers]  = {};
-    std::uint64_t sym_replay_tick_         = 0u;
+    std::uint8_t    group_id_[32]                          = {};
+    std::uint8_t    group_tag_[4]                          = {};
+    GroupMode       mode_                                  = GroupMode::SignedSenderKeys;
+    bool            has_group_secret_                      = false;
+    std::uint8_t    group_secret_[32]                      = {};
+    bool            require_allowlist_                     = false;
+    AllowedMember   allowed_members_[MaxMembers]           = {};
+    SenderChain     chains_[MaxMembers]                    = {};
+    SkippedGroupKey skipped_keys_[kMaxGroupSkippedKeys]    = {};
+    std::size_t     skipped_cursor_                        = 0u;
+    bool            has_last_tx_                           = false;
+    std::uint16_t   last_tx_epoch_                         = 0u;
+    std::uint32_t   last_tx_seq_                           = 0u;
+    SymReplaySlot   sym_replay_[MaxMembers]                = {};
+    std::uint64_t   sym_replay_tick_                       = 0u;
 };
 
 }  // namespace meshy::kestrel
