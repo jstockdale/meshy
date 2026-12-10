@@ -566,10 +566,11 @@ KESTREL_MUTATIONS = [
     ("KS-15 gateway envelope enum range check removed", "kestrel/detail/gateway.h",
      "    if (dir_u8 > 2u || kind_u8 > 3u) {\n        return Status::GatewayInvalidField;\n    }\n",
      ""),
-    ("KS-16 group forbidden admin/SKD port check bypassed", "kestrel/detail/group.h",
+    ("KS-16 group forbidden admin/SKD/Mode-B-gateway port check bypassed", "kestrel/detail/group.h",
      "    if (port == kAppPortAdmin ||\n"
      "        port == kAppPortSenderKeyDist ||\n"
-     "        port == kAppPortGatewayControl) {\n"
+     "        port == kAppPortGatewayControl ||\n"
+     "        (mode == GroupMode::SymmetricGroup && port == kAppPortGatewayEnvelope)) {\n"
      "        return Status::DmOnlyPortForbidden;\n"
      "    }\n",
      ""),
@@ -582,6 +583,24 @@ KESTREL_MUTATIONS = [
     ("KS-19 NoiseCipherState UINT64_MAX nonce exhaustion guard bypassed", "kestrel/detail/noise_ik.h",
      "        if (n_ == 0xFFFFFFFFFFFFFFFFull) {\n            return Status::InvalidHandshakeState;\n        }\n        std::uint8_t nonce[12] = {};\n        write_le64(nonce + 4, n_);\n        const Status st = aead_encrypt_detached",
      "        std::uint8_t nonce[12] = {};\n        write_le64(nonce + 4, n_);\n        const Status st = aead_encrypt_detached"),
+    ("KS-20 Noise_IK immutable-header binding removed in read_msg1_inner", "kestrel/detail/noise_ik.h",
+     "        // and remote static-key equality succeed.\n"
+     "        detail::SymmetricState cand_ss = ss_;\n"
+     "        if (imm_hdr_20 != nullptr) {\n"
+     "            cand_ss.mix_hash(const_byte_span{ imm_hdr_20, kImmutableHeaderLen });\n"
+     "        }\n"
+     "        cand_ss.mix_hash(const_byte_span{ re, 32 });\n",
+     "        // and remote static-key equality succeed.\n"
+     "        detail::SymmetricState cand_ss = ss_;\n"
+     "        cand_ss.mix_hash(const_byte_span{ re, 32 });\n"),
+    ("KS-21 Mode A allowlist gate bypassed in decrypt_group", "kestrel/detail/group.h",
+     "            if (require_allowlist_ && !is_member_allowed(parsed.header.src_id)) {\n"
+     "                return Status::UnauthorizedMember;\n"
+     "            }\n",
+     ""),
+    ("KS-22 Mode A one-way epoch root advancement skipped on reboot", "kestrel/detail/group.h",
+     "                } else if (parsed.header.epoch > slot->sender_epoch) {\n",
+     "                } else if (false && parsed.header.epoch > slot->sender_epoch) {\n"),
 ]
 
 BACKENDS = {

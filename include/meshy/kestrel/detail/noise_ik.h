@@ -254,7 +254,8 @@ public:
                       bool                ok_to_bridge,
                       const std::uint8_t* new_dh_priv_32,
                       byte_span           out,
-                      std::size_t*        out_len) noexcept {
+                      std::size_t*        out_len,
+                      std::size_t         max_mtu = kMaxLoraFrameLen) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_) return Status::InvalidHandshakeState;
 
@@ -359,12 +360,12 @@ public:
             }
         }
 
-        if (payload_cbor.size > kMaxLoraFrameLen) {
+        if (max_mtu > kMaxBleFrameLen || payload_cbor.size > max_mtu) {
             zero_cands();
             return Status::FrameTooLarge;
         }
         const std::size_t total = kHeaderLen + r_len + payload_cbor.size + kAeadTagLen;
-        if (total > kMaxLoraFrameLen || out.data == nullptr || total > out.size) {
+        if (total > max_mtu || out.data == nullptr || total > out.size) {
             zero_cands();
             return Status::FrameTooLarge;
         }
@@ -449,12 +450,13 @@ public:
     Status decrypt_dm(const_byte_span frame,
                       byte_span       pt_out,
                       FrameHeader&    hdr_out,
-                      std::size_t*    pt_len_out) noexcept {
+                      std::size_t*    pt_len_out,
+                      std::size_t     max_mtu = kMaxLoraFrameLen) noexcept {
         if (pt_len_out != nullptr) *pt_len_out = 0;
         if (!initialized_) return Status::InvalidHandshakeState;
 
         Frame parsed{};
-        Status st = decode_frame(frame, parsed, kMaxLoraFrameLen);
+        Status st = decode_frame(frame, parsed, max_mtu);
         if (st != Status::Ok) return st;
         if (parsed.header.frame_type != FrameType::DmData) {
             return Status::WrongFrameType;
@@ -1028,6 +1030,71 @@ public:
     }
 
     Status write_msg1(const_byte_span payload, byte_span out, std::size_t* out_len) noexcept {
+        return write_msg1_inner(nullptr, payload, out, out_len);
+    }
+
+    // RFC-0003 §3.1: bind the 20-byte immutable wire frame header (`frame[6..26]`,
+    // including `epoch` and `seq`) into the Noise handshake hash before writing Msg1.
+    Status write_msg1_bound(const_byte_span imm_hdr_20, const_byte_span payload,
+                            byte_span out, std::size_t* out_len) noexcept {
+        if (imm_hdr_20.data == nullptr || imm_hdr_20.size != kImmutableHeaderLen) {
+            if (out_len != nullptr) *out_len = 0;
+            return Status::TruncatedFrame;
+        }
+        return write_msg1_inner(imm_hdr_20.data, payload, out, out_len);
+    }
+
+    Status read_msg1(const_byte_span msg, byte_span payload_out, std::size_t* out_len) noexcept {
+        return read_msg1_inner(nullptr, msg, payload_out, out_len);
+    }
+
+    // RFC-0003 §3.1: authenticate the 20-byte immutable wire frame header (`frame[6..26]`)
+    // via the Noise handshake hash before processing Msg1.
+    Status read_msg1_bound(const_byte_span imm_hdr_20, const_byte_span msg,
+                           byte_span payload_out, std::size_t* out_len) noexcept {
+        if (imm_hdr_20.data == nullptr || imm_hdr_20.size != kImmutableHeaderLen) {
+            if (out_len != nullptr) *out_len = 0;
+            return Status::TruncatedFrame;
+        }
+        return read_msg1_inner(imm_hdr_20.data, msg, payload_out, out_len);
+    }
+
+    Status write_msg2(const_byte_span payload, byte_span out,
+                      std::size_t* out_len, DmSession& session_out) noexcept {
+        return write_msg2_inner(nullptr, payload, out, out_len, session_out);
+    }
+
+    // RFC-0003 §3.1: bind the 20-byte immutable wire frame header (`frame[6..26]`)
+    // into the Noise handshake hash before writing Msg2.
+    Status write_msg2_bound(const_byte_span imm_hdr_20, const_byte_span payload, byte_span out,
+                            std::size_t* out_len, DmSession& session_out) noexcept {
+        if (imm_hdr_20.data == nullptr || imm_hdr_20.size != kImmutableHeaderLen) {
+            if (out_len != nullptr) *out_len = 0;
+            return Status::TruncatedFrame;
+        }
+        return write_msg2_inner(imm_hdr_20.data, payload, out, out_len, session_out);
+    }
+
+    Status read_msg2(const_byte_span msg, byte_span payload_out,
+                     std::size_t* out_len, DmSession& session_out) noexcept {
+        return read_msg2_inner(nullptr, msg, payload_out, out_len, session_out);
+    }
+
+    // RFC-0003 §3.1: authenticate the 20-byte immutable wire frame header (`frame[6..26]`)
+    // via the Noise handshake hash before processing Msg2.
+    Status read_msg2_bound(const_byte_span imm_hdr_20, const_byte_span msg,
+                           byte_span payload_out, std::size_t* out_len,
+                           DmSession& session_out) noexcept {
+        if (imm_hdr_20.data == nullptr || imm_hdr_20.size != kImmutableHeaderLen) {
+            if (out_len != nullptr) *out_len = 0;
+            return Status::TruncatedFrame;
+        }
+        return read_msg2_inner(imm_hdr_20.data, msg, payload_out, out_len, session_out);
+    }
+
+private:
+    Status write_msg1_inner(const std::uint8_t* imm_hdr_20, const_byte_span payload,
+                            byte_span out, std::size_t* out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_ || !initiator_ || phase_ != Phase::Ready) {
             return Status::InvalidHandshakeState;
@@ -1039,6 +1106,9 @@ public:
         }
 
         detail::SymmetricState cand_ss = ss_;
+        if (imm_hdr_20 != nullptr) {
+            cand_ss.mix_hash(const_byte_span{ imm_hdr_20, kImmutableHeaderLen });
+        }
         std::memcpy(out.data, e_pub_, 32);
         cand_ss.mix_hash(const_byte_span{ e_pub_, 32 });
         if (has_psk_) {
@@ -1085,7 +1155,8 @@ public:
         return Status::Ok;
     }
 
-    Status read_msg1(const_byte_span msg, byte_span payload_out, std::size_t* out_len) noexcept {
+    Status read_msg1_inner(const std::uint8_t* imm_hdr_20, const_byte_span msg,
+                           byte_span payload_out, std::size_t* out_len) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_ || initiator_ || phase_ != Phase::Ready ||
             msg.data == nullptr || msg.size < 32u + 48u + 16u) {
@@ -1098,6 +1169,9 @@ public:
         // Stage into a candidate SymmetricState and commit only after both AEAD tags
         // and remote static-key equality succeed.
         detail::SymmetricState cand_ss = ss_;
+        if (imm_hdr_20 != nullptr) {
+            cand_ss.mix_hash(const_byte_span{ imm_hdr_20, kImmutableHeaderLen });
+        }
         cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {
             cand_ss.mix_key(const_byte_span{ re, 32 });
@@ -1149,8 +1223,8 @@ public:
         return Status::Ok;
     }
 
-    Status write_msg2(const_byte_span payload, byte_span out,
-                      std::size_t* out_len, DmSession& session_out) noexcept {
+    Status write_msg2_inner(const std::uint8_t* imm_hdr_20, const_byte_span payload, byte_span out,
+                            std::size_t* out_len, DmSession& session_out) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_ || initiator_ || phase_ != Phase::Msg1Done || !has_re_pub_) {
             return Status::InvalidHandshakeState;
@@ -1162,6 +1236,9 @@ public:
         }
 
         detail::SymmetricState cand_ss = ss_;
+        if (imm_hdr_20 != nullptr) {
+            cand_ss.mix_hash(const_byte_span{ imm_hdr_20, kImmutableHeaderLen });
+        }
         std::memcpy(out.data, e_pub_, 32);
         cand_ss.mix_hash(const_byte_span{ e_pub_, 32 });
         if (has_psk_) {
@@ -1205,8 +1282,9 @@ public:
         return Status::Ok;
     }
 
-    Status read_msg2(const_byte_span msg, byte_span payload_out,
-                     std::size_t* out_len, DmSession& session_out) noexcept {
+    Status read_msg2_inner(const std::uint8_t* imm_hdr_20, const_byte_span msg,
+                           byte_span payload_out, std::size_t* out_len,
+                           DmSession& session_out) noexcept {
         if (out_len != nullptr) *out_len = 0;
         if (!initialized_ || !initiator_ || phase_ != Phase::Msg1Done ||
             msg.data == nullptr || msg.size < 32u + 16u) {
@@ -1220,6 +1298,9 @@ public:
         // Stage into a candidate SymmetricState so forged Msg2 packets cannot corrupt
         // the in-flight handshake state for the genuine peer's Msg2.
         detail::SymmetricState cand_ss = ss_;
+        if (imm_hdr_20 != nullptr) {
+            cand_ss.mix_hash(const_byte_span{ imm_hdr_20, kImmutableHeaderLen });
+        }
         cand_ss.mix_hash(const_byte_span{ re, 32 });
         if (has_psk_) {
             cand_ss.mix_key(const_byte_span{ re, 32 });
@@ -1261,8 +1342,6 @@ public:
         clear();
         return Status::Ok;
     }
-
-private:
     void split_into(DmSession& s) const noexcept {
         s.clear();
         const std::uint8_t* ck_hs = ss_.ck();
