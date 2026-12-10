@@ -28,7 +28,7 @@ inline constexpr std::uint16_t kDirGroupOrLink         = 0x0000u;
 inline constexpr std::size_t   kMaxSenderSkip          = 32u;
 inline constexpr std::uint16_t kMaxEpochRatchetJump    = 64u;
 inline constexpr std::size_t   kMaxGroupSkippedKeys    = 8u;
-inline constexpr std::size_t   kMaxSenderKeyDistCborLen = 96u;
+inline constexpr std::size_t   kMaxSenderKeyDistCborLen = 140u;
 
 enum class GroupMode : std::uint8_t {
     SignedSenderKeys = 0,
@@ -36,13 +36,16 @@ enum class GroupMode : std::uint8_t {
 };
 
 struct SenderKeyDist {
-    std::uint8_t  group_id[32]  = {};
-    std::uint16_t sender_epoch  = 0;
-    std::uint8_t  chain_key[32] = {};
-    std::uint32_t chain_seq     = 0;
+    std::uint8_t  group_id[32]   = {};
+    std::uint16_t sender_epoch   = 0;
+    std::uint8_t  chain_key[32]  = {};
+    std::uint32_t chain_seq      = 0;
+    bool          has_epoch_root = false;
+    std::uint8_t  epoch_root[32] = {};
 
     ~SenderKeyDist() noexcept {
         secure_zero(chain_key, sizeof chain_key);
+        secure_zero(epoch_root, sizeof epoch_root);
     }
 
     Status encode_cbor(byte_span out, std::size_t* out_len) const noexcept {
@@ -50,8 +53,11 @@ struct SenderKeyDist {
         if (sender_epoch == 0u || ct_is_zero(chain_key, 32)) {
             return Status::InvalidArgument;
         }
+        if (has_epoch_root && ct_is_zero(epoch_root, 32)) {
+            return Status::InvalidArgument;
+        }
         CborWriter w(out);
-        Status st = w.write_map_header(5u);
+        Status st = w.write_map_header(has_epoch_root ? 6u : 5u);
         if (st != Status::Ok) return st;
         st = w.write_uint(0u); if (st != Status::Ok) return st;
         st = w.write_uint(kAppPortSenderKeyDist); if (st != Status::Ok) return st;
@@ -63,6 +69,10 @@ struct SenderKeyDist {
         st = w.write_bytes(const_byte_span{ chain_key, 32 }); if (st != Status::Ok) return st;
         st = w.write_uint(4u); if (st != Status::Ok) return st;
         st = w.write_uint(chain_seq); if (st != Status::Ok) return st;
+        if (has_epoch_root) {
+            st = w.write_uint(5u); if (st != Status::Ok) return st;
+            st = w.write_bytes(const_byte_span{ epoch_root, 32 }); if (st != Status::Ok) return st;
+        }
         if (out_len != nullptr) *out_len = w.len();
         return Status::Ok;
     }
@@ -70,9 +80,10 @@ struct SenderKeyDist {
     static Status decode_cbor(const_byte_span cbor, SenderKeyDist& out) noexcept {
         Status st = validate_deterministic_cbor(cbor);
         if (st != Status::Ok) return st;
-        if (cbor.size < 1u || cbor.data[0] != 0xA5u) {
+        if (cbor.size < 1u || (cbor.data[0] != 0xA5u && cbor.data[0] != 0xA6u)) {
             return Status::CborUnsupportedType;
         }
+        const bool expect_epoch_root = (cbor.data[0] == 0xA6u);
         CborReader r(cbor.subspan(1u, cbor.size - 1u));
         std::uint64_t k = 0, v = 0;
 
@@ -98,6 +109,15 @@ struct SenderKeyDist {
         st = r.read_uint(v); if (st != Status::Ok || v > 0xFFFFFFFFull) return Status::CborUnsupportedType;
         const std::uint32_t seq = static_cast<std::uint32_t>(v);
 
+        const_byte_span er{};
+        if (expect_epoch_root) {
+            st = r.read_uint(k); if (st != Status::Ok || k != 5u) return Status::CborUnsupportedType;
+            st = r.read_bytes(er);
+            if (st != Status::Ok || er.size != 32u || ct_is_zero(er.data, 32)) {
+                return Status::CborUnsupportedType;
+            }
+        }
+
         st = r.finish();
         if (st != Status::Ok) return st;
 
@@ -105,6 +125,12 @@ struct SenderKeyDist {
         out.sender_epoch = ep;
         std::memcpy(out.chain_key, ck.data, 32);
         out.chain_seq = seq;
+        out.has_epoch_root = expect_epoch_root;
+        if (expect_epoch_root) {
+            std::memcpy(out.epoch_root, er.data, 32);
+        } else {
+            secure_zero(out.epoch_root, sizeof out.epoch_root);
+        }
         return Status::Ok;
     }
 };
