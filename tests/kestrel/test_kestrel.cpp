@@ -550,7 +550,15 @@ void test_05_sender_key_groups() {
     SenderKeyDist skd_dec{};
     CHECK(S, SenderKeyDist::decode_cbor(const_byte_span{ skd_cbor, skd_len }, skd_dec) == Status::Ok);
     CHECK(S, skd_dec.sender_epoch == 1u && skd_dec.chain_seq == 7u &&
-             ct_equal(skd_dec.chain_key, a_chain.data(), 32));
+             !skd_dec.has_epoch_root && ct_equal(skd_dec.chain_key, a_chain.data(), 32));
+    // KC-05: 6-key SenderKeyDist (0xA6) with optional key 5 = epoch_root round-trips cleanly
+    skd.has_epoch_root = true;
+    std::memset(skd.epoch_root, 0x5Au, 32);
+    CHECK(S, skd.encode_cbor(byte_span{ skd_cbor, sizeof skd_cbor }, &skd_len) == Status::Ok);
+    CHECK(S, skd_cbor[0] == 0xA6u);
+    SenderKeyDist skd_dec6{};
+    CHECK(S, SenderKeyDist::decode_cbor(const_byte_span{ skd_cbor, skd_len }, skd_dec6) == Status::Ok);
+    CHECK(S, skd_dec6.has_epoch_root && ct_equal(skd_dec6.epoch_root, skd.epoch_root, 32));
     CHECK(S, grp_tx.encrypt_group(alice, 1u, 8u, const_byte_span{ skd_cbor, skd_len },
                                   3u, false, byte_span{ enc, sizeof enc }, &enc_len) == Status::DmOnlyPortForbidden);
 
