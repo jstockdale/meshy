@@ -65,11 +65,18 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   - Wire, group, gateway, and BLE piconet: `build_relay` enforces Axiom G3
     (`VIA_BRIDGE` consent) and takes an optional 7th `max_mtu` argument
     (defaulting to `kMaxLoraFrameLen = 255`; pass `kMaxBleFrameLen = 512` for
-    BLE piconet relays); `GroupChannel` rejects empty CBOR maps and forbidden
-    DM-only ports; `validate_gateway_envelope` range-checks enum fields;
-    `BleChunkFramer::init` resets `ready_` on error and `BleChunkReassembler`
-    rejects `total_len < kHeaderLen`, full-without-END chunks, and backwards
-    clocks.
+    BLE piconet relays); `GroupChannel` rejects empty CBOR maps, forbidden
+    DM-only ports, and `kAppPortGatewayEnvelope` (port 6) on Mode B, exposes
+    `restore_last_tx`, advances a one-way Mode A `epoch_root` across sender
+    reboots with an 8-slot skipped-key cache and `SkipLimitExceeded` on
+    post-Ed25519 ratchet misses, and supports strict Mode A allowlisting
+    (`Status::UnauthorizedMember`); `NoiseHandshake` adds immutable-header-bound
+    `*_bound` handshake helpers (`RFC-0003 §3.1`); `DmSession` and
+    `GroupChannel` accept `kMaxBleFrameLen` (512 B); added `frame_relay_digest`,
+    `lora_should_enable_ldro`, and `family_transit_bit`; `validate_gateway_envelope`
+    range-checks enum fields; `BleChunkFramer::init` resets `ready_` on error and
+    `BleChunkReassembler` rejects `total_len < kHeaderLen`, full-without-END
+    chunks, and backwards clocks.
 - **Monocypher linkage note**: because `MESHY_BUILD_KESTREL` defaults to
   `AUTO`, which builds it, and its backend to Monocypher, default builds now
   compile Monocypher 4.0.3 (`src/monocypher/`) even when the MeshCore side

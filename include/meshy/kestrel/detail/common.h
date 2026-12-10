@@ -165,6 +165,7 @@ enum class Status : int {
     MissingSenderChain      = 59,
     DmOnlyPortForbidden     = 60,
     MemberTableFull         = 61,
+    UnauthorizedMember      = 62,
 
     // Piconet & gateway errors (70..89)
     BleInvalidFlags         = 70,
@@ -228,6 +229,7 @@ constexpr const char* status_to_string(Status s) noexcept {
         case Status::MissingSenderChain:      return "MissingSenderChain";
         case Status::DmOnlyPortForbidden:     return "DmOnlyPortForbidden";
         case Status::MemberTableFull:         return "MemberTableFull";
+        case Status::UnauthorizedMember:      return "UnauthorizedMember";
         case Status::BleInvalidFlags:         return "BleInvalidFlags";
         case Status::BleUnexpectedChunk:      return "BleUnexpectedChunk";
         case Status::BleMtuTooSmall:          return "BleMtuTooSmall";
