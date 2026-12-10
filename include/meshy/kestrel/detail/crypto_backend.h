@@ -11,6 +11,7 @@
 
 #include "meshy/kestrel/detail/blake2s.h"
 #include "meshy/kestrel/detail/common.h"
+#include "meshy/kestrel/detail/wire.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -253,6 +254,19 @@ inline void derive_group_tag(const std::uint8_t group_id[32], std::uint8_t out[4
     std::uint8_t digest[32];
     blake2s_256_parts(parts, 2, digest);
     std::memcpy(out, digest, 4);
+}
+
+// RFC-0004 §2.1 full-frame relay deduplication digest: BLAKE2s-256(frame[6..])[0..12].
+// Covers the complete 20-byte immutable header AND full frame body so tail-mangled copies
+// produce distinct digests and cannot suppress genuine frames at opaque relays.
+inline Status frame_relay_digest(const_byte_span frame, std::uint8_t out[12]) noexcept {
+    if (frame.data == nullptr || frame.size < kHeaderLen || out == nullptr) {
+        return Status::TruncatedFrame;
+    }
+    std::uint8_t digest[32];
+    blake2s_256(frame.data + kMutablePrefixLen, frame.size - kMutablePrefixLen, digest);
+    std::memcpy(out, digest, 12u);
+    return Status::Ok;
 }
 
 inline Status x25519_public_checked(const std::uint8_t priv[32], std::uint8_t pub[32]) noexcept {

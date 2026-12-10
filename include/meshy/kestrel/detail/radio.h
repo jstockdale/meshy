@@ -33,6 +33,15 @@ inline constexpr std::uint8_t  kDefaultSpreadingFactor = 9u;
 inline constexpr std::uint8_t  kDefaultCodingRate      = 5u;   // 4/5
 inline constexpr std::int8_t   kDefaultTxPowerDbm      = 22;
 
+// Semtech SX126x / AN1200.13 Low Data Rate Optimization (LDRO) threshold:
+// enabled whenever LoRa symbol duration t_sym = 2^SF / BW_kHz >= 16.38 ms
+// (matches SX1262 hardware programming, including SF12/BW250 = 16.384 ms).
+constexpr bool lora_should_enable_ldro(std::uint8_t sf, float bw_khz) noexcept {
+    if (sf < 5u || sf > 12u || bw_khz <= 0.0f) return false;
+    const float sym_ms = static_cast<float>(1u << sf) / bw_khz;
+    return sym_ms >= 16.38f;
+}
+
 // Tagged entry point for frames identified by meshy::identify().
 inline Status decode_frame(::meshy::KestrelBytes input, Frame& out,
                            std::size_t max_mtu = kMaxLoraFrameLen) noexcept {
