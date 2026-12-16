@@ -910,6 +910,89 @@ vectors pass.** What ran and what it showed is in
   rule that a failed send leaves a session unchanged, and no fuzzing of
   its beacon, session or group paths. These are in the roadmap.
 
+## Towards testing the MeshCore side against real devices (2026-12-15, after 1.0.1)
+
+The MeshCore side's own bar for its 1.0.0 is an exchange with real
+devices, and what has been confirmed on hardware so far is the receive
+direction only. This pass wrote down what is still needed, for someone
+with stock devices to help with
+([docs/meshcore/DEVICE-VALIDATION.md](docs/meshcore/DEVICE-VALIDATION.md)),
+and wrote the one piece that was ours and missing: firmware that can hold
+a conversation. The library did not change. 429 of 429 vectors.
+
+### Decisions made in this pass
+
+1. **The node that converses is test code, not API.** A MeshCore node
+   layer is on the roadmap and its shape is the owner's to decide, so
+   none was added to `include/`. What the firmware needs is in
+   `tests/device/common/mc_test_node.h`: contacts, one channel, the
+   replies a node owes, and nothing that retries by itself. Every piece
+   of node behaviour in it cites the specification section or the
+   author's ruling it comes from.
+
+2. **The same code runs on the desktop first.** The board is not always
+   to hand, and firmware nobody has run is a poor thing to hand a helper.
+   `make device-node` (part of `make check`, and a CI step) runs the node
+   against the specification author's synthetic pack: 168 checks, with
+   every expected value read from the pack. Frames from the pack go in;
+   the ADVERT, the direct messages, the channel message, the logins and
+   the PATH return that the node builds are the pack's byte for byte; and
+   two nodes hold a conversation through a relay played by the library's
+   own forwarding functions. It passes on OpenSSL and on mbedTLS with
+   Monocypher, which is the board's backend, and under ASan and UBSan.
+
+3. **The conversation is a separate build, on the test tuning only.**
+   `MESHY_DEVICE_ALLOW_CONVERSE` is a third flag beside the test
+   transmitter's and the one-ADVERT build's. Every frame it sends goes
+   through the test transmitter's routine, which refuses anywhere but the
+   off-network tuning and sends at the radio's lowest power. The only
+   frame sent unasked is the acknowledgement of a message addressed to
+   the node. The receive-only build still contains no transmit code,
+   which was checked in the built images.
+
+4. **The node is `carl`.** It needs an identity that survives a reboot
+   and that a helper can be told beforehand. The specification author's
+   pack has a third published test identity that the firmware's fixed
+   frames do not use, and the build already reads the pack, so no key is
+   typed into the firmware and none is new to the repository.
+
+5. **Flood by default, and both acknowledgements available.** A message
+   that came by flood is answered with a PATH return carrying the ACK,
+   which is what the specification and a ruling describe; a plain ACK is
+   the other form the specification allows, and a console option selects
+   it. Frames of ours go by flood unless told otherwise, because of the
+   next point.
+
+6. **A question the specification does not settle is left to the
+   operator, and asked.** Section 8.2 reads as a direct path of relays
+   only; the author's two direct vectors end with the destination's own
+   hash. The node takes both on receive and offers each on send as an
+   explicit option. The question is in `docs/meshcore/CORRECTIONS.md`
+   with one more from the air, a group text that fills its blocks with no
+   terminator, which the decoder refuses. Both are unsent. The second
+   reading of section 8.2 also bears on the library: `pipeline.h`'s
+   receive sequence forwards a direct frame whose one remaining hop is
+   this node and does not deliver it. That is recorded with the question
+   and not changed.
+
+### What was run
+
+| | Result |
+|---|---|
+| `make device-node` | 168 passed with gcc and with clang, under `-Werror`, and under ASan + UBSan; the same on the mbedTLS backend with Monocypher |
+| ESP-IDF v5.4.1, esp32s3 | the T3-S3 firmware four ways: receive-only, test transmitter, one ADVERT, conversation. No warnings. The receive-only image has no transmit routine; the conversation image has neither the fixed test frames nor the ADVERT routine |
+| `tests/device/tools/converse.py` | against a stand-in for the board on a pseudo-terminal: sets the clock, passes commands and keys, and sends nothing to firmware that is not the conversation build |
+
+### Not done, and why
+
+- **The conversation build has not run on a board.** The T3-S3 was in
+  other use. Its first run is on our own bench, with the owner's
+  agreement to transmit, before anyone else is asked to use it.
+- **Nothing was transmitted.**
+- **The command console is tested only by reading it.** The node under it
+  is tested; the lines that parse a command and print an event are not
+  exercised by anything until the firmware runs.
+
 ## Version labels in the docs (2026-12-01)
 
 The docs written during the audit and validation passes called those
