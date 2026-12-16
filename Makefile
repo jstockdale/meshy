@@ -18,7 +18,7 @@ TESTS_BIN := tests/run_vectors
 HEADERS := $(wildcard include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h)
 
 .PHONY: all test examples clean check tamper mutation headers fuzz fuzz-replay \
-        meshcore-check meshcore-mutation kestrel-check \
+        meshcore-check meshcore-mutation kestrel-check device-node \
         test-openssl cross-backend mutation-openssl openssl-check third-party \
         cmake-deps
 
@@ -60,7 +60,7 @@ headers:
 # Everything above plus the vectors. Use before opening a pull request.
 # meshcore-check is part of it when the MeshCore side can be built here
 # (cmake and OpenSSL development files present); see below.
-check: test headers tamper mutation fuzz-replay third-party cmake-deps openssl-check meshcore-check kestrel-check
+check: test headers tamper mutation fuzz-replay third-party cmake-deps openssl-check meshcore-check kestrel-check device-node
 
 # Vendored code is byte for byte what its project released.
 third-party:
@@ -152,6 +152,21 @@ meshcore-mutation:
 	    python3 tests/meshcore/mutation_check.py --mbedtls=$(MBEDTLS_DIR) $(MESHCORE_BUILD)-mutation-mbedtls; \
 	else \
 	    echo "meshcore-mutation: the mbedTLS backend's Ed25519 glue was not run (set MBEDTLS_DIR to an mbedTLS 3.x prefix)"; \
+	fi
+
+# The small MeshCore node the device tests' conversation firmware runs
+# (tests/device/common/mc_test_node.h), on the desktop, against the
+# specification author's synthetic pack: frames from the pack go in, and the
+# frames the node builds are compared with the pack's. It needs a crypto
+# library with Ed25519, so it is built on OpenSSL.
+device-node:
+	@if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $(CXX) -x c++ -fsyntax-only - 2>/dev/null; then \
+	    mkdir -p tests/build && \
+	    $(CXX) $(CXXFLAGS) -DMESHY_MESHCORE_CRYPTO_USE_OPENSSL $(INCLUDES) -I tests/device/common \
+	        tests/device/common/test_mc_test_node.cpp -o tests/build/test_mc_test_node -lcrypto && \
+	    tests/build/test_mc_test_node tests/meshcore/vectors/meshcore_lite_synthetic_vectors.json; \
+	else \
+	    echo "device-node: SKIPPED, OpenSSL development files not found"; \
 	fi
 
 # The Kestrel side: every backend and sanitizer configuration, then its

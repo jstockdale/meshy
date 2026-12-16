@@ -194,6 +194,8 @@ jobs:
           if grep -q 'MESHY_DEVICE_ALLOW_TX' build-advert/CMakeCache.txt; then
             echo "the one-ADVERT build must not be made with the test transmitter"; exit 1
           fi
+          # The conversation build, in a build directory of its own too.
+          idf.py -B build-converse -DMESHY_DEVICE_ALLOW_CONVERSE=1 build
       - name: The sniffer has no transmit path
         run: |
           # SetTx is opcode 0x83, SetPaConfig 0x95, SetTxParams 0x8E, WriteBuffer 0x0E.
@@ -224,6 +226,12 @@ jobs:
         run: make cross-backend CXXFLAGS="$WARN"
       - name: Mutations of the OpenSSL branches are caught
         run: make mutation-openssl
+      - name: The device tests' MeshCore node, against the specification author's pack
+        run: |
+          out=$(make device-node CXXFLAGS="$WARN")
+          echo "$out" | tail -5
+          echo "$out" | tail -1 | grep -q ' 0 failed'
+          ! echo "$out" | grep -q 'SKIPPED'
       - name: Header checks, including the OpenSSL ones
         run: |
           out=$(tests/test_headers.sh include)
@@ -419,6 +427,7 @@ jobs:
                       include/meshy/*.h include/meshy/*/*.h include/meshy/*/*/*.h src/*.cpp \
                       tests/*.cpp tests/*.py tests/idf_smoke/main/*.cpp examples/*.cpp examples/meshcore/*/*.cpp \
                       tests/device/*/main/*.cpp tests/device/tools/* tests/device/*/*.py \
+                      tests/device/common/*.h tests/device/common/*.cpp \
                       tests/meshcore/*.cpp tests/meshcore/*.h tests/meshcore/*.py tests/meshcore/*.sh \
                       tests/meshcore/scripts/*.py tests/meshcore/fuzz/*.cpp tests/meshcore/reproducers/*.cpp \
                       tests/kestrel/*.cpp tests/kestrel/*.sh examples/kestrel/*.cpp \
