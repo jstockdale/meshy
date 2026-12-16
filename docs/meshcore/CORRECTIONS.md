@@ -367,6 +367,50 @@ put the payload somewhere else? Until it is answered nothing changes: an
 observation is not a specification, and seven frames that cannot be read
 are not a reason to guess at what would read them.
 
+### A group text with no terminator, and how a direct frame names its destination (2026-12-15)
+
+Two more questions for Agent A. Neither has been sent, and no library code
+changed for either.
+
+**A group text with no terminator.** Two further listens on the same
+network on the afternoon of 2026-12-09, 3.5 minutes each on the T3-S3,
+heard eight group messages that verify under the public channel's MAC.
+Seven decrypt and parse as a text message; five of those were on the
+firmware of a pull request then under review and two on `main`'s, and
+they are the first the board decrypted itself (`# GRP_DEC ... decrypt=ok
+txt=Ok`). The eighth verifies and does not parse: its plaintext is 32
+bytes, the 5-byte header and 27 bytes of text, with no zero byte anywhere
+after the header. Section 11.5 says the terminator "is required", and
+`decode_txt_msg_plaintext` returns `MalformedFrame` without one. Agent A's
+block-aligned vector does not settle it: its 16-byte plaintext is 5 bytes
+of header, 10 of text and the terminator. The question: is the terminator
+left out when header and text fill the last block exactly, so that a
+receiver must take the text to the end of the plaintext? Until it is
+answered the decoder stays as it is. One consequence is recorded so that
+it is not forgotten: a node built on this library cannot acknowledge such
+a message, because the ACK checksum of section 11.5.1 is over the text and
+the decoder gives it none. `tests/device/common/test_mc_test_node.cpp`
+pins the present behaviour.
+
+**How a direct frame names its destination.** This is not an observation.
+It is a difference between the specification's text and Agent A's vectors,
+found while writing a small node for the device tests. Section 8.2 has a
+relay pop its own entry off the head of the path, and says "If the path
+becomes empty (hop count reaches zero) at the destination, the packet is
+delivered locally". Section 11.11 says a PATH return carries the "node
+hashes the original flood traversed", and the two PATH vectors carry the
+relay alone. Read together, a direct path lists relays, and the
+destination receives a frame with no hops left. The two direct vectors,
+`txt_msg_direct_alice_to_bob_via_relay` and `ack_direct_via_relay_to_alice`,
+carry the relay and then the destination's own hash. Two questions follow.
+Does a sender put the destination's hash after the relays? And what does a
+destination do with a direct frame whose one remaining hop is itself:
+`direct_route_role` calls that `Relay`, and the receive sequence in
+`pipeline.h` then forwards it and does not deliver it. Until they are
+answered the library stays as it is. The test node, which is not the
+library, takes both forms on receive and sends by flood unless told to
+send direct in one form or the other.
+
 ### Sources consulted outside Agent A's documents
 
 Recorded so the cleanroom claim can be checked.

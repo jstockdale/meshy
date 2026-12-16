@@ -191,6 +191,19 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   relay 2.6 MHz off arriving at -33 dBm, and the receiver stays deaf
   after they end. Earlier notes called it a busy band.
   [docs/VALIDATION.md](docs/VALIDATION.md) has the runs.
+- **A conversation build of the T3-S3 firmware**
+  (`MESHY_DEVICE_ALLOW_CONVERSE`), for testing the MeshCore side against
+  a real device on the bench: it sends an ADVERT, takes direct messages
+  and acknowledges them, sends them and recognises the acknowledgement,
+  exchanges messages on a channel and logs in to a repeater, on the
+  off-network test tuning only. The node it runs is test code in
+  `tests/device/common/`, not library API, and `make device-node` (part
+  of `make check`) runs the same code on the desktop against the
+  specification author's pack. `tests/device/tools/converse.py` drives it.
+  Compiled; not yet run on a board.
+  [docs/meshcore/DEVICE-VALIDATION.md](docs/meshcore/DEVICE-VALIDATION.md)
+  says what is needed from a helper with real devices, and what may and
+  may not be sent to this project under the cleanroom rule.
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 
