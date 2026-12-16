@@ -309,16 +309,95 @@ Each run needs to have been agreed beforehand, for that run. Use a build
 directory of its own (`-B`), because `idf.py` remembers `-D` settings, and
 flash the default build afterwards.
 
-## `common/meshy/`
+### A conversation with a real device
 
-An ESP-IDF component wrapper that points at this checkout's `include/` and
-compiles `src/meshcore_impl.cpp` with the mbedTLS backend, so the projects
-above always build the working tree. `tests/idf_smoke` is the test that
-builds meshy through its real component manifest.
+```sh
+idf.py -B build-converse -DMESHY_DEVICE_ALLOW_CONVERSE=1 build
+idf.py -B build-converse -p PORT flash
+python ../tools/converse.py PORT conversation.log      # sets the clock, then takes what you type
+idf.py -p PORT flash                                   # the default build again
+```
+
+The third thing this firmware can be built to send, and the one that
+answers. With that flag it is a small MeshCore node on the off-network test
+tuning: it announces itself, takes a direct message addressed to it and
+acknowledges it, sends one and recognises the acknowledgement, exchanges
+messages on one channel, and logs in to a repeater or a room server. It is
+for the bench, with a real MeshCore device set to the same radio setting;
+[docs/meshcore/DEVICE-VALIDATION.md](../../docs/meshcore/DEVICE-VALIDATION.md)
+is the test it was written for. **It has been compiled and has not yet run
+on a board.**
+
+The rules, which are in the code:
+
+- only on tuning `1`, at -9 dBm: every frame goes out through the test
+  transmitter's routine, which refuses on any other tuning;
+- the node is `carl`, one of the published test identities of the
+  specification author's pack, named `meshy-test`. The build takes its
+  seed from the pack as it takes the other test keys, so nothing is typed
+  into the firmware and its key is nobody's secret. Its public key is
+  printed at start-up (`# NODE ready`);
+- the only frame it sends unasked is the acknowledgement of a message
+  addressed to it. Everything else is a command;
+- frames carry the time, so the host sets the clock first. `converse.py`
+  does that, and refuses to send anything to a board that is not this
+  build.
+
+A command is a line that starts with a colon. The receive loop keeps
+running while one is typed.
+
+| Command | What it does |
+|---|---|
+| `:a` | sends a signed ADVERT with the present time |
+| `:p <64 hex>` | adds a peer by its public key; a peer whose ADVERT is heard is added by itself |
+| `:l` | lists the peers, each with its number |
+| `:m <n> <text>` | sends a direct message to peer `n` and says which ACK it expects |
+| `:r <n> <k> <text>` | the same, as attempt number `k` |
+| `:k <hex>` | sets the one channel's key, 32 or 64 hex digits; the key is not echoed |
+| `:c <text>` | sends a message on that channel, as `meshy-test: text` |
+| `:g <n> <password>`, `:G <n> <password>` | logs in to peer `n` as a repeater, or as a room server |
+| `:x <n>` | sends peer `n` a PATH return with nothing inside it |
+| `:o ack path` or `:o ack flood` | how a message that came by flood is acknowledged: a PATH return with the ACK inside (the default), or a plain ACK |
+| `:o route flood`, `:o route relays`, `:o route dest` | how frames to a peer whose path is known are sent: by flood (the default), direct with the relays in the path, or direct with the relays and then the peer |
+
+Each received frame gets a `# NODE` line saying what the node made of it:
+`advert`, `text` (with who it was from, the text, the ACK computed for it
+and the reply sent), `ack` and `path` (with whether the ACK is the one a
+sent message was waiting for), `channel`, `response`. Text is printed
+here, unlike everywhere else in this firmware: these are the test's own
+messages, on a frequency no network uses.
+
+The two `:o route` forms that send direct exist because the specification
+and its author's vectors differ on whether a direct frame's path ends with
+the destination's own hash. The node takes both on receive and floods
+unless told otherwise; which form a real device uses is one of the things
+the test is for.
+
+This transmits. Agree each run beforehand, use a build directory of its own
+(`-B`), and flash the default build afterwards.
+
+## `common/`
+
+`common/meshy/` is an ESP-IDF component wrapper that points at this
+checkout's `include/` and compiles `src/meshcore_impl.cpp` with the mbedTLS
+backend, so the projects above always build the working tree.
+`tests/idf_smoke` is the test that builds meshy through its real component
+manifest.
+
+`common/mc_test_node.h` is the small MeshCore node the conversation build
+runs: test code, written from the specification and its author's rulings
+like the library it uses, and not part of meshy's API.
+`common/test_mc_test_node.cpp` runs the same node on the desktop against
+the specification author's synthetic pack (`make device-node`, part of
+`make check`): the pack's frames go in, the frames the node builds are
+compared with the pack's byte for byte where the pack has the same frame,
+and two nodes hold a conversation through a relay played by the library's
+forwarding functions.
 
 ## `tools/`
 
 `capture.py` resets a board over its USB-UART bridge and records the
 console, optionally sending keystrokes at set times. `replay.cpp` and
 `analyze.py` are described above. `net_advert.py` drives the one-ADVERT
-build of `t3_s3_radio`, as described there.
+build of `t3_s3_radio`, and `converse.py` the conversation build, as
+described there.

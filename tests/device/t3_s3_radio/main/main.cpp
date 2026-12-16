@@ -63,8 +63,16 @@
 #ifndef MESHY_DEVICE_ALLOW_NET_ADVERT
 #define MESHY_DEVICE_ALLOW_NET_ADVERT 0
 #endif
+#ifndef MESHY_DEVICE_ALLOW_CONVERSE
+#define MESHY_DEVICE_ALLOW_CONVERSE 0
+#endif
 // Whether this build has any code that can put the radio into transmit.
-#define MESHY_DEVICE_CAN_TRANSMIT (MESHY_DEVICE_ALLOW_TX || MESHY_DEVICE_ALLOW_NET_ADVERT)
+#define MESHY_DEVICE_CAN_TRANSMIT (MESHY_DEVICE_ALLOW_TX || MESHY_DEVICE_ALLOW_NET_ADVERT || MESHY_DEVICE_ALLOW_CONVERSE)
+// Whether it has the off-network test transmitter's way in, which the
+// conversation build sends through too.
+#define MESHY_DEVICE_TEST_TX (MESHY_DEVICE_ALLOW_TX || MESHY_DEVICE_ALLOW_CONVERSE)
+// Whether it needs the time from the host.
+#define MESHY_DEVICE_HAS_CLOCK (MESHY_DEVICE_ALLOW_NET_ADVERT || MESHY_DEVICE_ALLOW_CONVERSE)
 
 #include <meshy/protocols.h>
 
@@ -72,6 +80,9 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_mac.h"
+#if MESHY_DEVICE_ALLOW_CONVERSE
+#include "esp_random.h"
+#endif
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -90,6 +101,11 @@
 // Seeds, frames and expected values from the Kestrel specification's vector
 // packs, generated at build time (make_kestrel_kat.py). Data only.
 #include "kestrel_kat.inc"
+
+#if MESHY_DEVICE_ALLOW_CONVERSE
+// The small MeshCore node the conversation build runs (tests/device/common).
+#include "mc_test_node.h"
+#endif
 
 namespace {
 
@@ -557,7 +573,7 @@ int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t d
 }
 #endif // MESHY_DEVICE_CAN_TRANSMIT
 
-#if MESHY_DEVICE_ALLOW_TX
+#if MESHY_DEVICE_TEST_TX
 // The only power the test transmitter uses: the SX1262's minimum.
 constexpr int8_t kTestTxDbm = -9;
 
@@ -580,7 +596,9 @@ bool sendTestFrame(const Tuning& t, const char* label, const uint8_t* frame, siz
     std::printf("\n");
     return r == 1;
 }
+#endif // MESHY_DEVICE_TEST_TX
 
+#if MESHY_DEVICE_ALLOW_TX
 void sendVectorFrames(const Tuning& t) {
     int sent = 0;
     for (size_t i = 0; i < kVectorFrameCount; ++i) {
@@ -665,41 +683,12 @@ void sendBuiltFrames(const Tuning& t) {
 }
 #endif // MESHY_DEVICE_ALLOW_TX
 
-#if MESHY_DEVICE_ALLOW_NET_ADVERT
-// ---------------- One real ADVERT on a MeshCore network ----------------
-//
-// The other transmitter. The test transmitter sends made-up frames where
-// nobody listens; this sends one real frame where a network does: a signed
-// ADVERT (specification sections 11.7 and 13) for a node of type chat named
-// kNetNodeName, flood-routed, with an empty path and no position, which is
-// what a chat node sends when its user asks it to advertise. The rules:
-//
-//   * only on a MeshCore tuning that is not the test tuning;
-//   * one per boot: once it has gone out the firmware refuses another;
-//   * only after the host has set the clock (key T), because an ADVERT
-//     carries the time and a made-up one would not be a real frame;
-//   * key p builds the frame and prints it without sending, so that it can
-//     be checked on the desktop first; key A sends exactly those bytes;
-//   * the identity is made on the board for this one frame, and its seed is
-//     wiped as soon as the ADVERT is signed, so nothing more can be sent
-//     as this node, by this firmware or by anyone reading its memory.
-//
-// kNetTxDbm is the SX1262's full power. A flood frame is worth sending
-// only if a repeater hears it.
-constexpr int8_t kNetTxDbm      = 22;
-constexpr char   kNetNodeName[] = "meshy-test";
-
+#if MESHY_DEVICE_HAS_CLOCK
+// The time of day, which a frame that carries the time needs. The board has
+// no clock of its own that knows it; the host sets it.
 uint32_t g_clock_unix = 0, g_clock_set_ms = 0;
 bool     clockIsSet() { return g_clock_unix != 0; }
 uint32_t unixNow()    { return g_clock_unix + (nowMs() - g_clock_set_ms) / 1000u; }
-
-uint8_t  g_advert_air[mc::kMaxFrameSize];
-size_t   g_advert_air_len     = 0;      // 0 until key p has built the frame
-size_t   g_advert_payload_off = 0;      // where the ADVERT payload starts in it
-bool     g_advert_sent        = false;
-uint32_t g_advert_echoes      = 0;
-
-bool networkTuning(const Tuning& t) { return t.protocol == meshy::Protocol::MeshCore && !t.test_tx; }
 
 // Key T: the rest of the line is the time in Unix seconds, from the host.
 void readClock() {
@@ -724,6 +713,39 @@ void readClock() {
     g_clock_set_ms = nowMs();
     std::printf("# CLOCK set to %" PRIu32 " (Unix seconds), from the host\n", g_clock_unix);
 }
+#endif // MESHY_DEVICE_HAS_CLOCK
+
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+// ---------------- One real ADVERT on a MeshCore network ----------------
+//
+// The other transmitter. The test transmitter sends made-up frames where
+// nobody listens; this sends one real frame where a network does: a signed
+// ADVERT (specification sections 11.7 and 13) for a node of type chat named
+// kNetNodeName, flood-routed, with an empty path and no position, which is
+// what a chat node sends when its user asks it to advertise. The rules:
+//
+//   * only on a MeshCore tuning that is not the test tuning;
+//   * one per boot: once it has gone out the firmware refuses another;
+//   * only after the host has set the clock (key T), because an ADVERT
+//     carries the time and a made-up one would not be a real frame;
+//   * key p builds the frame and prints it without sending, so that it can
+//     be checked on the desktop first; key A sends exactly those bytes;
+//   * the identity is made on the board for this one frame, and its seed is
+//     wiped as soon as the ADVERT is signed, so nothing more can be sent
+//     as this node, by this firmware or by anyone reading its memory.
+//
+// kNetTxDbm is the SX1262's full power. A flood frame is worth sending
+// only if a repeater hears it.
+constexpr int8_t kNetTxDbm      = 22;
+constexpr char   kNetNodeName[] = "meshy-test";
+
+uint8_t  g_advert_air[mc::kMaxFrameSize];
+size_t   g_advert_air_len     = 0;      // 0 until key p has built the frame
+size_t   g_advert_payload_off = 0;      // where the ADVERT payload starts in it
+bool     g_advert_sent        = false;
+uint32_t g_advert_echoes      = 0;
+
+bool networkTuning(const Tuning& t) { return t.protocol == meshy::Protocol::MeshCore && !t.test_tx; }
 
 // Key p: make the identity, build and sign the ADVERT, read it back the way
 // a receiver would, and print it. Sends nothing.
@@ -811,6 +833,268 @@ bool isOurAdvert(const mc::Frame& f) {
         && std::memcmp(f.payload.data, g_advert_air + g_advert_payload_off, f.payload.size) == 0;
 }
 #endif // MESHY_DEVICE_ALLOW_NET_ADVERT
+
+#if MESHY_DEVICE_ALLOW_CONVERSE
+// ---------------- A conversation with a real device ----------------
+//
+// The third transmitter. The test transmitter sends fixed frames and the
+// ADVERT build sends one frame on a network; this one holds a conversation
+// with a real MeshCore device on the bench: it announces itself, takes a
+// direct message and acknowledges it, sends one and recognises the
+// acknowledgement, exchanges messages on a channel, and logs in to a
+// repeater. The node that does it is tests/device/common/mc_test_node.h,
+// the same code the desktop test runs against the specification author's
+// vectors. The rules:
+//
+//   * only on the off-network test tuning (key 1) and at the test
+//     transmitter's power: every frame goes out through sendTestFrame,
+//     which refuses anywhere else;
+//   * the node is "carl", one of the published test identities of the
+//     specification author's pack, so its key is nobody's secret and
+//     nothing new is typed into this file;
+//   * the only frame sent unasked is the acknowledgement of a message
+//     addressed to the node; everything else is a command from the console;
+//   * frames carry the time, so the host sets the clock first (key T).
+//
+// A command is a line that starts with a colon. The receive loop keeps
+// running while one is being typed.
+constexpr char kConverseName[] = "meshy-test";
+
+mc_test::Node g_node;
+bool          g_node_ready = false;
+char          g_line[200];
+int           g_line_len   = -1;        // -1: no command line is being collected
+
+// A text as the console can show it: printable ASCII as it is, the rest as dots.
+void printText(const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) std::putchar((p[i] >= 0x20 && p[i] < 0x7f && p[i] != '"') ? (char)p[i] : '.');
+}
+
+bool converseStart() {
+    g_node_ready = g_node.init(kTestCarlSeed, kConverseName, static_cast<uint8_t>(mc::AdvertType::Chat)) == mc::Status::Ok
+                && sameBytes(g_node.pubkey(), kTestCarlPub, 32);
+    // The acknowledgement is due about 200 ms after the message (ruling R1).
+    // The transmit routine listens for 300 ms of quiet channel before it
+    // sends anything, so no delay is added on top of that.
+    g_node.cfg.ack_delay_ms = 0;
+    std::printf("# NODE %s name=%s type=chat pubkey=", g_node_ready ? "ready" : "FAILED", kConverseName);
+    if (g_node_ready) printHex(g_node.pubkey(), 32);
+    std::printf("\n");
+    return g_node_ready;
+}
+
+bool converseAllowed(const Tuning& t) {
+    return g_node_ready && t.test_tx && t.protocol == meshy::Protocol::MeshCore;
+}
+
+void converseSend(const Tuning& t, const mc_test::Outgoing& out) {
+    if (!out.present) return;
+    if (out.delay_ms != 0) sleepMs(out.delay_ms);
+    sendTestFrame(t, out.what, out.bytes, out.len);
+}
+
+// One received frame, shown to the node. Called for every MeshCore frame
+// with a good CRC on the test tuning.
+void converseOnFrame(const Tuning& t, const uint8_t* frame, size_t len, uint32_t seq) {
+    if (!converseAllowed(t)) return;
+    mc_test::Event    ev;
+    mc_test::Outgoing reply;
+    g_node.receive(frame, len, ev, reply);
+    switch (ev.what) {
+        case mc_test::What::Advert:
+            std::printf("# NODE n=%" PRIu32 " advert peer=%d new=%d type=%u time=%" PRIu32 " key=", seq, ev.contact, ev.new_contact ? 1 : 0,
+                        g_node.contact(ev.contact).type, ev.timestamp);
+            printHex(g_node.contact(ev.contact).pubkey, 8);
+            std::printf("\n");
+            break;
+        case mc_test::What::AdvertRefused:
+            std::printf("# NODE n=%" PRIu32 " advert refused: %s\n", seq, mc::to_string(ev.status));
+            break;
+        case mc_test::What::Text:
+            if (ev.text == nullptr) {
+                std::printf("# NODE n=%" PRIu32 " text from=%d unreadable: %s (not acknowledged)\n", seq, ev.contact, mc::to_string(ev.status));
+                break;
+            }
+            std::printf("# NODE n=%" PRIu32 " text from=%d time=%" PRIu32 " type=%u attempt=%u hops=%u len=%u text=\"", seq, ev.contact, ev.timestamp,
+                        ev.txt_type, ev.attempt, ev.hop_count, (unsigned)ev.text_len);
+            printText(ev.text, ev.text_len);
+            std::printf("\" hex=");
+            printHex(ev.text, ev.text_len);
+            std::printf(" ack=");
+            printHex(ev.crc, 4);
+            std::printf(" reply=%s%s%s\n", reply.present ? reply.what : "none", ev.status == mc::Status::Ok ? "" : " problem=",
+                        ev.status == mc::Status::Ok ? "" : mc::to_string(ev.status));
+            break;
+        case mc_test::What::Ack:
+            std::printf("# NODE n=%" PRIu32 " ack crc=", seq);
+            printHex(ev.crc, 4);
+            std::printf(" matched=%d\n", ev.ack_matched ? 1 : 0);
+            break;
+        case mc_test::What::Path:
+            std::printf("# NODE n=%" PRIu32 " path from=%d status=%s learned=%d hops=%u ack=", seq, ev.contact, mc::to_string(ev.status),
+                        ev.path_learned ? 1 : 0, ev.hop_count);
+            printHex(ev.crc, 4);
+            std::printf(" matched=%d\n", ev.ack_matched ? 1 : 0);
+            break;
+        case mc_test::What::ChannelText:
+            if (ev.text == nullptr) {
+                std::printf("# NODE n=%" PRIu32 " channel unreadable: %s\n", seq, mc::to_string(ev.status));
+                break;
+            }
+            std::printf("# NODE n=%" PRIu32 " channel time=%" PRIu32 " len=%u text=\"", seq, ev.timestamp, (unsigned)ev.text_len);
+            printText(ev.text, ev.text_len);
+            std::printf("\" hex=");
+            printHex(ev.text, ev.text_len);
+            std::printf("\n");
+            break;
+        case mc_test::What::Response:
+            std::printf("# NODE n=%" PRIu32 " response from=%d len=%u hex=", seq, ev.contact, (unsigned)ev.data_len);
+            printHex(ev.data, ev.data_len);
+            std::printf("\n");
+            break;
+        case mc_test::What::Undecrypted:
+            std::printf("# NODE n=%" PRIu32 " type=0x%02x addressed to this node's hash and not opened: %s\n", seq, ev.payload_type, mc::to_string(ev.status));
+            break;
+        case mc_test::What::Duplicate: std::printf("# NODE n=%" PRIu32 " duplicate\n", seq); break;
+        case mc_test::What::NotForUs:  std::printf("# NODE n=%" PRIu32 " not for this node\n", seq); break;
+        default:                       std::printf("# NODE n=%" PRIu32 " type=0x%02x not handled\n", seq, ev.payload_type); break;
+    }
+    converseSend(t, reply);
+}
+
+// Hex digits to bytes. False unless the whole string is an even number of
+// hex digits that fits.
+bool parseHex(const char* s, uint8_t* out, size_t cap, size_t* n) {
+    size_t len = std::strlen(s);
+    if (len == 0 || (len & 1u) != 0 || len / 2 > cap) return false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        int  v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+        if (v < 0) return false;
+        if ((i & 1u) == 0) out[i / 2] = (uint8_t)(v << 4); else out[i / 2] |= (uint8_t)v;
+    }
+    *n = len / 2;
+    return true;
+}
+
+// "<number> <rest>": the number, and where the rest starts. False if there is no number.
+bool splitNumber(char* s, int* number, char** rest) {
+    char* end = nullptr;
+    long v = std::strtol(s, &end, 10);
+    if (end == s || v < 0 || v > 255) return false;
+    while (*end == ' ') ++end;
+    *number = (int)v;
+    *rest   = end;
+    return true;
+}
+
+void converseHelp() {
+    std::printf("# NODE commands: ':a' advert | ':p <64 hex>' add a peer | ':l' list peers | ':m <n> <text>' message to peer n | "
+                "':r <n> <k> <text>' the same as attempt k | ':k <hex>' channel key | ':c <text>' channel message | "
+                "':g <n> <password>' repeater login | ':G <n> <password>' room login | ':x <n>' PATH return with nothing inside | "
+                "':o ack path|flood' | ':o route flood|relays|dest'\n");
+}
+
+void converseCommand(const Tuning& t, char* line) {
+    const char cmd = line[0];
+    char* arg = line + (line[0] != '\0' ? 1 : 0);
+    while (*arg == ' ') ++arg;
+    if (cmd == '?' || cmd == '\0') { converseHelp(); return; }
+    if (!g_node_ready) { std::printf("# NODE refused: the node did not start\n"); return; }
+
+    if (cmd == 'l') {
+        for (int i = 0; i < (int)mc_test::kMaxContacts; ++i) {
+            const mc_test::Contact& k = g_node.contact(i);
+            if (!k.used) continue;
+            std::printf("# NODE peer n=%d type=%u path=%s hops=%u key=", i, k.type, k.has_out_path ? "known" : "unknown",
+                        k.has_out_path ? mc::hop_count_from_path_byte(k.out_path_byte) : 0u);
+            printHex(k.pubkey, 32);
+            std::printf("\n");
+        }
+        return;
+    }
+    if (cmd == 'p') {
+        uint8_t pk[32];
+        size_t  n = 0;
+        int     idx = (parseHex(arg, pk, sizeof pk, &n) && n == 32) ? g_node.add_contact(pk) : -1;
+        if (idx < 0) std::printf("# NODE refused: ':p' wants a usable public key, 64 hex digits, and a free place\n");
+        else         std::printf("# NODE peer n=%d added\n", idx);
+        return;
+    }
+    if (cmd == 'k') {
+        uint8_t key[32];
+        size_t  n = 0;
+        bool ok = parseHex(arg, key, sizeof key, &n) && (n == 16 || n == 32)
+               && g_node.set_channel(mc::const_byte_span{ key, n }) == mc::Status::Ok;
+        mc::secure_zero(key, sizeof key);
+        if (ok) std::printf("# NODE channel set, hash=0x%02x\n", g_node.channel_hash());
+        else    std::printf("# NODE refused: ':k' wants a channel key of 32 or 64 hex digits\n");
+        return;
+    }
+    if (cmd == 'o') {
+        if      (std::strcmp(arg, "ack path") == 0)     g_node.cfg.ack_reply = mc_test::AckReply::PathReturn;
+        else if (std::strcmp(arg, "ack flood") == 0)    g_node.cfg.ack_reply = mc_test::AckReply::FloodAck;
+        else if (std::strcmp(arg, "route flood") == 0)  g_node.cfg.send_direct = false;
+        else if (std::strcmp(arg, "route relays") == 0) { g_node.cfg.send_direct = true; g_node.cfg.direct_form = mc_test::DirectForm::RelaysOnly; }
+        else if (std::strcmp(arg, "route dest") == 0)   { g_node.cfg.send_direct = true; g_node.cfg.direct_form = mc_test::DirectForm::RelaysThenDestination; }
+        else { converseHelp(); return; }
+        std::printf("# NODE options: flood messages are acknowledged with %s; frames to a peer whose path is known go %s\n",
+                    g_node.cfg.ack_reply == mc_test::AckReply::PathReturn ? "a PATH return" : "a flood ACK",
+                    !g_node.cfg.send_direct ? "by flood" :
+                    g_node.cfg.direct_form == mc_test::DirectForm::RelaysOnly ? "direct, the path naming the relays" : "direct, the path naming the relays and then the peer");
+        return;
+    }
+
+    // Everything below transmits.
+    if (!converseAllowed(t)) { std::printf("# NODE refused: the conversation runs only on the off-network tuning (key 1), not on '%s'\n", t.name); return; }
+    if (!clockIsSet())       { std::printf("# NODE refused: the clock is not set (key T)\n"); return; }
+
+    mc_test::Outgoing out;
+    mc::Status        s = mc::Status::InvalidArgument;
+    int               n = -1;
+    char*             rest = arg;
+    if (cmd == 'a') {
+        s = g_node.make_advert(unixNow(), out);
+    } else if (cmd == 'c') {
+        s = g_node.make_channel_text(mc::const_byte_span{ reinterpret_cast<const uint8_t*>(arg), std::strlen(arg) }, unixNow(), out);
+    } else if (cmd == 'm' && splitNumber(arg, &n, &rest)) {
+        s = g_node.make_text(n, mc::const_byte_span{ reinterpret_cast<const uint8_t*>(rest), std::strlen(rest) }, unixNow(), 0, out);
+    } else if (cmd == 'r' && splitNumber(arg, &n, &rest)) {
+        int   attempt = 0;
+        char* text = rest;
+        if (splitNumber(rest, &attempt, &text)) {
+            s = g_node.make_text(n, mc::const_byte_span{ reinterpret_cast<const uint8_t*>(text), std::strlen(text) }, unixNow(), (uint8_t)attempt, out);
+        }
+    } else if ((cmd == 'g' || cmd == 'G') && splitNumber(arg, &n, &rest)) {
+        s = g_node.make_login(n, mc::const_byte_span{ reinterpret_cast<const uint8_t*>(rest), std::strlen(rest) }, unixNow(), cmd == 'G', out);
+    } else if (cmd == 'x' && splitNumber(arg, &n, &rest)) {
+        uint8_t r4[4];
+        esp_fill_random(r4, sizeof r4);
+        s = g_node.make_path_return(n, r4, out);
+    } else {
+        converseHelp();
+        return;
+    }
+    if (s != mc::Status::Ok || !out.present) { std::printf("# NODE refused: ':%c' could not be built: %s\n", cmd, mc::to_string(s)); return; }
+    if (cmd == 'm' || cmd == 'r') {
+        std::printf("# NODE send text to=%d expecting ack=", n);
+        printHex(g_node.pending_crc(), 4);
+        std::printf("\n");
+    }
+    converseSend(t, out);
+}
+
+// One character of console input while a command line is being collected.
+void converseChar(const Tuning& t, int ch) {
+    if (ch == '\r' || ch == '\n') {
+        g_line[g_line_len] = '\0';
+        g_line_len = -1;
+        converseCommand(t, g_line);
+        return;
+    }
+    if (g_line_len < (int)sizeof(g_line) - 1) g_line[g_line_len++] = (char)ch;
+}
+#endif // MESHY_DEVICE_ALLOW_CONVERSE
 
 const char* routeName(uint8_t rt) {
     switch (static_cast<mc::RouteType>(rt)) {
@@ -1075,6 +1359,8 @@ extern "C" void app_main(void) {
     sleepMs(1500);      // let the USB console attach before the first lines
 #if MESHY_DEVICE_ALLOW_NET_ADVERT
     std::printf("\n# === meshy T3-S3 radio test, ABLE TO SEND ONE REAL ADVERT on a MeshCore network tuning (keys T, p, A; %d dBm) ===\n", kNetTxDbm);
+#elif MESHY_DEVICE_ALLOW_CONVERSE
+    std::printf("\n# === meshy T3-S3 radio test, ABLE TO HOLD A TEST CONVERSATION with a MeshCore device (tuning 1 only, %d dBm; key T, then lines starting with ':') ===\n", kTestTxDbm);
 #elif MESHY_DEVICE_ALLOW_TX
     std::printf("\n# === meshy T3-S3 radio test, with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm) ===\n", kTestTxDbm);
 #else
@@ -1082,6 +1368,9 @@ extern "C" void app_main(void) {
 #endif
 #if MESHY_DEVICE_ALLOW_NET_ADVERT && MESHY_DEVICE_ALLOW_TX
     std::printf("# also built with the off-network test transmitter (keys v, b on tuning 1 only, %d dBm)\n", kTestTxDbm);
+#endif
+#if MESHY_DEVICE_ALLOW_CONVERSE && MESHY_DEVICE_ALLOW_TX
+    std::printf("# also built with the off-network test transmitter's fixed frames (keys v, b on tuning 1 only, %d dBm)\n", kTestTxDbm);
 #endif
     std::printf("# meshy MeshCore support %d.%d.%d, Kestrel support %d.%d.%d; sync words: Meshtastic 0x%02x, MeshCore 0x%02x, Kestrel 0x%02x\n",
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
@@ -1118,7 +1407,13 @@ extern "C" void app_main(void) {
 #if MESHY_DEVICE_ALLOW_NET_ADVERT
     std::printf(", T<unix seconds> set the clock, p build the ADVERT, A send it once");
 #endif
+#if MESHY_DEVICE_ALLOW_CONVERSE
+    std::printf(", T<unix seconds> set the clock, :? the conversation's commands");
+#endif
     std::printf("\n");
+#if MESHY_DEVICE_ALLOW_CONVERSE
+    converseStart();
+#endif
 #if MESHY_DEVICE_ALLOW_NET_ADVERT
     bool     advert_wanted = false;
     uint32_t advert_wanted_ms = 0;
@@ -1129,6 +1424,15 @@ extern "C" void app_main(void) {
     uint32_t ks_ok = 0, ks_bad = 0, ks_beacon_ok = 0, ks_beacon_bad = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
+#if MESHY_DEVICE_ALLOW_CONVERSE
+        if (g_line_len >= 0) {                  // inside a command line: the character belongs to it
+            if (ch > 0) converseChar(*tuning, ch);
+            ch = -1;
+        } else if (ch == ':') {
+            g_line_len = 0;
+            ch = -1;
+        }
+#endif
         if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
             int got = 0;
@@ -1163,9 +1467,11 @@ extern "C" void app_main(void) {
         } else if (ch == 'b') {
             sendBuiltFrames(*tuning);
 #endif
-#if MESHY_DEVICE_ALLOW_NET_ADVERT
+#if MESHY_DEVICE_HAS_CLOCK
         } else if (ch == 'T') {
             readClock();
+#endif
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
         } else if (ch == 'p') {
             buildNetworkAdvert(*tuning);
         } else if (ch == 'A') {
@@ -1291,6 +1597,9 @@ extern "C" void app_main(void) {
                             std::printf("# ECHO n=%" PRIu32 " our ADVERT, passed on by a repeater: path_byte=0x%02x path_len=%u rssi=%.1f snr=%.2f (%" PRIu32 " heard so far)\n",
                                         seq, f.path_length_byte, (unsigned)f.path.size, (double)rssi, (double)snr, g_advert_echoes);
                         }
+#endif
+#if MESHY_DEVICE_ALLOW_CONVERSE
+                        converseOnFrame(*tuning, g_frame, len, seq);
 #endif
                     },
                     [&](meshy::KestrelBytes bytes) {

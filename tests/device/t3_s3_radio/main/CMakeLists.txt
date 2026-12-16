@@ -38,7 +38,8 @@ idf_component_register(SRCS "main.cpp"
                        PRIV_REQUIRES bootloader_support)
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_BINARY_DIR}/generated"
+                                                         "${CMAKE_CURRENT_LIST_DIR}/../../common")
 endif()
 
 # Off unless asked for. Without it the firmware has no code path that can
@@ -54,4 +55,12 @@ endif()
 # pass -DMESHY_DEVICE_ALLOW_NET_ADVERT=0 to go back.
 if(MESHY_DEVICE_ALLOW_NET_ADVERT)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_DEVICE_ALLOW_NET_ADVERT=1)
+endif()
+
+# Off unless asked for as well: a conversation with a real MeshCore device on
+# the bench, as one of the pack's test identities, on the off-network test
+# tuning only and at the test transmitter's power. See main.cpp. Use a build
+# directory of its own for this one too.
+if(MESHY_DEVICE_ALLOW_CONVERSE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MESHY_DEVICE_ALLOW_CONVERSE=1)
 endif()
