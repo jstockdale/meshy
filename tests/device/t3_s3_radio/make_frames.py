@@ -8,9 +8,10 @@ Reads the specification author's synthetic vector pack (which is never
 edited) and writes, as C++ arrays:
 
   * every frame in it, byte for byte, with its label;
-  * the test identities "alice" and "bob" (seed and public key) and the
-    "public" test channel key from the pack's fixtures, which the frames the
-    firmware builds itself are made with.
+  * the test identities "alice", "bob" and "carl" (seed and public key) and
+    the "public" test channel key from the pack's fixtures. The frames the
+    firmware builds itself are made with alice and bob; carl is who the
+    conversation build is.
 
 The identities are published test keys for made-up nodes; they are nobody's.
 The channel key is the public channel's, which every user of the protocol
@@ -49,7 +50,7 @@ def main():
         out.append(f'    {{ "{label}", kVectorFrame{i}, {len(raw)} }},\n')
     out.append("};\n")
     out.append(f"static const size_t kVectorFrameCount = {len(frames)};\n\n")
-    for who in ("alice", "bob"):
+    for who in ("alice", "bob", "carl"):
         seed = bytes.fromhex(ids[who]["seed_hex"])
         pub = bytes.fromhex(ids[who]["pubkey_hex"])
         if len(seed) != 32 or len(pub) != 32:
