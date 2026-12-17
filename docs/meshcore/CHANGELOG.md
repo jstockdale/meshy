@@ -43,6 +43,13 @@ own `CHANGELOG.md` for the move.
 
 ### Changed
 
+- **`mc-inspect` opens a frame from its sender's side too.** A direct
+  message, request, PATH return or anonymous request that one of the
+  configured identities sent now opens with that identity's seed and the
+  addressee's public key, when the addressee is a configured contact. Up
+  to now only the addressee's seed was tried. The record says which side
+  opened the frame (`opened_as`). Found reading a capture of stock devices
+  on 2026-12-16, where 8 of 110 frames stayed closed for this reason.
 - **No crypto primitive aborts.** SHA-256, HMAC-SHA-256, AES-128 and the
   two random sources return `bool` in the backend interface, as the
   asymmetric ones already did, and zero their output when they fail. Up

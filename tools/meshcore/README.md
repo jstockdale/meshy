@@ -363,7 +363,7 @@ The fields, left to right:
 
 | verdict | meaning |
 |---|---|
-| `[agree]` | meshy-meshcore decoded it and the reference parser read identical fields and packet hash |
+| `[agree]` | meshy-meshcore decoded it and the reference parser read identical envelope fields and packet hash. The reference is given no keys, so this says nothing about what a frame decrypts to |
 | `[both reject]` | neither could parse it (fine for noise or foreign traffic) |
 | `[DISAGREEMENT]` | they differ; a banner explains how, and the record goes to the disagreements file |
 | `[reference_unavailable]` | the cross-check could not run (missing Python modules); never counted as agreement |
@@ -524,8 +524,11 @@ The same keys can be given on the command line with `--psk NAME:HEX`,
 `--scope NAME:#scope`. Each option can be repeated.
 
 - **Identities** let the tool decrypt direct messages, requests and responses
-  addressed to that identity.
+  addressed to that identity, and the ones that identity sent to a contact
+  (the record says which: `opened_as` is `addressee` or `sender`).
 - **Contacts**, and the senders of ADVERTs it hears, are the possible peers.
+  A frame one of your identities sent opens only when its addressee is a
+  contact given here: the tool cannot learn that key from the frame.
 - **Identity public keys:** with mbedTLS, `pubkey_hex` is derived with PyNaCl
   when it is omitted.
 - **Errors** name the field but never repeat the value.
