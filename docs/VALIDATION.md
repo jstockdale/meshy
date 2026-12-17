@@ -11,14 +11,133 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are five entries, newest first: [three sides on the T3-S3,
-2026-12-09](#three-sides-on-the-t3-s3-2026-12-09), which is the first for
+There are six entries, newest first: [stock MeshCore devices on a bench,
+2026-12-16](#stock-meshcore-devices-on-a-bench-2026-12-16), which is the
+first with traffic between devices whose keys we hold, [three sides on the
+T3-S3, 2026-12-09](#three-sides-on-the-t3-s3-2026-12-09), which is the first for
 the Kestrel side, the [SDR and T3-S3 checks of
 2026-12-08](#sdr-and-t3-s3-checks-2026-12-08), which are the first for the
 MeshCore side and the first on an ESP32-S3, the [run after the security
 review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## Stock MeshCore devices on a bench, 2026-12-16
+
+Part 1 of [docs/meshcore/DEVICE-VALIDATION.md](meshcore/DEVICE-VALIDATION.md):
+stock devices exchange known traffic, every frame is captured, and meshy
+reads the capture with the test keys. A helper ran it on their own bench
+with their own devices. Nothing of ours transmitted, and no board of ours
+ran meshy firmware in it. It is the first time the MeshCore side has read
+messages between two nodes, requests, logins and the frames a repeater
+re-sends, because it is the first traffic for which we hold a key at each
+end.
+
+### What was run
+
+| | |
+|---|---|
+| Devices | Stock MeshCore firmware, release v1.19.0, as flashed and stated by the helper: two companion radios (a Seeed XIAO ESP32-S3 with a Wio-SX1262, and a Station G2 or a T-Echo), a repeater and a room server (Station G2) |
+| Identities | The specification author's pack identities `alice`, `bob`, `relay` (the repeater) and `carl` (the room server), which are published test keys; in the first run the repeater had an identity of its own, of which we hold the public key only |
+| Radio | 921.000 MHz, 62.5 kHz, SF7, 4/5, preamble 16, sync word 0x12, 2 dBm, all on one bench |
+| Capture | A T3-S3 running the helper's own receive-only logger: raw bytes of each frame with a good CRC, the time, RSSI and SNR. Six runs, 167 frames |
+| Traffic | ADVERTs; channel messages on the public channel and a private test channel, with texts of 1 to 16 characters; direct messages each way, with texts of 1 to 16 characters; one message sent while its addressee was off the channel; logins to the repeater and the room server; requests and their responses; traces; a discovery request; one message under a region scope; and direct messages through the repeater, with 1-byte and 2-byte path hashes |
+| Read with | meshy at `e9d7ab8` on a desktop, OpenSSL backend: `mc-inspect` through `meshy-meshcore-sdr decode-hex --file`, with the specification author's reference parser as cross-check; the ACK checksums recomputed apart from the tool; and two small programs against the library, one that plays the capture to the device tests' node and one that compares what the repeater re-sent |
+
+### Results
+
+| | |
+|---|---|
+| Frames that decode | 167 of 167. The reference parser reads the same envelope and packet hash for all 167 |
+| ADVERT signatures | 12 of 12 verify, from 5 keys; the node types and names read as the devices were set |
+| Frames that carry ciphertext | 110. Every ciphertext is a whole number of 16-byte blocks |
+| Opened with the keys | 110 of 110: 102 as the addressee, and 8 from the sender's side, which `mc-inspect` did not try until this run (see the findings) |
+| Texts | Every text in the capture reads as it was typed: 22 channel messages and 45 direct-message frames |
+| ACK checksums | 40 on the air, 35 in ACK frames and 5 inside PATH returns, for 33 different messages. All 33 equal the checksum computed from the message as section 11.5.1 gives it |
+| Logins | 6 login frames, to the repeater and to the room server; the password in each reads as typed, in the layout the specification gives for that kind of node |
+| PATH returns | 15, all opened: 5 carry an ACK, 3 carry the response to a login sent by flood, 7 are the form with nothing inside |
+| What the repeater re-sent | 17 frames, 5 by flood and 12 direct, 4 of those with 2-byte path hashes. For all 17, `prepare_flood_forward` or `prepare_direct_forward` applied to the frame as first heard gives the repeater's bytes exactly |
+| Region scope | 1 frame; its transport code equals the code computed from the scope's name |
+| TRACE and discovery | 6 TRACE frames and 4 discovery frames decode |
+| The device tests' node, played the capture as `bob`, `alice` and `carl` | Reads 34 direct messages. For the 30 of them that a stock device acknowledged, it computes the checksum that device sent |
+
+### Findings
+
+Each is an observation. None changed the library; where one differs from
+the specification it is a question for the specification's author, listed
+in [docs/meshcore/CORRECTIONS.md](meshcore/CORRECTIONS.md) under the same
+date.
+
+1. **A text that fills its last block has no terminator.** 8 frames, 3
+   channel messages and 5 direct-message frames (3 messages, 2 of them
+   heard before and after the repeater), have a plaintext of exactly 16 or
+   32 bytes with no zero byte after the text. They are every frame in the
+   capture whose header and text fill the block, and no other. The stock
+   devices showed all of them and acknowledged the direct ones, with a
+   checksum over the text without a zero byte. `decode_txt_msg_plaintext`
+   refuses them, so a node built on meshy neither shows nor acknowledges
+   such a message: one text length in sixteen.
+2. **Companion radios send 6-byte ACKs.** 34 of the 35 ACK frames have two
+   bytes after the checksum; the room server's has none. The library's
+   receive path takes both. A companion treated the room server's 4-byte
+   ACK as an acknowledgement, which is the form meshy sends.
+3. **`mc-inspect` tried only the addressee's key.** 8 frames that a test
+   identity sent to a device whose seed nobody holds stayed closed, though
+   the sender's seed and the addressee's public key open them. It now
+   tries that side too and says which side opened a frame.
+4. **A direct path lists the relays and not the destination.** In all 12
+   direct frames sent through the repeater the path was the repeater's hash
+   alone, the repeater removed it, and the destination took a frame with no
+   hops left. The paths were set by hand; see what this does not show.
+5. **Two anonymous requests are not logins.** They open, and their
+   plaintext is not a password. `mc-inspect` shows every anonymous request
+   as a login in both layouts and so shows these wrongly.
+6. **Texts of the command type were not acknowledged.** 4 direct messages
+   of text type 1 drew no ACK frame from a stock device; the node in
+   `tests/device/common` would send one.
+
+### What this does not show
+
+- **meshy's firmware receiving any of it.** The capture was made by the
+  helper's logger and read on a desktop with the OpenSSL backend.
+- **Anything of ours accepted by a device.** That is Part 2.
+- **The attempt counter.** The message sent to an absent addressee was
+  sent once; no frame with an attempt above 0 was heard.
+- **A path a device learned through the repeater.** On one bench the two
+  companions heard each other first and learned a path with no hops, so the
+  paths through the repeater were typed in. What a device does with a path
+  that ends in the destination's own hash, as the pack's two direct vectors
+  have it, was not tried.
+- **Completeness of the capture.** One channel message that was typed in
+  the first run is not in it. It was sent again in the second run and is
+  there.
+- **The seven frames of odd length** heard on a live network on
+  2026-12-09. Nothing like them appeared here.
+
+### Privacy and provenance
+
+The capture holds only the helper's own test traffic under test keys. It
+is kept outside the repository, as are the keys file and the notes that
+came with it, and only counts are recorded here. The notes list what was
+typed and what each device's console answered. A few of those answers are
+the console tool's decoded reading of a status or telemetry response and
+of a device's settings. They were seen and are not used: no frame was
+interpreted with them. This is recorded in the outside-sources table of
+[docs/meshcore/CORRECTIONS.md](meshcore/CORRECTIONS.md).
+
+### Reproducing this
+
+With the capture files and their keys file in a directory outside the
+repository, and `mc-inspect` built as `tools/meshcore/README.md` section
+1.3 says:
+
+```sh
+meshy-meshcore-sdr decode-hex --file <run>.jsonl --keys keys.json --jsonl <run>.decoded.jsonl
+```
+
+prints one line per frame and the totals for the run. The six runs give
+40, 19, 10, 46, 8 and 44 frames decoded and 33, 14, 8, 26, 7 and 22
+opened.
 
 ## Three sides on the T3-S3, 2026-12-09
 

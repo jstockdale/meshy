@@ -411,6 +411,67 @@ answered the library stays as it is. The test node, which is not the
 library, takes both forms on receive and sends by flood unless told to
 send direct in one form or the other.
 
+### What stock devices on a bench showed (2026-12-16)
+
+A helper ran Part 1 of [DEVICE-VALIDATION.md](DEVICE-VALIDATION.md) with
+stock devices on release v1.19.0, and the capture was read here with the
+test keys ([../VALIDATION.md](../VALIDATION.md), same date: 167 frames, all
+decoded and all opened). These are the places where what the devices did is
+not what the specification, a ruling or this implementation says. Each is a
+question for Agent A. None has been sent, and no library code changed.
+
+**The terminator, again, and a correction to the entry above.** Every text
+in the capture whose 5-byte header and text fill the last block exactly, 3
+channel messages and 3 direct messages (5 frames), was sent with no zero
+byte, and no other text was. The receiving devices showed them, and
+acknowledged the direct ones with the section 11.5.1 checksum over the text
+alone. The entry of 2026-12-15 says only that section 11.5 requires the
+terminator and that `decode_txt_msg_plaintext` refuses a plaintext without
+one. It left out what Agent A's own reference does:
+`decode_txt_msg_plaintext` in `meshcore_synth.py` takes the text to the end
+of the plaintext when there is no zero byte. So the specification's text
+says one thing, and its author's reference and the devices another. The
+question stands as written, with this evidence; the decoder stays as it is
+until it is answered, and a node built on this library cannot read or
+acknowledge such a message. What a device does with our form of the same
+message, which has the zero byte and therefore one more block, is Part 2.
+
+**ACK length.** R4.Q3 gives the ACK payload as 4 bytes for text messages
+and 5 for a room server's keep-alive answer. 34 of 35 ACK frames, all from
+companion radios, have 6: the checksum and two more bytes. The first of the
+two is zero in 31 of the 34. The one ACK from a room server, for a text,
+has 4. An ACK carried inside a PATH return has the same two bytes after its
+checksum. `decode_ack_lenient` accepts all of them, by the reading recorded
+above as ours and awaiting confirmation. The questions: what are the two
+bytes, and must a sender include them? One observation bears on the second:
+a companion reported a message acknowledged on a 4-byte ACK.
+
+**An anonymous request that is not a login.** In each run with a repeater,
+one of the three ANON_REQ frames opens to a plaintext whose bytes after the
+timestamp are not a password. Section 11.10 as implemented knows two
+layouts, both logins. What other anonymous requests are there, and how does
+a receiver tell them from a login?
+
+**Texts of type 1 and ACKs.** 4 direct messages with text type 1 were heard,
+between a companion and a repeater in both directions. None drew an ACK
+frame. Is a text of that type acknowledged?
+
+**How a direct frame names its destination.** The second question of
+2026-12-15 now has an observation. All 12 direct frames that went through
+the repeater carried the repeater's hash alone, with 1-byte and with 2-byte
+hashes; the repeater removed it and the destination took a frame with no
+hops left, showed the text and acknowledged it. That is section 8.2 as we
+read it, and not the form of the two direct vectors in Agent A's pack. The
+paths were typed in on the devices, so this shows what a device does with
+such a path, not which path a device builds for itself. The questions
+stand.
+
+**Three open questions the capture bears on.** A discovery request from a
+companion has a 6-byte payload (Round 5: the specification says exactly 6
+or 10, R1.D1 says 10 or more). A device listed a node whose ADVERT carried
+a time about 26 years in the past, as R3.Q3 would have it. No frame carried
+an attempt number above 0, and none had a payload that is not whole blocks.
+
 ### Sources consulted outside Agent A's documents
 
 Recorded so the cleanroom claim can be checked.
@@ -423,6 +484,7 @@ Recorded so the cleanroom claim can be checked.
 | 2026-11-30 | meshy (BSD-3, same owner; Meshtastic-compatible) | Repository layout, naming and documentation conventions for this module | Searched for MeshCore references before reading; none found. |
 | 2026-12-08 | Semtech SX1261/2 data sheet, Rev. 1.2 | LoRa bandwidth codes, image calibration values, sync-word and gain registers, transmit power settings, and sections 9.6, 13.1.5, 13.1.6 and 13.4.9 on receive timeouts and false detection, for the sniffer and T3-S3 firmware | Hardware documentation; no protocol content. |
 | 2026-12-08 | LilyGO's hardware page for the T3-S3 with SX1262 | Radio pin numbers | Hardware documentation; no protocol content. |
+| 2026-12-16 | A helper's capture of their own stock devices on a bench, with the notes of what was typed and what each console answered | Evidence, as DEVICE-VALIDATION.md asks for it: raw frames, settings, test keys, visible behaviour | The frames are bytes off the air. The notes also held a console tool's decoded dumps of a status response, a telemetry response and two devices' settings, which is another implementation's reading of a frame and not something this module may use. They were read before that was noticed, reported to the project owner and to the helper the same hour, and not used: no frame was interpreted with them and nothing in the tree derives from them. The request to helpers now excludes such dumps. The devices' firmware was fetched and flashed by the helper, not by us. |
 | 2026-12-08 | RFC 8032 | Ed25519 test vectors, section 7.1 | A public standard. |
 | 2026-12-08 | Monocypher 4.0.3 release archive, and the licence statements of the other Ed25519 candidates at their own sites | Vendoring and the licence comparison above | General-purpose cryptography; none is a MeshCore implementation. Only licence files and headers of the candidates not chosen were read. |
 | 2026-12-08 | The Bay Area mesh community's site (bayme.sh): home, docs index, recommended settings, FAQ | Whether it publishes radio settings for a MeshCore network | At the project owner's request, by a sub-agent told to report operating parameters only. It publishes none. A web search naming the protocol was not made: the cleanroom guard blocks it. |

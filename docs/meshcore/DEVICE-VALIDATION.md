@@ -21,15 +21,26 @@ network ([../VALIDATION.md](../VALIDATION.md)):
 | Group messages on the public channel | 4 from a capture verify, decrypt and parse as the specification lays them out, and so did 7 more on the board later on 2026-12-09 (those 7 are in [CORRECTIONS.md](CORRECTIONS.md), not yet in that record) |
 | Crypto on the device | 12 of 12 known-answer checks at start-up |
 
+And on a desktop, from a capture of stock devices talking to each other
+with test keys (Part 1 below, run by a helper on 2026-12-16;
+[../VALIDATION.md](../VALIDATION.md)):
+
+| | Result |
+|---|---|
+| Frames | 167 of 167 decode, and all 110 that carry ciphertext open |
+| Messages between two nodes, and the ACK for each | every text reads as typed; 33 of 33 ACK checksums are the ones meshy computes |
+| Logins, requests, responses, PATH returns | all open; the login passwords read as typed |
+| A stock repeater's re-sent frames | 17 of 17 are, byte for byte, what the library's forwarding functions produce |
+| What did not match | 8 texts that fill their block and have no terminator are refused; see Part 3 |
+
 What has not:
 
 | | Why not |
 |---|---|
 | Anything of ours being accepted by a real device | One ADVERT was sent on a network and an SDR decoded it off the air. No device is known to have taken it in. Nothing else has been sent to one. |
-| Messages between two nodes (TXT_MSG, ACK, PATH, REQ, RESPONSE) | They are encrypted between the two nodes, and we have held neither node's key |
-| Anonymous requests (ANON_REQ) | The same |
-| A message relayed by a stock repeater and then read by us with its key | The same |
-| Three things seen on the air that the specification does not explain | See "Part 3" |
+| Traffic between two nodes received by meshy's own firmware | Part 1 was captured by a helper's receiver and read on a desktop |
+| The attempt counter, and a path a device learned through a repeater | Part 1 did not produce either; see "Part 1" |
+| Things seen on the air that the specification does not explain | See "Part 3" |
 | The ESP32-P4, the board the library is meant for | The MeshCore side has been built for it and never run on it |
 
 ## What can start now
@@ -39,7 +50,7 @@ should be held for it.
 
 | Part | Needs from us | Can start |
 |---|---|---|
-| 1: your devices talk, meshy listens | nothing | now |
+| 1: your devices talk, meshy listens | nothing | a first round was run on 2026-12-16; what is left of it is listed under Part 1 |
 | 2a: meshy's existing test frames in front of your devices | the project owner's agreement to the transmission, and our board | as soon as those two are arranged; no new code |
 | 2b: a conversation between meshy and your device | the firmware for it is written and has not yet run on a board; its first run on our bench comes first | when we say it is ready |
 | 3: questions for the specification's author | nothing | now |
@@ -74,7 +85,10 @@ for behaviour and bytes and not for explanations.
   pads with..." is not something we may read.
 - The output of another implementation's decoder as a statement of what a
   frame means. Send the frame's bytes; what your tool made of them stays
-  with you.
+  with you. That includes what a console or an app prints when it decodes
+  a device's answer: a status, a telemetry reading, a settings listing.
+  "The request was sent and an answer arrived" is the observation; the
+  decoded answer is not.
 
 If you have read the MeshCore source, you are on the other side of that
 wall, and that is fine: answer with what the devices did and with what the
@@ -177,6 +191,20 @@ signature, decrypt with the keys, and compare each text with what you
 typed. We report back counts and, for anything that does not match, the
 frame and the field.
 
+**After the first round (2026-12-16).** Steps 1 to 5, 8 and 9 are done.
+Three things are left, for a second round:
+
+- Step 6 gave no second attempt: the sender sent once and reported that no
+  acknowledgement came. If any client you have sends a message again by
+  itself, that frame is the one we need.
+- Step 7 gave no path learned through the repeater, because the two
+  devices heard each other directly and learned a path with no hops. The
+  paths through the repeater were typed in. If the devices can be kept from
+  hearing each other, the path a device then builds is what we need.
+- A path typed in as the repeater's hash followed by the destination's own
+  hash: whether the destination shows the message, and what is then on the
+  air. The specification author's two direct vectors have that form.
+
 ## Part 2: meshy's frames in front of your devices
 
 The other direction: frames that meshy made, received by stock devices.
@@ -235,7 +263,14 @@ our own bench, is ours to do before we ask for this part. Parts 1, 2a and
 
 In it meshy is the pack's test identity `carl`
 (`fixtures/identities/carl`), a chat node named `meshy-test`. Your device
-learns it from its ADVERT, or you add it by that public key.
+learns it from its ADVERT, or you add it by that public key. No other
+device on the bench may hold `carl` while this runs, and a device that has
+`carl` among its contacts from an earlier test should have that contact
+removed first: in the first round of Part 1 a room server used it.
+
+Two messages to include each way, because of what Part 1 showed: a direct
+message of 11 characters and one of 27. A stock device sends those with no
+terminator and one block fewer than meshy does.
 
 When it is ready, on the test setting:
 
@@ -277,8 +312,10 @@ the dates given.
    bytes of text, with no zero byte after the text. The specification as
    we read it ends the text with a zero byte, and our decoder refuses a
    plaintext without one. Is the terminator left out when the text fills
-   the last block exactly? Steps 3 and 5 of Part 1 will show what devices
-   do; what they should do is the author's to say.
+   the last block exactly? Steps 3 and 5 of Part 1 showed what devices on
+   release v1.19.0 do: every such text, 8 frames, has no terminator, and
+   the receiving device shows and acknowledges it. What they should do is
+   the author's to say.
 
 A fourth comes from reading, not from the air.
 
@@ -287,8 +324,12 @@ A fourth comes from reading, not from the air.
    has no hops left; the two direct-routed vectors in the author's pack
    end with the destination's own hash. Does a sender put the
    destination's hash after the relays, and what does a destination do
-   with a frame whose one remaining hop is itself? Step 7 of Part 1 will
-   show what devices send.
+   with a frame whose one remaining hop is itself? Step 7 of Part 1 showed
+   a path of relays only, typed in by hand, working in both directions.
+
+Part 1 added three more, recorded in CORRECTIONS.md under 2026-12-16: the
+two bytes a companion radio puts after an ACK's checksum, an anonymous
+request that is not a login, and whether a text of type 1 is acknowledged.
 
 The rest are the open questions already recorded in CORRECTIONS.md under
 "Round 5", none of which has an answer recorded: the PATH plaintext limit,
@@ -312,6 +353,10 @@ board, next to the T3-S3, on the same traffic.
 - Part 1, steps 1 to 8: every frame decodes, every checksum and signature
   verifies, every decrypted text is the text that was typed, and every
   ACK carries the checksum meshy computes for the message it answers.
+  As of 2026-12-16 that holds for the 167 frames of the first round, with
+  one exception that is now a question for the author (the texts with no
+  terminator), and with step 6 and the learned path of step 7 still to be
+  seen.
 - Part 2a: what a stock device did with each frame meshy sent is known,
   and every frame it ignored or refused is explained by the specification
   or has become a question for its author.

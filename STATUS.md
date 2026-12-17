@@ -910,6 +910,65 @@ vectors pass.** What ran and what it showed is in
   rule that a failed send leaves a session unchanged, and no fuzzing of
   its beacon, session or group paths. These are in the roadmap.
 
+## The MeshCore side against stock devices, first round (2026-12-16, after 1.0.1)
+
+A helper ran Part 1 of
+[docs/meshcore/DEVICE-VALIDATION.md](docs/meshcore/DEVICE-VALIDATION.md)
+on their own bench and sent back the capture. It was reviewed, then read
+here with the test keys. The result is in
+[docs/VALIDATION.md](docs/VALIDATION.md), "Stock MeshCore devices on a
+bench": 167 of 167 frames decode, all 110 that carry ciphertext open, 33 of
+33 ACK checksums are the ones meshy computes, and the 17 frames a stock
+repeater re-sent are what the library's forwarding functions produce, byte
+for byte. The library did not change. 429 of 429 vectors.
+
+### Decisions made in this pass
+
+1. **The decoder still refuses a text with no terminator.** The devices
+   send one whenever header and text fill the last block, and show and
+   acknowledge one when they receive it; the specification author's
+   reference reads one too. The specification's text says the terminator
+   is required. A change to what this side accepts needs the specification
+   behind it, so this goes to its author first, with the evidence, and the
+   consequence is written down where a reader will find it: a node built
+   on the library cannot read or acknowledge one text length in sixteen.
+2. **`mc-inspect` tries the sender's side.** A tool change, not a library
+   one. Eight frames sent by a test identity to a device whose seed nobody
+   held were reported as not decryptable when the sender's seed was in the
+   keys file. The pack's own frames now test this, one identity at a time.
+3. **The capture, its keys and the notes stay outside the repository**, and
+   the record holds counts. The frames are a helper's own test traffic
+   under published test keys and could be made into vectors; that is the
+   owner's decision and has not been asked.
+4. **What a console decoded is not evidence we may use.** The notes that
+   came with the capture held a console tool's decoded dumps of three
+   answers. They are recorded as seen and unused in the outside-sources
+   table, and the request to helpers now rules them out by name.
+5. **`[agree]` is described as what it is.** The report that came with the
+   capture read 167 agreements as agreement on the decrypted contents. The
+   cross-check compares the envelope and the packet hash; the reference is
+   given no keys. The tool's README now says so. Comparing decrypted texts
+   with the reference as well would have shown the eight texts with no
+   terminator as the disagreement they are, and is not done yet.
+
+### What was run
+
+The six capture files through `meshy-meshcore-sdr decode-hex` with
+`mc-inspect` at `e9d7ab8` and again with the sender's-side change; the ACK
+checksums recomputed in a separate script; a program that plays each run to
+`tests/device/common/mc_test_node.h` as `bob`, `alice`, `carl` and `relay`;
+a program that applies the library's forwarding functions to each frame
+the repeater re-sent. The tool's own tests, with one added.
+
+### Not done, and why
+
+- **No question has gone to the specification's author.** They go through
+  the owner.
+- **`mc-inspect` still shows an anonymous request that is not a login as a
+  login.** What else an anonymous request can be is one of the questions.
+- **The cross-check does not compare decrypted texts.** See decision 5.
+- **Nothing ran on a board of ours.**
+
 ## Towards testing the MeshCore side against real devices (2026-12-15, after 1.0.1)
 
 The MeshCore side's own bar for its 1.0.0 is an exchange with real
