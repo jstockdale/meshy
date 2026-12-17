@@ -320,6 +320,51 @@ def test_channel_public_is_the_packs_public_channel(synth_pack, mc_inspect_bin):
         assert c._request("channel_public bad/name")["type"] == "error"
 
 
+def test_a_frame_opens_from_its_senders_side(synth_pack, mc_inspect_bin):
+    """ECDH gives the same secret from either end, so a frame one of our
+    identities SENT must open with that identity's seed and the addressee's
+    public key alone.  The tool is given one identity and every other pack
+    identity as a contact, in turn; each frame it opens that way must carry
+    the same plaintext as the decode that held every seed, name the same two
+    ends, and say which side opened it.  Found on 2026-12-16, when eight
+    frames a test identity sent to a device whose seed nobody held stayed
+    closed.  Nothing expected is typed here: the comparison is with the
+    full-key decode of the pack's own frames."""
+    idents = synth_pack["fixtures"]["identities"]
+    full = _keys(synth_pack)
+    opened_as_sender = 0
+    kinds = set()
+    for me in idents:
+        ks = KeySet()
+        ks.identities.append((me, bytes.fromhex(idents[me]["seed_hex"]), None))
+        for other in idents:
+            if other != me:
+                ks.contacts.append((other, bytes.fromhex(idents[other]["pubkey_hex"])))
+        with McInspect(mc_inspect_bin, full) as a, McInspect(mc_inspect_bin, ks) as b:
+            for v in _frames(synth_pack):
+                a.reset()
+                b.reset()
+                raw = bytes.fromhex(v["raw_frame_hex"])
+                ra, rb = a.frame("v", raw), b.frame("v", raw)
+                pa, pb = ra.get("payload") or {}, rb.get("payload") or {}
+                if pb.get("opened_as") != "sender":
+                    continue
+                opened_as_sender += 1
+                kinds.add(pb["kind"])
+                assert pa.get("decrypted") is True and pa.get("opened_as") == "addressee", v["label"]
+                assert pb["plaintext_padded_hex"] == pa["plaintext_padded_hex"], v["label"]
+                assert pb["identity"] == pa["identity"] != me, v["label"]
+                assert pb.get("peer") == me, v["label"]
+                if pb["kind"] != "ANON_REQ":
+                    assert pb["peer"] == pa["peer"] and pb.get("plaintext") == pa.get("plaintext"), v["label"]
+                else:
+                    assert pb.get("repeater_login") == pa.get("repeater_login"), v["label"]
+                    assert pb.get("room_login") == pa.get("room_login"), v["label"]
+                    assert "contact_learned" not in pb, v["label"]       # our own key is not a new contact
+    assert opened_as_sender > 0
+    assert {"TXT_MSG", "ANON_REQ"} <= kinds, kinds
+
+
 def test_keepalive_on_air_frame(keepalive_pack, mc_inspect_bin):
     vecs = [v for v in keepalive_pack["vectors"] if "full_frame_on_wire" in v]
     assert len(vecs) == 1

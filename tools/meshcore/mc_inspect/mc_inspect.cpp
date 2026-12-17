@@ -380,24 +380,59 @@ void payload_pair_enc(mci::JsonWriter& j, StatusLog& log, State& st, const Frame
         }
         if (me != nullptr || capped) break;
     }
+    // The other end.  ECDH gives the same secret from either side, so a
+    // frame that one of our identities SENT opens with that identity's
+    // seed and the addressee's public key, when the addressee is a known
+    // contact.  (An addressee that is itself a configured identity was
+    // covered above.)  "identity" stays the addressee and "peer" the
+    // sender in what is reported, whichever side opened the frame.
+    const std::uint8_t* receiver_pk = me != nullptr ? me->pubkey : nullptr;
+    std::string receiver_name = me != nullptr ? me->name : std::string();
+    bool as_sender = false;
+    if (me == nullptr && !capped) {
+        for (const auto& id : st.identities) {
+            if (id.pubkey[0] != env.src_hash) continue;
+            for (const auto& c : st.contacts) {
+                if (c.pubkey[0] != env.dest_hash) continue;
+                if (trials >= kMaxPairTrials) { capped = true; break; }
+                ++trials;
+                const Status s = log.add("pair_enc_decrypt",
+                    pair_enc_decrypt(id.seed, c.pubkey, f.payload, byte_span{ pt, sizeof pt }, &pt_len));
+                j.begin_object();
+                j.key("identity"); j.str(c.name);
+                j.key("peer");     j.str(id.name);
+                j.key("side");     j.str("sender");
+                j.key("status");   j.str(to_string(s));
+                j.end_object();
+                if (s == Status::Ok) {
+                    as_sender = true;
+                    sender = id.pubkey; sender_name = id.name;
+                    receiver_pk = c.pubkey; receiver_name = c.name;
+                    break;
+                }
+            }
+            if (as_sender || capped) break;
+        }
+    }
     j.end_array();
     if (capped) { j.key("attempts_capped"); j.boolean(true); }
-    j.key("decrypted"); j.boolean(me != nullptr);
-    if (me == nullptr) {
+    j.key("decrypted"); j.boolean(me != nullptr || as_sender);
+    if (me == nullptr && !as_sender) {
         j.key("decrypt_note");
         j.str(trials == 0 ? "no configured identity/peer pair matches dest_hash/src_hash"
                           : "no configured key pair verified the MAC");
         return;
     }
-    j.key("identity"); j.str(me->name);
+    j.key("identity"); j.str(receiver_name);
     j.key("peer");     j.str(sender_name);
+    j.key("opened_as"); j.str(as_sender ? "sender" : "addressee");
     const const_byte_span ptv{ pt, pt_len };
     j.key("plaintext_padded_hex"); j.hex(pt, pt_len);
     j.key("plaintext");
     j.begin_object();
     switch (static_cast<PayloadType>(f.payload_type)) {
         case PayloadType::TxtMsg:
-            decode_txt_plaintext_fields(j, log, ptv, sender, me->pubkey, true);
+            decode_txt_plaintext_fields(j, log, ptv, sender, receiver_pk, true);
             break;
         case PayloadType::Req:
             decode_req_fields(j, log, ptv, sender);
@@ -496,17 +531,55 @@ void payload_anon(mci::JsonWriter& j, StatusLog& log, State& st, const Frame& f)
         j.end_object();
         if (s == Status::Ok) { me = &id; break; }
     }
-    j.end_array();
-    j.key("decrypted"); j.boolean(me != nullptr);
+    // The other end, as for PAIR-ENC: when the key in the frame is one of
+    // our identities', the frame opens with that identity's seed and the
+    // addressee's public key, if the addressee is a known contact.
+    const ContactKey* to = nullptr;
+    const IdentityKey* from = nullptr;
     if (me == nullptr) {
+        for (const auto& id : st.identities) {
+            if (std::memcmp(id.pubkey, env.sender_pubkey, 32) != 0) continue;
+            std::size_t trials = 0;
+            for (const auto& c : st.contacts) {
+                if (c.pubkey[0] != env.dest_hash) continue;
+                if (++trials > kMaxPairTrials) break;
+                std::uint8_t shared[32] = {};
+                Status s = Status::BackendNotAvailable;
+                const auto* be = detail::current_backend();
+                if (be != nullptr && be->x25519_ecdh_from_ed25519(id.seed, c.pubkey, shared)) {
+                    s = composite_decrypt(shared, env.ciphertext, env.mac, byte_span{ pt, sizeof pt }, &pt_len);
+                }
+                secure_zero(shared, sizeof shared);
+                log.add("anon_enc_decrypt", s);
+                j.begin_object();
+                j.key("identity"); j.str(c.name);
+                j.key("peer");     j.str(id.name);
+                j.key("side");     j.str("sender");
+                j.key("status");   j.str(to_string(s));
+                j.end_object();
+                if (s == Status::Ok) { to = &c; from = &id; break; }
+            }
+            if (to != nullptr) break;
+        }
+    }
+    j.end_array();
+    j.key("decrypted"); j.boolean(me != nullptr || to != nullptr);
+    if (me == nullptr && to == nullptr) {
         j.key("decrypt_note"); j.str("no configured identity verified the MAC");
         return;
     }
-    j.key("identity"); j.str(me->name);
-    // The sender's long-term key arrives in clear and is now authenticated
-    // by the MAC under our identity (§11.10); remember it as a contact.
-    const bool learned = learn_contact(st, "anon", env.sender_pubkey);
-    j.key("contact_learned"); j.boolean(learned);
+    if (me != nullptr) {
+        j.key("identity"); j.str(me->name);
+        j.key("opened_as"); j.str("addressee");
+        // The sender's long-term key arrives in clear and is now authenticated
+        // by the MAC under our identity (§11.10); remember it as a contact.
+        const bool learned = learn_contact(st, "anon", env.sender_pubkey);
+        j.key("contact_learned"); j.boolean(learned);
+    } else {
+        j.key("identity"); j.str(to->name);
+        j.key("peer");     j.str(from->name);
+        j.key("opened_as"); j.str("sender");
+    }
     j.key("plaintext_padded_hex"); j.hex(pt, pt_len);
     const const_byte_span ptv{ pt, pt_len };
     // The wire does not say which login form this is (§11.10): report both.
