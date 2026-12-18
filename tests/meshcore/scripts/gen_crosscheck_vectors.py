@@ -10,14 +10,20 @@
 # implementation team, NOT an authoritative vector pack.  It covers the
 # cases the spec author's synthetic pack does not:
 #
-#   * TXT_MSG with txt_type SIGNED_PLAIN and CLI_DATA, with their §14
-#     ACK CRCs (SIGNED_PLAIN hashes the RECEIVER's public key);
+#   * TXT_MSG with txt_type SIGNED_PLAIN and CLI_DATA; SIGNED_PLAIN with
+#     its §14 ACK CRC, which hashes the RECEIVER's public key (CLI_DATA is
+#     not acknowledged, §14 of specification v1.2);
 #   * the TXT_MSG plaintext bytes for attempts 0, 1, 3, 4, 5 and 255
 #     (inline and extended attempt forms, §11.5 / R2.5a);
 #   * the §14 ACK CRC of the three TXT_MSG frames in the synthetic pack
 #     that do not state one;
 #   * ADVERT frames with the §13 app-data flag combinations the synthetic
-#     pack lacks (§23 item 8).
+#     pack lacks (§23 item 8);
+#   * TXT_MSG frames whose text fills its last block exactly, which carry
+#     no zero byte at all (specification v1.2 §11.5), in the forms the
+#     synthetic pack lacks: a two-block text, a SIGNED_PLAIN text, and the
+#     extended-attempt form of such a text (see "The zero byte after the
+#     text" below).
 #
 # Every byte comes out of meshcore_synth.py.  Fixture identities and
 # timestamps are read from the synthetic pack, and the script checks that
@@ -80,6 +86,37 @@ def load_fixtures(synthetic):
 
 
 # ---------------------------------------------------------------------------
+# The zero byte after the text
+# ---------------------------------------------------------------------------
+#
+# Specification v1.2 (§11.5, §11.8): for attempt 0..3 a sender writes no zero
+# byte after the text, and the plaintext is ts || flags || [prefix] || text;
+# for attempt 4..255 it is text || 0x00 || attempt.  A receiver takes the
+# text up to the first zero byte, or to the end of the plaintext when there
+# is none.
+#
+# The reference's build_txt_msg_plaintext writes exactly that since v1.2,
+# and txt_plaintext() only checks that it does, so that this script cannot
+# be run unnoticed against the v1.1 reference, which wrote the byte always.
+# Nothing in this pack is derived by a rule of ours: every byte is the
+# reference's.  (For a few hours on 2026-12-18 the pack carried two GRP_TXT
+# frames built without a zero byte the reference then still wrote; the
+# author fixed the reference and put such frames in the synthetic pack, and
+# ours were removed.)
+
+def txt_plaintext(ts, attempt, txt_type, text, prefix=None):
+    pt = mc.build_txt_msg_plaintext(ts, attempt, txt_type, text, prefix)
+    if attempt > 3:
+        check(len(pt) >= 2 and pt[-2] == 0 and pt[-1] == attempt,
+              'reference extended form does not end in 0x00, attempt')
+    else:
+        check(pt.endswith(text.encode('utf-8')) and (not text or pt[-1] != 0),
+              'reference writes something after the text for attempt 0..3: '
+              'is this the v1.2 meshcore_synth.py?')
+    return pt
+
+
+# ---------------------------------------------------------------------------
 # TXT_MSG: SIGNED_PLAIN and CLI_DATA frames with ACK CRCs
 # ---------------------------------------------------------------------------
 
@@ -103,7 +140,7 @@ def txt_vectors(idents, consts):
                                             attempt=attempt, txt_type=txt_type,
                                             signed_sender_prefix=prefix)
         raw = frame.to_bytes()
-        pt = mc.build_txt_msg_plaintext(ts, attempt, txt_type, text, prefix)
+        pt = txt_plaintext(ts, attempt, txt_type, text, prefix)
         secret = sender.shared_secret_with(rcpt.pubkey)
         check(secret == rcpt.shared_secret_with(sender.pubkey),
               f'{label}: reference ECDH is not symmetric')
@@ -119,9 +156,10 @@ def txt_vectors(idents, consts):
                   f'{label}: reference SIGNED_PLAIN CRC helpers disagree')
             crc_key = 'receiver'
         else:
-            # §14: PLAIN / CLI_DATA hash the sender's public key.
-            crc = mc.ack_crc_for_txt_msg(pt[:5 + len(text_b)], sender.pubkey)
-            crc_key = 'sender'
+            # §14 (v1.2): a CLI_DATA text is not acknowledged.
+            check(txt_type == mc.TXT_CLI_DATA, f'{label}: unexpected txt_type {txt_type}')
+            crc = None
+            crc_key = 'none'
 
         # The reference reads its own frame back to the inputs.
         f2 = mc.Frame.from_bytes(raw)
@@ -141,6 +179,8 @@ def txt_vectors(idents, consts):
         if attempt > 3:
             check(rd.get('extended_attempt') == attempt, f'{label}: extended attempt not read back')
 
+        check(len(pt) % 16 != 0, f'{label}: text fills its block; it belongs in BLOCK_TXT_CASES')
+
         v = {
             'label': label,
             'raw_frame_hex': raw.hex(),
@@ -155,7 +195,7 @@ def txt_vectors(idents, consts):
                 'text': text,
                 'unpadded_hex': pt.hex(),
             },
-            'ack_crc_hex': crc.hex(),
+            'ack_crc_hex': crc.hex() if crc is not None else None,
             'ack_crc_pubkey': crc_key,
         }
         if prefix is not None:
@@ -176,7 +216,7 @@ def attempt_matrix(consts):
     ts = consts['ts_txt']
     out = []
     for a in ATTEMPTS:
-        pt = mc.build_txt_msg_plaintext(ts, a, mc.TXT_PLAIN, ATTEMPT_TEXT)
+        pt = txt_plaintext(ts, a, mc.TXT_PLAIN, ATTEMPT_TEXT)
         rd = mc.decode_txt_msg_plaintext(pt + bytes(16 - len(pt) % 16))
         check(rd['attempt_low'] == (a if a <= 3 else 0), f'attempt {a}: attempt bits do not read back')
         check((rd.get('extended_attempt') == a) == (a > 3), f'attempt {a}: extended form does not read back')
@@ -187,6 +227,99 @@ def attempt_matrix(consts):
             'text': ATTEMPT_TEXT,
             'plaintext_hex': pt.hex(),
         })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Texts that fill their last block: no zero byte anywhere in the plaintext
+# ---------------------------------------------------------------------------
+#
+# With attempt 0..3 and a header plus text of exactly 16 or 32 bytes, the
+# plaintext as sent has no zero byte and no padding follows it.  Stock
+# devices send this form (docs/VALIDATION.md, 2026-12-16).  The synthetic
+# pack has such frames with an 11-character plain text, and channel texts
+# of one and two blocks; these add a two-block direct text, SIGNED_PLAIN and
+# the extended form.  They are the reference's own frames
+# (make_txt_msg_flood_frame), read back with the reference's parser.
+#
+# The extended-attempt case keeps its zero byte: the same 11-character text
+# with attempt 5 is text || 0x00 || 0x05, 18 bytes, two blocks.
+
+# (label, sender, recipient, txt_type, attempt, text)
+BLOCK_TXT_CASES = [
+    ('txt_msg_plain_fills_one_block',             'alice', 'bob',   mc.TXT_PLAIN,        0, 'abcdefghijk'),
+    ('txt_msg_plain_fills_two_blocks_attempt2',   'bob',   'alice', mc.TXT_PLAIN,        2, 'twenty-seven characters now'),
+    ('txt_msg_signed_plain_fills_one_block',      'alice', 'bob',   mc.TXT_SIGNED_PLAIN, 0, 'Signed!'),
+    ('txt_msg_plain_block_text_extended_attempt', 'alice', 'bob',   mc.TXT_PLAIN,        5, 'abcdefghijk'),
+]
+
+def block_filling_txt(idents, consts):
+    ts = consts['ts_txt']
+    out = []
+    for label, s_name, r_name, txt_type, attempt, text in BLOCK_TXT_CASES:
+        sender, rcpt = idents[s_name], idents[r_name]
+        signed = txt_type == mc.TXT_SIGNED_PLAIN
+        prefix = sender.pubkey[:4] if signed else None
+        text_b = text.encode('utf-8')
+        body_off = 9 if signed else 5
+        sent = txt_plaintext(ts, attempt, txt_type, text, prefix)
+        extended = attempt > 3
+        if extended:
+            check(len(sent) == body_off + len(text_b) + 2 and (body_off + len(text_b)) % 16 == 0,
+                  f'{label}: not a block-filling text in the extended form')
+        else:
+            check(len(sent) % 16 == 0 and 0 not in sent[body_off:],
+                  f'{label}: plaintext does not fill its block without a zero byte')
+        secret = sender.shared_secret_with(rcpt.pubkey)
+        payload = mc.build_pair_enc_payload(rcpt.pubkey, sender.pubkey, secret, sent)
+        raw = mc.make_txt_msg_flood_frame(sender, rcpt.pubkey, ts, text, attempt=attempt,
+                                          txt_type=txt_type, signed_sender_prefix=prefix).to_bytes()
+
+        f2 = mc.Frame.from_bytes(raw)
+        check(f2.payload == payload, f'{label}: the reference frame is not the envelope of its plaintext')
+        dec = mc.decode_pair_enc_payload(f2.payload, secret)
+        check(dec and dec.get('plaintext_hex'), f'{label}: reference cannot decrypt the frame')
+        padded = bytes.fromhex(dec['plaintext_hex'])
+        check(padded[:len(sent)] == sent and not any(padded[len(sent):]),
+              f'{label}: decrypted plaintext is not the plaintext as sent')
+        check(extended or len(padded) == len(sent), f'{label}: padding where none was expected')
+        rd = mc.decode_txt_msg_plaintext(padded)
+        attempt_low = attempt if attempt <= 3 else 0
+        check(rd['timestamp'] == ts and rd['txt_type'] == txt_type and
+              rd['attempt_low'] == attempt_low and rd['text'] == text and
+              rd['text_len'] == len(text_b),
+              f'{label}: reference decoder does not read the text back')
+        check((rd.get('extended_attempt') == attempt) == extended,
+              f'{label}: extended attempt read back wrongly')
+
+        if signed:
+            crc = mc.ack_crc_for_signed_plain(ts, attempt_low, prefix, text, rcpt.pubkey)
+            check(crc == mc.ack_crc_for_txt_msg(sent[:9 + len(text_b)], rcpt.pubkey),
+                  f'{label}: reference SIGNED_PLAIN CRC helpers disagree')
+        else:
+            crc = mc.ack_crc_for_txt_msg(sent[:5 + len(text_b)], sender.pubkey)
+            check(crc == mc.ack_crc_for_plain_txt(ts, attempt_low, text, sender.pubkey),
+                  f'{label}: reference PLAIN CRC helpers disagree')
+        v = {
+            'label': label,
+            'raw_frame_hex': raw.hex(),
+            'sender': s_name,
+            'recipient': r_name,
+            'shared_secret_hex': secret.hex(),
+            'timestamp': ts,
+            'txt_type': txt_type,
+            'attempt': attempt,
+            'flags_byte': sent[4],
+            'text': text,
+            'sent_hex': sent.hex(),
+            'ciphertext_len': len(payload) - 4,
+            'has_zero_byte': extended,
+            'ack_crc_hex': crc.hex(),
+            'ack_crc_pubkey': 'receiver' if signed else 'sender',
+        }
+        if signed:
+            v['sender_prefix_hex'] = prefix.hex()
+        out.append(v)
     return out
 
 
@@ -213,7 +346,13 @@ def main_pack_ack_crcs(synthetic, idents):
         check('plaintext_hex' in dec, f'{v["label"]}: reference cannot decrypt the synthetic frame')
         pt = bytes.fromhex(dec['plaintext_hex'])
         rd = mc.decode_txt_msg_plaintext(pt)
-        check(rd['txt_type'] in (mc.TXT_PLAIN, mc.TXT_CLI_DATA),
+        if 'expected_ack' in gt:
+            # The pack says no ACK is sent for this text (§14: types 1 and 3).
+            check(gt['expected_ack'] is None and 'expected_ack_crc_hex' not in gt and
+                  rd['txt_type'] in (1, 3),
+                  f'{v["label"]}: expected_ack is understood only as null, on text types 1 and 3')
+            continue
+        check(rd['txt_type'] == mc.TXT_PLAIN,
               f'{v["label"]}: unexpected txt_type {rd["txt_type"]} in the synthetic pack')
         crc = mc.ack_crc_for_txt_msg(pt[:5 + rd['text_len']], sender.pubkey)
         if 'expected_ack_crc_hex' in gt:
@@ -333,7 +472,8 @@ HEADER = {
         'with the spec, the rulings or a spec-author pack, those win. '
         'The spec author has been asked to publish official vectors for these cases '
         '(SIGNED_PLAIN and CLI_DATA TXT_MSG with their ACK CRCs, and ADVERT app-data '
-        'flag combinations per spec section 23 item 8).'
+        'flag combinations per spec section 23 item 8). '
+        'Nothing in it is derived by a rule of ours: every byte is the reference\'s.'
     ),
     'regenerate': ('python3 tests/meshcore/scripts/gen_crosscheck_vectors.py '
                    'tests/meshcore/vectors/meshcore_lite_synthetic_vectors.json '
@@ -354,6 +494,7 @@ def build(synthetic_path):
     }
     doc['txt_msg'] = txt_vectors(idents, consts)
     doc['txt_attempt_matrix'] = attempt_matrix(consts)
+    doc['txt_block_filling'] = block_filling_txt(idents, consts)
     doc['synthetic_pack_ack_crcs'] = main_pack_ack_crcs(synthetic, idents)
     doc['advert'] = advert_vectors(idents, consts)
     return json.dumps(doc, indent=2) + '\n'

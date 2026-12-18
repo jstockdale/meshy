@@ -4,7 +4,7 @@
 //
 // §6 frame envelope, §7 packet hash and §9 path helpers.
 //
-// Part 1, JSON-described frames.  For each of the 29 vectors in
+// Part 1, JSON-described frames.  For each of the 45 vectors in
 // meshcore_lite_synthetic_vectors.json, and the one full_frame_on_wire
 // in meshcore_lite_keepalive_vectors.json (through
 // tests/meshcore/scripts/gen_synthetic_envelope_inc.py; no hex typed here):
@@ -1030,28 +1030,28 @@ int main() {
 
     // ---- JSON-described frames: every stated envelope field ---------------
     //
-    // Expected counts, from the synthetic pack: 29 data vectors and 11
-    // section markers, all stating route_type, payload_type and a packet
-    // hash; the path-length byte is stated by 8 vectors (4 as
+    // Expected counts, from the synthetic pack (v1.2.1): 45 data vectors and
+    // 11 section markers, all stating route_type, payload_type and a packet
+    // hash; the path-length byte is stated by 9 vectors (5 as
     // path_length_byte, 4 TRACE as path_length_byte_raw), path bytes by
-    // 8 (path / path_hex / path_field_hex), hop_count and hash_size by 5,
+    // 16 (path / path_hex / path_field_hex), hop_count and hash_size by 14,
     // payload_len by 4, payload_version by 2, transport codes by 3 (two
     // absent, one present with _hex spelling, scope name and key).
-    MCT_CHECK_EQ(synthetic_envelope::kEnvelopeVecs_count,   std::size_t{29});
+    MCT_CHECK_EQ(synthetic_envelope::kEnvelopeVecs_count,   std::size_t{45});
     MCT_CHECK_EQ(synthetic_envelope::kSectionMarkers_count, std::size_t{11});
     {
         Counts c;
         for (std::size_t i = 0; i < synthetic_envelope::kEnvelopeVecs_count; ++i) {
             check_vector(synthetic_envelope::kEnvelopeVecs[i], c);
         }
-        MCT_CHECK_EQ(c.frames,       std::size_t{29});
-        MCT_CHECK_EQ(c.hash_ok,      std::size_t{29});
-        MCT_CHECK_EQ(c.route_type,   std::size_t{29});
-        MCT_CHECK_EQ(c.payload_type, std::size_t{29});
-        MCT_CHECK_EQ(c.plb,          std::size_t{8});
-        MCT_CHECK_EQ(c.path,         std::size_t{8});
-        MCT_CHECK_EQ(c.hop,          std::size_t{5});
-        MCT_CHECK_EQ(c.hash,         std::size_t{5});
+        MCT_CHECK_EQ(c.frames,       std::size_t{45});
+        MCT_CHECK_EQ(c.hash_ok,      std::size_t{45});
+        MCT_CHECK_EQ(c.route_type,   std::size_t{45});
+        MCT_CHECK_EQ(c.payload_type, std::size_t{45});
+        MCT_CHECK_EQ(c.plb,          std::size_t{9});
+        MCT_CHECK_EQ(c.path,         std::size_t{16});
+        MCT_CHECK_EQ(c.hop,          std::size_t{14});
+        MCT_CHECK_EQ(c.hash,         std::size_t{14});
         MCT_CHECK_EQ(c.plen,         std::size_t{4});
         MCT_CHECK_EQ(c.pv,           std::size_t{2});
         MCT_CHECK_EQ(c.tc_absent,    std::size_t{2});

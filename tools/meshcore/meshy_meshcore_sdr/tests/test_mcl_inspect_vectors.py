@@ -17,7 +17,7 @@ import pytest
 from meshy_meshcore_sdr.inspect_client import McInspect
 from meshy_meshcore_sdr.keys import KeySet
 
-EXPECTED_SYNTH_FRAMES = 29
+EXPECTED_SYNTH_FRAMES = 45     # the specification author's v1.2.1 pack (third issue)
 
 
 def _frames(pack):
@@ -94,6 +94,31 @@ def check(gt_path, gt_val, rec, pack, conf):
         return pay.get("ciphertext_len") == gt_val, pay.get("ciphertext_len")
     if p == "ack_crc_hex":
         return pay.get("ack_crc_hex") == gt_val, pay.get("ack_crc_hex")
+    # v1.2 pack, section 11.6: the ACK payload is 4, 5 or 6 bytes; the 6-byte
+    # form is crc(4) || reserved(1) || random(1).  mc-inspect has no fields
+    # for the last two, so they are read off the payload bytes it reports.
+    if p == "ack_payload_len":
+        return env["payload_len"] == gt_val, env["payload_len"]
+    if p == "ack_reserved_byte_hex":
+        got = env["payload_hex"][8:10]
+        return env["payload_len"] == 6 and got == gt_val, got
+    if p == "ack_random_byte_hex":
+        got = env["payload_hex"][10:12]
+        return env["payload_len"] == 6 and got == gt_val, got
+    # v1.2 pack, section 14: present and null where no ACK is sent for the
+    # text (types 1 and 3).  mc-inspect does not decide that; the type does.
+    if p == "expected_ack":
+        return gt_val is None and pt.get("txt_type") in (1, 3), pt.get("txt_type")
+    # v1.2.1 pack, section 7.2: the ring key of an ACK inside a MULTIPART is
+    # sha256(0x0A || payload without its first byte)[0..8].  mc-inspect does
+    # not compute it, so it is worked here from the payload bytes it reports.
+    if p == "expected_inner_ack_dedup_hash_hex":
+        payload = bytes.fromhex(env["payload_hex"])
+        got = hashlib.sha256(bytes([0x0A]) + payload[1:]).digest()[:8].hex()
+        return env["payload_type"] == 0x0A and got == gt_val, got
+    # v1.2.1 pack: prose and cross-references, not facts about the frame.
+    if p in ("pair_label", "formula", "note_vs_4byte", "note_vs_multipart"):
+        return isinstance(gt_val, str) and bool(gt_val), "descriptive"
     if p == "expected_ack_crc_hex":
         return pt.get("expected_ack_crc_hex") == gt_val, pt.get("expected_ack_crc_hex")
     if p == "from_pubkey_hex":
@@ -129,6 +154,16 @@ def check(gt_path, gt_val, rec, pack, conf):
                 return pt.get(kk) == gt_val, pt.get(kk)
             if kk == "text":
                 return pt.get("body") == gt_val, pt.get("body")
+            if kk == "txt_type_name":
+                names = {0: "TXT_TYPE_PLAIN", 1: "TXT_TYPE_CLI_DATA", 2: "TXT_TYPE_SIGNED_PLAIN",
+                         3: "TXT_TYPE_CLI_COMMAND"}
+                return names.get(pt.get("txt_type")) == gt_val, pt.get("txt_type")
+            if kk == "plaintext_len":
+                # As the sender wrote it (v1.2 section 11.5): header, text, and
+                # for the extended form a zero byte and the attempt.  The
+                # pack's texts are not SIGNED_PLAIN.
+                got = 5 + len(pt["body_hex"]) // 2 + (2 if pt.get("extended_attempt") else 0)
+                return got == gt_val, got
             if kk == "attempt_low":
                 got = int(pt["flags_hex"], 16) & 3
                 return got == gt_val, got
@@ -156,12 +191,46 @@ def check(gt_path, gt_val, rec, pack, conf):
                 return False, "not decrypted"
             if kk in ("timestamp", "txt_type", "body", "data_type", "data_len", "data_hex"):
                 return pt.get(kk) == gt_val, pt.get(kk)
+            # v1.2.1 pack: the block-aligned channel texts state their sizes
+            # (section 11.8: no zero byte after the body).
+            if kk == "body_bytes":
+                got = len(pt["body_hex"]) // 2
+                return got == gt_val, got
+            if kk == "total_plaintext_bytes":
+                got = 5 + len(pt["body_hex"]) // 2
+                return got == gt_val and got == pay.get("ciphertext_len"), got
+            if kk == "ciphertext_blocks":
+                got = pay.get("ciphertext_len")
+                return got == 16 * gt_val, got
 
     # ANON-ENC
     if gt_path[0] == "anon_enc":
         k = gt_path[1]
         if k in ("dest_hash", "sender_pubkey_hex"):
             return pay.get(k) == gt_val, pay.get(k)
+        if k == "plaintext" and "subtype_code" in rec["_gt"]["anon_enc"]["plaintext"]:
+            # v1.2 pack, section 11.10.1: a sub-type request to a repeater.
+            # mc-inspect has no decoder for it (it shows the two login
+            # readings), so the stated layout is read off the plaintext it
+            # decrypted: timestamp(4 LE) | code(1) | reply-path byte(1) | path.
+            if not pay.get("decrypted"):
+                return False, "not decrypted"
+            raw = bytes.fromhex(pay["plaintext_padded_hex"])
+            kk = gt_path[2]
+            if kk == "timestamp":
+                got = int.from_bytes(raw[:4], "little")
+                return got == gt_val, got
+            if kk == "subtype_code":
+                return raw[4] == gt_val and 0x01 <= raw[4] <= 0x1F, raw[4]
+            if kk == "subtype_name":
+                got = {1: "Regions", 2: "Owner", 3: "Basic"}.get(raw[4])
+                return got == gt_val, got
+            if kk == "reply_path_byte":
+                return raw[5] == gt_val, raw[5]
+            if kk == "reply_path_hex":
+                n = (raw[5] & 0x3F) * ((raw[5] >> 6) + 1)
+                got = raw[6:6 + n].hex()
+                return got == gt_val and not any(raw[6 + n:]), got
         if k == "plaintext":
             form = "room_login" if "sync_since" in rec["_gt"]["anon_enc"]["plaintext"] else "repeater_login"
             sub = pay.get(form) or {}
@@ -208,6 +277,17 @@ def check(gt_path, gt_val, rec, pack, conf):
             return pay.get(k) == gt_val, pay.get(k)
         if k == "inner_payload" and gt_path[2] == "ack_crc_hex":
             return pay.get("ack_crc_hex") == gt_val, pay.get("ack_crc_hex")
+        # v1.2.1 pack: the inner ACK may be the 6-byte form of section 11.6.
+        # The sub-header is byte 0, the checksum bytes 1..4, then reserved
+        # and random; read off the payload bytes mc-inspect reports.
+        if k == "inner_payload" and gt_path[2] == "reserved_byte_hex":
+            got = env["payload_hex"][10:12]
+            return env["payload_len"] == 7 and got == gt_val, got
+        if k == "inner_payload" and gt_path[2] == "random_byte_hex":
+            got = env["payload_hex"][12:14]
+            return env["payload_len"] == 7 and got == gt_val, got
+        if k == "inner_payload" and gt_path[2] == "inner_form":
+            return isinstance(gt_val, str) and bool(gt_val), "descriptive"
 
     raise KeyError(f"unmapped ground-truth field {p!r}")
 
@@ -285,7 +365,9 @@ def test_channel_public_is_the_packs_public_channel(synth_pack, mc_inspect_bin):
     pub = synth_pack["fixtures"]["channels"]["public"]
     mine = [v for v in _frames(synth_pack) if v.get("channel_psk_hex") == pub["psk_hex"]]
     other = [v for v in _frames(synth_pack) if v.get("channel_psk_hex") not in (None, pub["psk_hex"])]
-    assert len(mine) == 2 and other, "the pack no longer has frames on both a public and another channel"
+    # Four on the public channel since the v1.2.1 pack: a text, a data frame and
+    # the two texts whose body fills its block.
+    assert len(mine) == 4 and other, "the pack no longer has frames on both a public and another channel"
 
     given = KeySet()
     given.channels.append(("pub", bytes.fromhex(pub["psk_hex"])))

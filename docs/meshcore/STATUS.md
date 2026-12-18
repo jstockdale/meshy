@@ -33,11 +33,18 @@ $ ctest --test-dir build
 
 | Build | ctest | Assertions | Warnings |
 |---|---|---|---|
-| OpenSSL 3 | 31 passed | 8,142 | 0 |
-| mbedTLS 3.6 | 31 passed, none skipped | 8,142 | 0 |
-| NULL | 20 passed | 3,348 | 0 |
-| OpenSSL + ASan + UBSan | 31 passed | 8,142 | 0 |
+| OpenSSL 3 | 31 passed | 9,547 | 0 |
+| mbedTLS 3.6 | 31 passed, none skipped | 9,547 | 0 |
+| NULL | 20 passed | 3,424 | 0 |
+| OpenSSL + ASan + UBSan | 31 passed | 9,547 | 0 |
 | Mutation fuzzer, ASan + UBSan | 35,000,000 iterations (10,000,000 on the released tree) | 0 invariant violations, 0 reports | 0 |
+
+The counts changed again after 1.0.1, from 8,142 to 9,547 on a real
+backend and from 3,348 to 3,424 on NULL. Two things did it: the tests of
+where a text ends, and the specification author's v1.2.1 pack, which has
+45 packet vectors where the v1.0 pack had 29 (direct and channel texts
+that fill their block, 6-byte ACKs, anonymous sub-type requests, direct
+paths of relays only, and ACKs inside a MULTIPART).
 
 The counts changed at 0.9.1. Ten tests that each checked one NULL backend
 primitive called `abort()` became one test, `test_backend_failure`, that
@@ -81,10 +88,10 @@ Evidence that the tests can fail:
 - The code around Monocypher on the mbedTLS backend was broken in twelve
   ways (a refusal believed, a length off by one, the wrong seed, a key not
   copied out); `test_ed25519` and its neighbours fail for every one.
-- The pipeline rules, and each check of a crypto backend result, were
-  each removed or broken in turn (119 mutations: 73 and 46),
-  re-run against the final tree. 118 make a test or a compile-time
-  assertion fail. The remaining one removes a null-pointer guard that
+- The pipeline rules, each check of a crypto backend result, and the
+  rules for where a text ends were each removed or broken in turn (126
+  mutations: 73, 46 and 7), re-run against the final tree. 125 make a
+  test or a compile-time assertion fail. The remaining one removes a null-pointer guard that
   the function it calls now repeats, so behaviour is unchanged.
 - Every envelope field in the vector packs was corrupted in turn (31
   mutations); `test_wire` fails for every one.

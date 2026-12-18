@@ -42,7 +42,7 @@ Buf hex(const char* h) {
 }  // namespace
 
 int main() {
-    MCT_CHECK_EQ(pv::kMultiparts_count, std::size_t{1});
+    MCT_CHECK_EQ(pv::kMultiparts_count, std::size_t{5});   // pack v1.2.1: one, and four on the inner-ACK ring key
 
     // ---- sub-header pack/unpack (arithmetic micro-tests) ---------------
     {
@@ -57,45 +57,122 @@ int main() {
         MCT_CHECK_EQ(static_cast<int>(pack_multipart_sub_header(0x12, 0x34)), 0x24);
     }
 
-    // ---- the pack's vector --------------------------------------------
-    const pv::MultipartVec& v = pv::kMultiparts[0];
-    const Buf raw = hex(v.raw_frame_hex);
-    Frame f;
-    {
-        std::printf("[mp]    %s\n", v.label);
-        MCT_CHECK_STATUS(decode_frame(const_byte_span{ raw.data, raw.size }, f), Status::Ok);
-        MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::Multipart));
-        const Buf path = hex(v.path_hex);
-        MCT_CHECK_BYTES_EQ(f.path.data, f.path.size, path.data, path.size);
-        MCT_CHECK_EQ(unsigned{f.payload.data[0]}, v.sub_header);
+    // ---- the pack's vectors -------------------------------------------
+    //
+    // Every MULTIPART vector: the frame, the sub-header, the inner ACK (4
+    // bytes, or the 6-byte form of §11.6), and re-encoding to the payload.
+    std::size_t six_byte_inner = 0;
+    for (std::size_t i = 0; i < pv::kMultiparts_count; ++i) {
+        const pv::MultipartVec& mv = pv::kMultiparts[i];
+        std::printf("[mp]    %s\n", mv.label);
+        const Buf mraw = hex(mv.raw_frame_hex);
+        Frame mf;
+        MCT_CHECK_STATUS(decode_frame(const_byte_span{ mraw.data, mraw.size }, mf), Status::Ok);
+        MCT_CHECK_EQ(static_cast<int>(mf.payload_type), static_cast<int>(PayloadType::Multipart));
+        const Buf path = hex(mv.path_hex);
+        MCT_CHECK_BYTES_EQ(mf.path.data, mf.path.size, path.data, path.size);
+        MCT_CHECK_EQ(unsigned{mf.payload.data[0]}, mv.sub_header);
 
         MultipartHeader mh;
-        MCT_CHECK_STATUS(decode_multipart(f.payload, mh), Status::Ok);
-        MCT_CHECK_EQ(unsigned{mh.remaining}, v.remaining);
-        MCT_CHECK_EQ(unsigned{mh.inner_payload_type}, v.inner_payload_type);
-        const Buf crc = hex(v.inner_ack_crc_hex);
-        MCT_CHECK_BYTES_EQ(mh.inner_payload.data, mh.inner_payload.size, crc.data, crc.size);
+        MCT_CHECK_STATUS(decode_multipart(mf.payload, mh), Status::Ok);
+        MCT_CHECK_EQ(unsigned{mh.remaining}, mv.remaining);
+        MCT_CHECK_EQ(unsigned{mh.inner_payload_type}, mv.inner_payload_type);
+        const Buf inner = hex(mv.inner_payload_hex);
+        MCT_CHECK_BYTES_EQ(mh.inner_payload.data, mh.inner_payload.size, inner.data, inner.size);
+        MCT_CHECK(inner.size == 4 || inner.size == 6);
+        if (inner.size == 6) ++six_byte_inner;
 
-        // §11.13 synthetic single ACK: all four CRC bytes, no unsynced count.
+        // §11.13 synthetic single ACK: all four CRC bytes.
+        const Buf crc = hex(mv.inner_ack_crc_hex);
         AckDecoded a;
         MCT_CHECK_STATUS(decode_multipart_ack(mh, a), Status::Ok);
         MCT_CHECK_BYTES_EQ(a.crc, 4, crc.data, crc.size);
-        MCT_CHECK(!a.has_unsynced_count);
-        MCT_CHECK_EQ(a.unsynced_count, std::uint8_t{0});
-
-        // Same CRC as the standalone ACK vectors that carry it.
-        std::size_t same = 0;
-        for (std::size_t i = 0; i < pv::kFrames_count; ++i) {
-            if (pv::kFrames[i].payload_type != 3) continue;
-            if (std::strcmp(pv::kFrames[i].ack_crc_hex, v.inner_ack_crc_hex) == 0) ++same;
+        if (inner.size == 4) {
+            MCT_CHECK(!a.has_unsynced_count);
+            MCT_CHECK_EQ(a.unsynced_count, std::uint8_t{0});
         }
-        MCT_CHECK_EQ(same, std::size_t{2});
 
         // Re-encode to the exact payload bytes.
         std::uint8_t out[16];
         std::size_t  out_len = 0;
         MCT_CHECK_STATUS(encode_multipart(mh, byte_span{ out, sizeof out }, &out_len), Status::Ok);
-        MCT_CHECK_BYTES_EQ(out, out_len, f.payload.data, f.payload.size);
+        MCT_CHECK_BYTES_EQ(out, out_len, mf.payload.data, mf.payload.size);
+    }
+    MCT_CHECK_EQ(six_byte_inner, std::size_t{1});
+
+    // ---- §7.2 (v1.2.1): the ring key of an ACK inside a MULTIPART ---------
+    //
+    // sha256(0x0A || payload without its first byte)[0..8]: the MULTIPART
+    // type, and the payload less the sub-header byte, so the count of
+    // remaining parts is not in the key.  The library does not compute this
+    // key: its dedup still puts the inner checksum in the ACK-checksum ring
+    // (CORRECTIONS.md, R8.4a, not landed).  The pack's values are checked
+    // here against the formula, worked with the backend's SHA-256, so that
+    // the vectors are understood before the code is written.
+    std::uint8_t probe[32];
+    const bool have_sha256 = detail::current_backend()->sha256(probe, 0, probe);
+    if (!have_sha256) {
+        std::printf("[note]  no SHA-256 on this backend: the inner-ACK ring key is not checked here\n");
+    } else {
+        std::size_t pairs = 0;
+        for (std::size_t i = 0; i < pv::kMultiparts_count; ++i) {
+            const pv::MultipartVec& mv = pv::kMultiparts[i];
+            const Buf mraw = hex(mv.raw_frame_hex);
+            Frame mf;
+            MCT_CHECK_STATUS(decode_frame(const_byte_span{ mraw.data, mraw.size }, mf), Status::Ok);
+            const Buf want = hex(mv.inner_ack_ring_key_hex);
+            std::uint8_t in[1 + 16], digest[32];
+            in[0] = static_cast<std::uint8_t>(PayloadType::Multipart);
+            MCT_CHECK(mf.payload.size >= 1 && mf.payload.size <= 17);
+            std::memcpy(in + 1, mf.payload.data + 1, mf.payload.size - 1);
+            MCT_CHECK(detail::current_backend()->sha256(in, mf.payload.size, digest));
+            MCT_CHECK_BYTES_EQ(digest, 8, want.data, want.size);
+
+            // It is not the frame's own packet hash ...
+            std::uint8_t ph[8];
+            MCT_CHECK_STATUS(packet_hash(mf, ph), Status::Ok);
+            MCT_CHECK(std::memcmp(ph, digest, 8) != 0);
+            // ... and not the packet hash of a standalone ACK with the same
+            // bytes (type 0x03 where this has 0x0A).
+            in[0] = static_cast<std::uint8_t>(PayloadType::Ack);
+            std::uint8_t as_ack[32];
+            MCT_CHECK(detail::current_backend()->sha256(in, mf.payload.size, as_ack));
+            MCT_CHECK(std::memcmp(as_ack, digest, 8) != 0);
+
+            // A vector the pack pairs this one with: another count of
+            // remaining parts, another frame, the same key.
+            if (mv.pair_label) {
+                bool found = false;
+                for (std::size_t k = 0; k < pv::kMultiparts_count; ++k) {
+                    if (std::strcmp(pv::kMultiparts[k].label, mv.pair_label) != 0) continue;
+                    found = true;
+                    ++pairs;
+                    MCT_CHECK(std::strcmp(pv::kMultiparts[k].inner_ack_ring_key_hex,
+                                          mv.inner_ack_ring_key_hex) == 0);
+                    MCT_CHECK(pv::kMultiparts[k].remaining != mv.remaining);
+                    MCT_CHECK(std::strcmp(pv::kMultiparts[k].raw_frame_hex, mv.raw_frame_hex) != 0);
+                }
+                MCT_CHECK(found);
+            }
+        }
+        MCT_CHECK_EQ(pairs, std::size_t{2});
+        std::printf("[note]  the MULTIPART inner-ACK ring key is checked against its formula; the library does not compute it\n");
+    }
+
+    // The first vector is the one the micro-vectors below are built from.
+    const pv::MultipartVec& v = pv::kMultiparts[0];
+    const Buf raw = hex(v.raw_frame_hex);
+    Frame f;
+    {
+        MCT_CHECK_STATUS(decode_frame(const_byte_span{ raw.data, raw.size }, f), Status::Ok);
+        // Same CRC as the standalone ACK vectors that carry it: the 4-byte
+        // flood and direct ones and the two 6-byte ones.
+        std::size_t same = 0;
+        for (std::size_t i = 0; i < pv::kFrames_count; ++i) {
+            if (pv::kFrames[i].payload_type != 3) continue;
+            if (std::strcmp(pv::kFrames[i].ack_crc_hex, v.inner_ack_crc_hex) == 0) ++same;
+        }
+        MCT_CHECK_EQ(same, std::size_t{4});
     }
 
     // ---- inner ACK forms (micro-vectors from the pack's payload) -------

@@ -54,12 +54,15 @@ import re
 import sys
 from textwrap import dedent
 
-FORMAT_VERSION = 'meshcore-lite-synthetic-vectors-v1.0'
+FORMAT_VERSION = 'meshcore-lite-synthetic-vectors-v1.2.1'
 
 # Vector-level keys.  `kind` is absent on data vectors.
 VECTOR_REQUIRED = {'label', 'raw_frame_hex', 'frame_len', 'packet_hash_hex',
                    'ground_truth'}
-VECTOR_OPTIONAL = {'notes', 'shared_secret_hex', 'channel_psk_hex'}
+VECTOR_OPTIONAL = {'notes', 'shared_secret_hex', 'channel_psk_hex',
+                   # v1.2.1 pack: the ring key of an ACK inside a MULTIPART (§7.2),
+                   # consumed by gen_pipeline_vectors_inc.py
+                   'multipart_inner_ack_dedup_hash_hex'}
 MARKER_KEYS = {'kind', 'label', 'notes'}
 KNOWN_KINDS = {'section_marker'}
 
@@ -72,7 +75,14 @@ ENVELOPE_KEYS = {'route_type', 'payload_type', 'payload_version',
 # tests and gen_synthetic_fixtures_inc.py, not by the envelope test.
 PAYLOAD_KEYS = {'pair_enc', 'anon_enc', 'chan_enc', 'advert', 'trace',
                 'control', 'multipart', 'ack_crc_hex', 'expected_ack_crc_hex',
-                'from_pubkey_hex', 'to_pubkey_hex', 'ciphertext_len'}
+                'from_pubkey_hex', 'to_pubkey_hex', 'ciphertext_len',
+                # v1.2 pack: "no ACK is sent for this text" and the ACK forms
+                'expected_ack', 'ack_payload_len', 'ack_reserved_byte_hex',
+                'ack_random_byte_hex',
+                # v1.2.1 pack: the MULTIPART inner-ACK ring key, the vector it
+                # pairs with, and three descriptive strings
+                'expected_inner_ack_dedup_hash_hex', 'pair_label', 'formula',
+                'note_vs_4byte', 'note_vs_multipart'}
 TRANSPORT_KEYS = {'transport_code_1', 'transport_code_2',
                   'transport_code_1_hex', 'scope_name', 'transport_key_hex'}
 
@@ -501,7 +511,7 @@ SELF_TEST_CASES = [
                    .__setitem__('path_length_byte_raw', 3)),
     ('path and path_hex disagree',
      lambda d, ka: _data(d, 'txt_msg_direct_alice_to_bob_via_relay')['ground_truth']
-                   .__setitem__('path', '68')),
+                   .__setitem__('path', '7d')),
     ('odd-length path hex',
      lambda d, ka: _data(d, 'txt_msg_direct_alice_to_bob_via_relay')['ground_truth']
                    .__setitem__('path_hex', '687')),

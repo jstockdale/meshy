@@ -12,6 +12,13 @@
 // (with the pinned secret and one-shot from the sender's seed) to the
 // exact on-air payload.
 //
+// Then the three sub-type requests of §11.10.1 (specification v1.2): an
+// ANON_REQ to a repeater whose byte after the timestamp is 0x01..0x1F is
+// not a login.  The library has no decoder for them yet, so the layout
+// the pack states is checked on the decrypted bytes here, and what the
+// login decoder makes of such a request today is pinned so that a change
+// is noticed.
+//
 // Then the size limits (an ANON-ENC payload carries at most 144
 // ciphertext bytes) and the plaintext codecs' rejections, with hand-built
 // micro-vectors.
@@ -122,6 +129,86 @@ int main() {
     }
     MCT_CHECK_EQ(room_seen, std::size_t{1});
     MCT_CHECK_EQ(repeater_seen, std::size_t{1});
+
+    // ---- §11.10.1: sub-type requests to a repeater --------------------------
+    //
+    // Plaintext: timestamp(4 LE) | subtype_code(1) | reply_path_byte(1) |
+    // reply_path(hop_count x hash_size), zero-padded.  Honoured only when
+    // direct-routed.  A repeater tells one from a login by the byte at
+    // offset 4: 0x01..0x1F is a sub-type; 0x00, or 0x20 and above, a login.
+    MCT_CHECK_EQ(payload_vectors::kAnonSubVecs_count, std::size_t{3});
+    {
+        bool code_seen[4] = {};
+        for (std::size_t i = 0; i < payload_vectors::kAnonSubVecs_count; ++i) {
+            const auto& v = payload_vectors::kAnonSubVecs[i];
+            std::printf("[asub]  %s (%s)\n", v.frame.label, v.subtype_name);
+            const Buf raw    = hex(v.frame.raw_frame_hex);
+            const Buf secret = hex(v.shared_secret_hex);
+            const auto& snd  = payload_vectors::kIdentities[v.sender];
+            const auto& rcp  = payload_vectors::kIdentities[v.recipient];
+            const Buf snd_pk = hex(snd.pubkey_hex), snd_seed = hex(snd.seed_hex);
+            const Buf rcp_pk = hex(rcp.pubkey_hex), rcp_seed = hex(rcp.seed_hex);
+            const Buf reply_path = hex(v.reply_path_hex);
+
+            Frame f;
+            MCT_CHECK_STATUS(decode_frame(raw.span(), f), Status::Ok);
+            MCT_CHECK_EQ(static_cast<int>(f.payload_type), static_cast<int>(PayloadType::AnonReq));
+            vu::check_frame(v.frame, raw, f, /*with_crypto=*/true);
+            MCT_CHECK(is_direct(static_cast<RouteType>(f.route_type)));
+
+            AnonEncEnvelope env;
+            MCT_CHECK_STATUS(decode_anon_enc_envelope(f.payload, env), Status::Ok);
+            MCT_CHECK_EQ(static_cast<int>(env.dest_hash), v.dest_hash);
+            MCT_CHECK_EQ(static_cast<int>(rcp_pk.data[0]), v.dest_hash);
+            MCT_CHECK_BYTES_EQ(env.sender_pubkey, 32, snd_pk.data, snd_pk.size);
+
+            std::uint8_t padded[256];
+            std::size_t  padded_len = 0;
+            MCT_CHECK_STATUS(composite_decrypt(secret.data, env.ciphertext, env.mac,
+                                               byte_span{ padded, sizeof padded }, &padded_len),
+                             Status::Ok);
+            std::uint8_t from_seed[256];
+            std::size_t  from_seed_len = 0;
+            MCT_CHECK_STATUS(anon_enc_decrypt(rcp_seed.data, f.payload,
+                                              byte_span{ from_seed, sizeof from_seed }, &from_seed_len),
+                             Status::Ok);
+            MCT_CHECK_BYTES_EQ(from_seed, from_seed_len, padded, padded_len);
+
+            // The layout, on the decrypted bytes.
+            const std::size_t used = 6 + reply_path.size;
+            MCT_CHECK(padded_len >= used);
+            MCT_CHECK_EQ(load_le_u32(padded), v.timestamp);
+            MCT_CHECK_EQ(static_cast<int>(padded[4]), v.subtype_code);
+            MCT_CHECK(padded[4] >= 0x01 && padded[4] <= 0x1F);
+            MCT_CHECK_EQ(static_cast<int>(padded[5]), v.reply_path_byte);
+            MCT_CHECK_EQ(reply_path.size,
+                         static_cast<std::size_t>(hop_count_from_path_byte(padded[5])) *
+                             hash_size_for_code(size_code_from_path_byte(padded[5])));
+            MCT_CHECK_BYTES_EQ(padded + 6, reply_path.size, reply_path.data, reply_path.size);
+            for (std::size_t k = used; k < padded_len; ++k) MCT_CHECK_EQ(static_cast<int>(padded[k]), 0);
+            if (v.subtype_code >= 1 && v.subtype_code <= 3) code_seen[v.subtype_code] = true;
+
+            // The same bytes, encrypted from the sender's seed, are the frame.
+            std::uint8_t wire[256];
+            std::size_t  wire_len = 0;
+            MCT_CHECK_STATUS(anon_enc_encrypt(snd_seed.data, snd_pk.data, rcp_pk.data, rcp_pk.data[0],
+                                              const_byte_span{ padded, used },
+                                              byte_span{ wire, sizeof wire }, &wire_len), Status::Ok);
+            MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
+
+            // Pinned, not endorsed: with no sub-type decoder, the repeater
+            // login decoder reads the request as a login whose "password"
+            // is the code byte and what follows.  A caller in the repeater
+            // role must look at byte 4 first.
+            AnonReqRepeaterLoginPlaintext as_login;
+            MCT_CHECK_STATUS(decode_anon_req_repeater_login(const_byte_span{ padded, padded_len }, as_login),
+                             Status::Ok);
+            MCT_CHECK_EQ(as_login.password.size, used - 4);
+            MCT_CHECK_EQ(static_cast<int>(as_login.password.data[0]), v.subtype_code);
+        }
+        MCT_CHECK(code_seen[1] && code_seen[2] && code_seen[3]);
+        std::printf("[note]  ANON_REQ sub-types are checked on the bytes; the library has no decoder for them\n");
+    }
 
     // ---- ANON-ENC size limits ---------------------------------------------
     //

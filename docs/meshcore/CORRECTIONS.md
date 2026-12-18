@@ -195,9 +195,9 @@ keeps the conservative reading described in the code at each point.
 | Pack | Entries | Vectors |
 |---|---|---|
 | Bootstrap | 27 | 21 vectors and 6 section markers |
-| Synthetic | 40 | 29 vectors and 11 section markers |
+| Synthetic | 56 | 45 vectors and 11 section markers (v1.2.1 in its third issue, since 2026-12-18; the v1.0 pack had 40 entries and 29 vectors, v1.2 had 49 and 38) |
 | KEEP_ALIVE v1.1 | 5 | 5 |
-| Cross-check (ours, not authoritative) | 22 | generated from Agent A's `meshcore_synth.py` |
+| Cross-check (ours, not authoritative) | 26 | generated from Agent A's `meshcore_synth.py`; 22 until 2026-12-18, when 4 direct texts whose text fills its block were added |
 
 Earlier documents called the bootstrap pack "27 vectors"; 21 is the
 number of vectors. Three items in Agent A's packs are not exercised by
@@ -367,6 +367,58 @@ put the payload somewhere else? Until it is answered nothing changes: an
 observation is not a specification, and seven frames that cannot be read
 are not a reason to guess at what would read them.
 
+**Correction, and most of an answer (2026-12-18).** The entry above looked
+at each of the seven alone. Compared with the frames logged around them,
+they are damaged copies of ordinary frames, and four statements above
+need correcting.
+
+- They were heard on 2026-12-08; 2026-12-09 is the day they were analysed.
+- "Seven different payloads: none is a second copy of another" is true
+  byte for byte and misleading. Two of them carry one message: their
+  payloads agree in the first 113 of 114 bytes.
+- "A good LoRa CRC" means that the radio reported no CRC error. The
+  receiver did not record whether the frame's LoRa header declared a CRC.
+- "Real relays evidently did the same, 5 to 33 times" does not follow. The
+  hop counts are those of ordinary relaying, before and after the damage.
+
+Six of the seven have another copy of the same message logged within 16
+seconds, and for four of the six that copy has an allowed length. Laid
+side by side:
+
+| Frame | The copy near it | What the odd frame holds |
+|---|---|---|
+| REQ, 31 bytes | allowed length, 1.3 s earlier, 20-byte payload | The path its hop count gives, then bytes 2 to 19 of that payload. The payload's first two bytes are there too, as the sixth and seventh of the eleven "path" bytes. It is exactly the frame that results if the path-length byte reached one relay with one bit wrong, two hops too many, and that relay and the three after it added their hashes where the count said. |
+| GRP_TXT, 54 bytes | allowed length, 9 s earlier, 35-byte payload | The path its hop count gives, two more bytes, then all 35 bytes of that payload. It is exactly the frame that results if the count reached one relay with one bit wrong, two hops too few: that relay and the next put their hashes in front of the last two entries of the true path. |
+| PATH, 46 bytes | allowed length, 2.4 s earlier, 20-byte payload | The path its hop count gives, nine more bytes that read as three more entries, then that payload with 3 of its 20 bytes different, by one or two bits each. |
+| GRP_TXT, 71 bytes | allowed length, 0.3 s earlier, 35-byte payload | The same first 13 path entries, and a 17-byte payload that is the first 17 bytes of that one with 28 of 136 bits different, where unrelated bytes would differ in about 68. Cut short, and with bit errors. |
+| GRP_TXT, 138 and 149 bytes | each other, 16 s apart | The same first 18 path entries and the same 113 payload bytes; the last byte differs. No copy of allowed length was heard. |
+| GRP_TXT, 134 bytes | none | Nothing to compare with. |
+
+In three of them (the first three rows) the hash of the one repeater this
+receiver hears was added after the count had gone wrong, so the damage was
+done before the last transmission and not in our reception. A relay
+accepted a frame with reception errors and forwarded it. A LoRa CRC should
+have caught each of these; and once a damaged copy is accepted its
+payload, and so its packet hash, differs from the clean copy's, and the
+dedup ring does not stop it.
+
+So the question as written above has its answer from the bytes: this is
+not another form of PAIR-ENC or CHAN-ENC, and not a path field of another
+size. Refusing all seven is right and nothing changes in what this
+implementation accepts. The question that went to Agent A instead, in the
+third note of 2026-12-18: does a stock relay forward only frames that
+passed the LoRa CRC, and is anything else known to change the path-length
+byte without the path? At the project owner's decision that note carried
+the seven frames and the four copies of allowed length, as hex. They are
+other people's traffic and are not in this repository.
+
+Two things follow for this side, neither done yet. A relay built on this
+library must not forward a frame its radio reported with a CRC error; the
+library sees bytes and cannot know, so that is the caller's to hold to.
+And the receive firmware under `tests/device/` should record whether a
+frame's LoRa header declared a CRC, so that the next such frame can be
+placed on one side of the last hop or the other.
+
 ### A group text with no terminator, and how a direct frame names its destination (2026-12-15)
 
 Two more questions for Agent A. Neither has been sent, and no library code
@@ -419,6 +471,8 @@ test keys ([../VALIDATION.md](../VALIDATION.md), same date: 167 frames, all
 decoded and all opened). These are the places where what the devices did is
 not what the specification, a ruling or this implementation says. Each is a
 question for Agent A. None has been sent, and no library code changed.
+(They were sent on 2026-12-18 and answered the same day: see "Rounds 6 and
+7" below, which is where each of them now stands.)
 
 **The terminator, again, and a correction to the entry above.** Every text
 in the capture whose 5-byte header and text fill the last block exactly, 3
@@ -472,6 +526,221 @@ or 10, R1.D1 says 10 or more). A device listed a node whose ADVERT carried
 a time about 26 years in the past, as R3.Q3 would have it. No frame carried
 an attempt number above 0, and none had a payload that is not whole blocks.
 
+### Rounds 6 and 7: Agent A's answers after the bench round (2026-12-18)
+
+The questions above went to Agent A through the project owner on
+2026-12-18: the five from the bench as one note, and six follow-ups as a
+second. Both were answered the same day. Each answer was checked against
+the 167 captured frames and against the code before anything was done
+with it. The answers number their points 1 to 5 and 1 to 6; here they are
+R6.Q1 to R6.Q5 and R7.Q1 to R7.Q6. Agent A has said that version 1.2 of
+the specification and a regenerated pack will carry all of it.
+
+| Spec section | Q&A id | Ruling | Here |
+|---|---|---|---|
+| §11.5, §11.8 | R6.Q1, R7.Q3 | **Where a text ends.** A receiver takes the text from its start (offset 5, or 9 for SIGNED_PLAIN) to the first zero byte, or to the end of the decrypted plaintext when there is none. A sender writes no zero byte after the text for attempt 0..3: the plaintext is `ts(4) \|\| flags(1) \|\| text`. For attempt 4..255 the form is unchanged, `text \|\| 0x00 \|\| attempt`. The form with the zero byte is still accepted on receive. The ACK checksum is over the plaintext up to the end of the text, as before. GRP_TXT ends the same way. This replaces §11.5's "the terminator is required". | **Landed**, after 1.0.1; see below. |
+| §11.6 | R6.Q2, R7.Q1 | **ACK length.** An ACK payload is 4, 5 or 6 bytes, and a receiver accepts any length of 4 or more. The 6-byte form, which companion-role nodes send for a TXT_TYPE_PLAIN direct message and inside a PATH return's extra data, is `ack_crc(4) \|\| reserved(1) \|\| random(1)`: the fifth byte is written as zero and ignored on receive, the sixth is a random byte. Repeaters, sensors, a room server answering a text, and any node answering SIGNED_PLAIN send 4 bytes; a room server's KEEP_ALIVE answer is 5. R6.Q2 first gave the fifth byte as a reflected attempt number; R7.Q1 withdrew that when the capture showed otherwise. | Receive already takes all three (`decode_ack_lenient`). **Not landed:** sending the 6-byte form. |
+| §11.10 | R6.Q3, R7.Q2 | **Anonymous requests that are not logins.** A repeater tells them from a login by byte 4 of the plaintext: `0x00`, or `0x20` and above, is a login (an empty password, or a password); `0x01..0x1F` is a sub-type: `0x01` Regions, `0x02` Owner, `0x03` Basic, the rest reserved. The request is `ts(4) \|\| code(1) \|\| reply-path header \|\| reply path`; the response is the request's time (4), the responder's clock (4), then the payload. They are honoured only when direct-routed. The rule is the repeater's alone: a room server always reads a login (`ts \|\| sync_since \|\| password`), and a client never sends it a sub-type. | **Not landed.** `decode_anon_req_repeater_login` reads such a request as a login with a one-character password, and `mc-inspect` shows it so. |
+| §11.5 | R6.Q4 | **Text types.** 0 PLAIN: acknowledged. 1 CLI_DATA: not acknowledged. 2 SIGNED_PLAIN: acknowledged with 4 bytes, checksum over the plaintext with the receiver's key. 3 CLI_COMMAND, new: not acknowledged, answered with a text of type 1. | **Not landed.** `TxtType` has no 3. The library leaves acknowledging to its caller; the test node acknowledges every type and should not. |
+| §8.2 | R6.Q5 | **A direct path holds relays only.** The destination is named by the PAIR-ENC `dest_hash`. With hops left and the first entry ours, in a role that forwards: remove it and re-send. With hops left and the first entry not ours: release. With none left: dispatch by `dest_hash`. A companion drops a frame whose one remaining hop is itself. The pack's `txt_msg_direct_alice_to_bob_via_relay` and `ack_direct_via_relay_to_alice` are wrong and will be regenerated, and a direct vector with no hops will be added. | The library already works this way (`direct_route_role`, `prepare_direct_forward`). **Not landed:** the test node still takes "relays, then the destination" on receive. The two vectors stay as received. |
+| §7, §18 step 5, §20 | R7.Q4 | **One dedup ring.** On the current firmware line (v1.19) there is a single packet-hash ring of 160 entries for every packet, ACKs included, keyed `sha256(payload_type \|\| payload)[0..8]`, and it gates both local delivery and forwarding. The separate ring of 4-byte ACK checksums that R1.E1 describes belongs to an earlier line (v1.12). A direct-routed ACK with hops left is still handed to the application unconditionally. This is what the random sixth ACK byte is for: two ACKs for one checksum then have different packet hashes. | **Not landed**, and not yet seen from outside; see below. |
+| §11.9 | R7.Q3 | The answer also extends the text rule to GRP_DATA. That cannot hold: GRP_DATA carries `data_len` and binary data. Raised in the third note. | No change. |
+| §6 | R6, carried over | The frame with header byte 0xF8 heard on 2026-12-08 is not a MeshCore frame: payload type 0x0E is not defined and a payload version above 1 is rejected. A 6-byte DISCOVER_REQ is §11.14's. | No change. |
+
+**How the answers sit with the capture.** R6.Q1, Q3, Q4 and Q5 fit it with
+nothing left over. For Q3 the fit is exact: both anonymous requests that
+are not logins have `0x03` at byte 4, went direct with no hops to the
+repeater, and carry a zero reply-path byte, and each RESPONSE echoes the
+request's time and has, next, a clock 2 seconds off the capture time. Both
+room logins have a `sync_since` of zero, so no frame exercises R7.Q2. For
+the ACK, the layout of R6.Q2 fits all 39 six-byte ACKs, and its first
+explanation of the fifth byte did not: every message in the capture has
+attempt 0, the byte is zero in the 33 ACKs whose message has padding after
+its text, and non-zero in 3 of the 6 whose text fills its block. R7.Q1
+agrees: the byte carries nothing, and a sender writes zero.
+
+**What landed: where a text ends.** `decode_txt_msg_plaintext` no longer
+refuses a plaintext with no zero byte after the text: the body runs to the
+end. For SIGNED_PLAIN the scan starts after the 4-byte prefix.
+`encode_txt_msg_plaintext` writes no zero byte for attempt 0..3 and keeps
+`text || 0x00 || attempt` for 4..255. On the air this changes one case: a
+text whose header and text fill the last block is now sent in that block,
+16 bytes shorter than before, which is the frame a stock device sends.
+Every other frame is byte for byte what it was, because the composite pads
+with zeros. A node built on the library can now read and acknowledge the
+one text length in sixteen that it could not.
+
+(What follows in this paragraph held for a few hours. Specification v1.2
+and its pack arrived the same day and replaced it: see "Specification v1.2
+and its pack" below.) The author's packs and reference predate the ruling and write the zero
+byte. The expected values for the new behaviour are in our cross-check
+pack, built by the reference's own envelope functions from the reference's
+plaintext with that one byte removed, and read back with the reference's
+parser (which already took a text to the end of the plaintext): four
+TXT_MSG frames and two GRP_TXT frames whose text fills its block, and the
+`sent` form of every other text vector. One frame of the author's pack is
+affected: `txt_msg_flood_alice_to_bob_short` carries "Hello, Bob!", 11
+characters, with the zero byte in a second block. It is still read, with
+its stated checksum. It is no longer what this implementation sends for
+that message, and the tests say so and require exactly one such vector, so
+that the v1.2 pack is looked at when it arrives. Seven mutation entries
+put the old rule back or break the new one; all are caught.
+
+**Not landed.** Each of these changes what this side sends or accepts, or
+its public API, and waits for the project owner's yes: sending 6-byte ACKs
+for plain texts; reading and building the three anonymous sub-types;
+text type 3, and a test node that does not acknowledge types 1 and 3; a
+test node that no longer takes a direct path ending in its own hash; and
+the single dedup ring.
+
+**The dedup ring has not been seen from outside.** The capture cannot say
+which ring a v1.19 relay consults for an ACK: all 35 ACK frames are
+direct-routed, and no checksum was sent with two different trailing bytes.
+What could be checked was the key: `sha256(payload_type || payload)[0..8]`
+is the packet hash this implementation already computes, and it agrees
+with the reference for all 167 frames. A test is planned: three flood ACKs
+past a stock repeater, two with one checksum and different last bytes and
+the third a repeat of the first. One ring re-sends the first two; two
+rings re-send only the first. Until then R1.E1 stands in the code.
+
+**A third note went back the same day.** It accepts the above, and asks:
+that GRP_DATA be left out of the text rule; where the scan of a GRP_TXT
+starts and what a receiver does with a channel text that has no `: ` in
+it; under the single ring, how an ACK inside a MULTIPART is keyed, whether
+ACKs of different lengths for one checksum are meant to be different
+entries, whether forwarding a direct-routed ACK consults the ring, and
+what the ring's size and replacement are; and the questions about the
+seven frames recorded under 2026-12-09 above.
+
+### Specification v1.2 and its pack (2026-12-18)
+
+Agent A's v1.2 bundle reached us through the project owner the same day:
+one archive of 16 files (139,749 bytes, SHA-256 `eca3d508…ade0`), checked
+by the owner's desk before it was opened here. It holds specification
+v1.2, the reference and its generator and validator, the three packs and
+the Q&A archive. At the owner's word it was brought into the tree at once.
+
+**What came into the tree, as received.** Three files in
+`tests/meshcore/vectors/`: the synthetic pack (format
+`meshcore-lite-synthetic-vectors-v1.2`, SHA-256 `a91087c7…`),
+`meshcore_synth.py` (`dd362dd6…`) and `validate_synthetic_vectors.py`
+(`0be57228…`). The bootstrap and keep-alive packs in the bundle are byte
+for byte the ones already here. The specification, the generator and the
+answers files stay outside the repository with the earlier handoff.
+
+**What the pack changes.** 38 packet vectors where there were 29. Eleven
+are new: the block-aligned text of 11 characters and its 10-character
+companion, a direct text between neighbours with no hops, two 6-byte ACKs,
+a text of type 3 and one of type 1 that the pack says draw no ACK, and the
+three anonymous sub-type requests. `ack_flood` is now `ack_flood_4byte`,
+and the old block-aligned vector is gone. Three are regenerated: the two
+direct-path vectors now carry the relay alone, and
+`txt_msg_flood_alice_to_bob_short` is one block shorter.
+
+**How the library stood against it before any test was touched.** All 12
+TXT_MSG vectors read as stated, the checksum matched for the 7 that state
+one, and encoding the same fields gave the pack's frame byte for byte for
+all 12. So the change of that morning, made from the ruling with vectors
+of our own derivation, is what the author's pack expects, and the author's
+`build_txt_msg_plaintext` gives exactly our derived plaintext in all 15
+cases the cross-check pack has. Our derivation is gone from the TXT_MSG
+vectors: they are the reference's own bytes again.
+
+**What the tests now do with each new thing.**
+
+| In the pack | In the tests | In the library |
+|---|---|---|
+| Texts with no zero byte (§11.5) | Every TXT_MSG vector is read, checked and rebuilt byte for byte. The form with the zero byte, which the pack no longer has, is built by hand from each vector and must read the same. | Landed. |
+| Text types 1 and 3, "no ACK" (§14) | Read and rebuilt; no checksum is expected for them. | The codec carries any type. `TxtType` names 0 to 2 only. Whether to acknowledge is the caller's. |
+| 6-byte ACK (§11.6) | Read with `decode_ack_lenient`; the checksum is the first 4 bytes whatever the fifth holds; the strict codec refuses it. | Reading: as before, which leaves one thing wrong: `decode_ack_lenient` still reports the fifth byte of any longer ACK as a keep-alive count (`has_unsynced_count`), and in the 6-byte form that byte is reserved. **Building the 6-byte form is not written**, so `ack_direct_6byte_meshcore_lite_compliant` is read and not rebuilt. |
+| Direct path of relays only (§8.2) | The forwarding tests use the regenerated vectors: one pop empties the path. | Already so. The device tests' node still takes the old form (the relay, then its own hash); that is pinned in its test as not endorsed. |
+| Anonymous sub-types (§11.10.1) | Opened, and the stated layout checked on the decrypted bytes; re-encrypted to the frame. | **No decoder.** The repeater-login decoder reads such a request as a login; the test pins that so a change is noticed. |
+| Single dedup ring (§7) | Nothing: no vector depends on it. | **Not landed**; R1.E1's two rings stand until the test described above. |
+
+**Two things in the bundle that do not agree with itself**, reported to
+Agent A through the owner:
+
+- The reference's `build_grp_txt_plaintext` still writes a zero byte after
+  a channel text, where §11.8 of the same specification says there is
+  none. No pack vector shows it, because neither GRP_TXT vector fills its
+  block. Our cross-check pack keeps two GRP_TXT frames that do, and for
+  those two it removes the byte before wrapping the plaintext with the
+  reference's envelope function. That is the one rule of ours left between
+  the reference and a value in that pack, and its provenance says so.
+- Appendix A, clarification 8, lists GRP_DATA with GRP_TXT as inheriting
+  the text-length rule. GRP_DATA has a length byte and binary data
+  (R7.Q3 above).
+
+**Round 8: Agent A's answers to the third note.** They came the same day.
+The first copy was not taken: the desk that checks files for the owner
+found two function names from the MeshCore source in it and said so. The
+owner asked Agent A for a copy without them; that copy (20,348 bytes,
+SHA-256 `9e256987…bc19`) was checked by the desk against the first, which
+found only the five passages that carried the names changed, and it is the
+one read here. Its points, numbered as in the note:
+
+| Spec section | Q&A id | Ruling | Here |
+|---|---|---|---|
+| §11.8 | R8.2b | A GRP_TXT body runs from offset 5 to the first zero byte or the end of the plaintext. The split into name and message at `": "` is a display convention inside that body; a body with no `": "` is shown whole, with no sender name. | As implemented. The codec does not split; a caller does. |
+| §11.9 | R8.2a | GRP_DATA takes its length from `data_len`; the first-zero rule does not apply to it. | As implemented. |
+| §14 | R8.2c | The sentence about the ACK checksum covering the text belongs to TXT_MSG only. PLAIN hashes the sender's public key, SIGNED_PLAIN the receiver's. | As implemented. |
+| §7, §20 | R8.4a | **An ACK inside a MULTIPART** is keyed in the ring as `sha256(MULTIPART type nibble \|\| inner_payload)[0..8]`, where `inner_payload` is the MULTIPART payload without its first byte. The count of remaining parts is therefore not in the key, and the MULTIPART frame gets no entry of its own. | **Not landed** (with the single ring). Today the inner checksum goes to the ACK-checksum ring. |
+| §7 | R8.4b | A 4-byte, a 5-byte and a 6-byte ACK with one checksum are three keys. | **Not landed.** Today they are one entry. |
+| §18 step 5 | R8.4c | A direct-routed ACK with hops left: delivery to the application is unconditional; it is forwarded only if the first path entry is ours and the ring does not hold it; it is recorded in the ring only when it is forwarded. | Delivery and forwarding: as implemented, with the ACK-checksum ring where v1.2 has the one ring. |
+| §20 | R8.4d | The ring holds 160 entries and replaces the oldest first; a lookup that hits does not refresh the entry. 160 replaces both 128 and 64. A node records its own transmissions, an ACK it originates included. | Replacement order and own transmissions: as implemented. Size and the single ring: **not landed.** |
+| §7 | R8, supersession | "The dedup key of an ACK stays its first 4 bytes" (R6) is withdrawn. | Recorded. |
+| §18 | R8.5a | A stock relay hands a frame to the mesh logic only if the radio reported no error **and** the frame's LoRa header declared a CRC; a frame whose header says "no CRC" is dropped. No setting and no kind of node switches the LoRa CRC off. | The library sees bytes, not the radio. **For a caller, and for our receive firmware: do the same.** Not done in the firmware yet. |
+| §8 | R8.5b | No stock operation changes the path-length byte without the path, or the reverse. | Agrees with `prepare_flood_forward` and `prepare_direct_forward`. |
+| §18 | R8.5c | Refusing the seven damaged frames is right. A relay may also refuse to forward a frame whose path length does not line up with its length for its payload type; stock does not check that, and being stricter costs no interoperability. | Receiving: as implemented. **Forwarding such a frame is still what the forwarders do**; tightening them is a change to what this side sends and is not made. |
+
+On the seven frames Agent A agrees with the reading above and thinks a
+relay corrupting the frame in memory between receiving and re-sending it
+more likely than a CRC that passed by chance, because the damage sits on
+the path-length byte. On the planned test of the ring, the prediction is
+on record: a stock v1.19 repeater re-sends the second of the three flood
+ACKs if there is one ring and does not if there are two, and the three
+frames should go out within about 30 seconds.
+
+### The v1.2.1 errata (2026-12-18)
+
+Within the hour Agent A sent an errata bundle beside v1.2, made from the
+points of Round 8: specification v1.2.1, the reference, generator and
+validator, and a pack of 43 packet vectors (9 files, 97,623 bytes, SHA-256
+`2a20e350…faa3`; checked by the owner's desk, and searched here for the
+two names: none). It too was brought into the tree at once, as received:
+the synthetic pack (format `meshcore-lite-synthetic-vectors-v1.2.1`,
+SHA-256 `5a41d1ec…`), `meshcore_synth.py` (`6066b873…`) and
+`validate_synthetic_vectors.py` (`ee7eeaeb…`). The three v1.2 files it
+replaces are in the v1.2 bundle, kept outside the repository.
+
+| Spec section | What v1.2.1 says | Here |
+|---|---|---|
+| §7.2, §11.13 | The ring key of an ACK inside a MULTIPART is `sha256(0x0A \|\| payload[1..])[0..8]` (R8.4a). Five new vectors: a known value, a pair with different counts of remaining parts and one key, a 6-byte inner ACK, and a standalone ACK with the same checksum for contrast. | The tests read all five MULTIPART frames and rebuild them, and check each stated key against the formula worked with the backend's SHA-256. **The library does not compute the key** (not landed, with the single ring). |
+| §7.1, §20 | One ring of 160 entries, oldest replaced first; own transmissions recorded (R8.4d). | Not landed. |
+| §11.8 | A channel text with no `": "` is shown whole (R8.2b). | As implemented: the codec does not split. |
+| §11.8 | New: the byte at offset 4 of a GRP_TXT plaintext is its text type; a receiver accepts the frame only when the type is 0 (the upper six bits of the byte zero) and drops it otherwise. | **Not landed.** `decode_txt_msg_plaintext` reads any type, for a channel text as for a direct one. A check for callers that read channel texts, or a decoder of their own, is a change to what this side accepts. |
+
+What that issue of v1.2.1 did not change: its reference still wrote a zero
+byte after a channel text (the first of the two points above), and its
+Appendix A still listed GRP_DATA under the text-length rule in the entry
+for v1.2. Both were reported, and both were fixed within the hour:
+
+**The third issue of the errata, and two addenda.** Agent A reissued the
+bundle (99,362 bytes, SHA-256 `860c9f1b…867f`; checked by the desk; neither
+name in it) with addendum A1, which replaces three shorthand field names in
+the answers with the specification's own words, and addendum A2, which
+fixes the reference's GRP_TXT builder, corrects the Appendix A entry, and
+adds the two vectors we had described: channel texts whose body fills one
+block and two. That issue is the one in the tree now: the synthetic pack
+(SHA-256 `78c3459e…`, 45 packet vectors) and `meshcore_synth.py`
+(`43070a7c…`); the validator is unchanged from the second issue. With
+channel texts that fill their block in the author's pack, the two GRP_TXT
+vectors of our cross-check pack and the rule that made them were removed.
+Nothing in that pack is derived by a rule of ours any longer: every byte
+is the reference's. The copy of the Round 8 answers read here (SHA-256
+`9e256987…`) is superseded by the one in this bundle, which differs from
+it in those eleven substituted words.
+
 ### Sources consulted outside Agent A's documents
 
 Recorded so the cleanroom claim can be checked.
@@ -485,6 +754,7 @@ Recorded so the cleanroom claim can be checked.
 | 2026-12-08 | Semtech SX1261/2 data sheet, Rev. 1.2 | LoRa bandwidth codes, image calibration values, sync-word and gain registers, transmit power settings, and sections 9.6, 13.1.5, 13.1.6 and 13.4.9 on receive timeouts and false detection, for the sniffer and T3-S3 firmware | Hardware documentation; no protocol content. |
 | 2026-12-08 | LilyGO's hardware page for the T3-S3 with SX1262 | Radio pin numbers | Hardware documentation; no protocol content. |
 | 2026-12-16 | A helper's capture of their own stock devices on a bench, with the notes of what was typed and what each console answered | Evidence, as DEVICE-VALIDATION.md asks for it: raw frames, settings, test keys, visible behaviour | The frames are bytes off the air. The notes also held a console tool's decoded dumps of a status response, a telemetry response and two devices' settings, which is another implementation's reading of a frame and not something this module may use. They were read before that was noticed, reported to the project owner and to the helper the same hour, and not used: no frame was interpreted with them and nothing in the tree derives from them. The request to helpers now excludes such dumps. The devices' firmware was fetched and flashed by the helper, not by us. |
+| 2026-12-18 | A message from the owner's file-checking desk, in the project's working channel | It passed Agent A's answers to our third note, and named the two MeshCore function names the file contains | Two identifiers from the source tree, and nothing else, were seen here by reading that message. They carry no behaviour by themselves, are written nowhere in this tree, and nothing was derived from them. That copy of the file was not fetched; the author's reissue without the names is the one that was read (Round 8 above). |
 | 2026-12-08 | RFC 8032 | Ed25519 test vectors, section 7.1 | A public standard. |
 | 2026-12-08 | Monocypher 4.0.3 release archive, and the licence statements of the other Ed25519 candidates at their own sites | Vendoring and the licence comparison above | General-purpose cryptography; none is a MeshCore implementation. Only licence files and headers of the candidates not chosen were read. |
 | 2026-12-08 | The Bay Area mesh community's site (bayme.sh): home, docs index, recommended settings, FAQ | Whether it publishes radio settings for a MeshCore network | At the project owner's request, by a sub-agent told to report operating parameters only. It publishes none. A web search naming the protocol was not made: the cleanroom guard blocks it. |

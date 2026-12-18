@@ -43,6 +43,24 @@ own `CHANGELOG.md` for the move.
 
 ### Changed
 
+- **A text ends at the first zero byte or at the end of the plaintext, and
+  a sender writes no zero byte for attempt 0 to 3.** This is the
+  specification author's ruling of 2026-12-18 (CORRECTIONS.md, R6.Q1 and
+  R7.Q3), which replaces section 11.5's required terminator, and it is
+  what stock devices do. `decode_txt_msg_plaintext` no longer returns
+  `MalformedFrame` for a plaintext with no zero byte after the text: the
+  body runs to the end. `encode_txt_msg_plaintext` writes header, optional
+  prefix and text for attempt 0 to 3, and `text || 0x00 || attempt` for 4
+  to 255 as before; its `out_len` is one less than it was for attempt 0 to
+  3, and the longest text that fits is 171 bytes, where it was 170.
+  **On the air:** a text whose header and text fill the last block exactly
+  (11, 27, 43 ... characters of plain text) is now sent in that block, 16
+  bytes shorter than before, as a stock device sends it. Every other frame
+  is unchanged, because the composite pads with zeros. Both forms are read.
+  The same applies to GRP_TXT, which uses this codec. A node built on the
+  library can now read and acknowledge the texts from stock devices that
+  it refused.
+
 - **`mc-inspect` opens a frame from its sender's side too.** A direct
   message, request, PATH return or anonymous request that one of the
   configured identities sent now opens with that identity's seed and the
@@ -76,6 +94,30 @@ own `CHANGELOG.md` for the move.
 
 ### Tests
 
+- **The specification author's v1.2.1 pack and reference replace v1.0's**
+  (`tests/meshcore/vectors/`, as received; v1.2 and its errata both arrived
+  on 2026-12-18): 45 packet vectors where there were 29. Every TXT_MSG and
+  GRP_TXT vector is read and rebuilt byte for byte, the block-aligned ones
+  included (a direct text of 11 characters, channel texts of one and two
+  blocks). The 6-byte ACK vectors are
+  read; the anonymous sub-type vectors are opened and their layout checked
+  on the bytes; the regenerated direct-path vectors drive the forwarding
+  tests; the five MULTIPART vectors are read and rebuilt, and the ring key
+  each states for its inner ACK is checked against the formula of §7.2.
+  Not exercised, and named in the test output: building a 6-byte ACK, a
+  decoder for the sub-types, and computing that ring key in the library,
+  none of which is written.
+- Our cross-check pack is regenerated from the v1.2.1 reference and adds
+  the block-filling direct texts the author's pack lacks: two blocks,
+  SIGNED_PLAIN and the extended form. Every byte in it is the reference's.
+  CLI_DATA vectors no longer state an ACK checksum (§14 of v1.2: not
+  acknowledged).
+- The form with a zero byte after the text, which neither pack has any
+  longer, is built by hand from every pack vector and must read to the
+  same text and checksum.
+- Seven mutation entries on where a text ends; all are caught. The
+  mutation check now runs `test_payload_txt_msg` and `test_payload_grp`
+  too.
 - `test_backend_failure` replaces the ten NULL-backend death tests: the
   NULL primitives, every crypto call site with no backend, and every call
   site with exactly one primitive failing (the failing stubs leave 0xCC in
