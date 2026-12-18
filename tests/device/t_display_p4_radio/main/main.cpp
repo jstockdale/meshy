@@ -16,6 +16,8 @@
 //   MESH  what processRx reported for it
 //   APP   the decoded payload, by port
 //   ERR   a frame the radio rejected (header or CRC error)
+//   NOCRC the RX frame that follows declared no CRC in its LoRa header, so
+//         nothing checked it; it is handed on all the same
 //   TX / TXLBT / TXDONE / ECHO   transmit build only; ECHO is one of our own
 //         packets heard back from another station
 //
@@ -44,6 +46,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+// Whether a received frame's LoRa header declared a CRC (tests/device/common).
+#include "rx_header_crc.h"
 
 namespace {
 
@@ -406,6 +411,10 @@ extern "C" void app_main(void) {
     uint32_t pending_not_before = 0;
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, last_stat = nowMs();
+    // Frames whose LoRa header declared no CRC: counted and marked with a NOCRC
+    // line, and handed on as before. Nothing checked their payload
+    // (rx_header_crc.h).
+    uint32_t no_crc = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
         if (ch == 'i' || ch == 'e') { setAntenna(ch == 'i'); }
@@ -442,18 +451,29 @@ extern "C" void app_main(void) {
             uint8_t pt[5] = {0x14, 0, 0, 0, 0}, pr[5] = {0};
             spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
-            bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
+            bool hdr_bad = (irq & 0x0020) != 0;
+            uint8_t hdr_crc_reg = 0;
+            bool    hdr_crc = false;
+            if (spi_ok && !hdr_bad) {
+                const bool reg_ok = readReg(meshy_device::kRegRxHeaderCrc, &hdr_crc_reg, 1);
+                hdr_crc = meshy_device::headerDeclaredCrc(reg_ok, hdr_crc_reg);
+                spi_ok  = reg_ok && readBuffer(start, g_frame, len);
+            }
             clearIrq(irq);
             uint32_t t_ms = nowMs();
+            const meshy_device::RxVerdict verdict = meshy_device::rxVerdict(irq, hdr_crc, false);
             if (!spi_ok) {
                 std::printf("SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
-            } else if (hdr_bad || crc_bad) {
-                if (hdr_bad) ++hdr_err; else ++crc_err;
+            } else if (verdict != meshy_device::RxVerdict::Ok) {
+                if (verdict == meshy_device::RxVerdict::HeaderError) ++hdr_err; else ++crc_err;
                 std::printf("ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
-                            hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
+                            meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr);
             } else {
                 ++ok_frames;
+                if (!hdr_crc) {
+                    ++no_crc;
+                    std::printf("NOCRC n=%" PRIu32 " hdr_crc_reg=0x%02x\n", seq, hdr_crc_reg);
+                }
                 std::printf("RX n=%" PRIu32 " t=%" PRIu32 " len=%u rssi=%.1f snr=%.2f hex=", seq, t_ms, len, (double)rssi, (double)snr);
                 printHex(g_frame, len);
                 std::printf("\n");
@@ -540,8 +560,8 @@ extern "C" void app_main(void) {
         }
         if (nowMs() - last_stat >= 30000) {
             last_stat = nowMs();
-            std::printf("STAT t=%" PRIu32 " ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " rssi_inst=%.1f status=0x%02x keys=%u\n", last_stat, ok_frames,
-                        crc_err, hdr_err, (double)rssiInst(), getStatus(), (unsigned)g_session.node_keys.count);
+            std::printf("STAT t=%" PRIu32 " ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " no_crc=%" PRIu32 " rssi_inst=%.1f status=0x%02x keys=%u\n", last_stat, ok_frames,
+                        crc_err, hdr_err, no_crc, (double)rssiInst(), getStatus(), (unsigned)g_session.node_keys.count);
         }
         sleepMs(2);
     }

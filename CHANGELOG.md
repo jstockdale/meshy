@@ -204,6 +204,16 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   [docs/meshcore/DEVICE-VALIDATION.md](docs/meshcore/DEVICE-VALIDATION.md)
   says what is needed from a helper with real devices, and what may and
   may not be sent to this project under the cleanroom rule.
+- **The device firmware reads whether a frame's LoRa header declared a
+  CRC.** An SX1262 delivers a frame that declares none with no error
+  flag, although nothing checked it. On a MeshCore setting such a frame
+  is now refused, as the specification's author says a stock node
+  refuses it, and printed with its bytes; key `h` turns the refusal off.
+  On the Meshtastic and Kestrel settings it is handed on as before with
+  a line saying what it was. The rule is in
+  `tests/device/common/rx_header_crc.h`, shared by the three receive
+  loops and a desktop test under `make device-node`. Nothing that is
+  sent changes. Compiled; not yet run on a board.
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 

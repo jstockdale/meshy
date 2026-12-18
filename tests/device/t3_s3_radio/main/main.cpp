@@ -43,6 +43,12 @@
 //                      a Kestrel frame.
 //   everything else    lines beginning "# "
 //
+// A frame whose LoRa header declared no CRC reaches the loop looking like a
+// good one (tests/device/common/rx_header_crc.h). On a MeshCore tuning it is
+// refused: a "# ERR" line with the word no_crc and the bytes. Key h turns
+// the refusal off. Where it is off, and on the other protocols' tunings, the
+// frame is handed on with a "# NOCRC" line before it.
+//
 // A capture of a live network holds other people's traffic. Never commit one.
 //
 // Board wiring is from LilyGO's hardware page for the T3-S3 with SX1262
@@ -106,6 +112,10 @@
 // The small MeshCore node the conversation build runs (tests/device/common).
 #include "mc_test_node.h"
 #endif
+
+// What a reception is taken for, and whether its LoRa header declared a CRC
+// (tests/device/common).
+#include "rx_header_crc.h"
 
 namespace {
 
@@ -1420,6 +1430,11 @@ extern "C" void app_main(void) {
 #endif
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, mc_ok = 0, mc_bad = 0, mt_parsed = 0, mt_dec = 0, last_stat = nowMs();
+    // A frame whose LoRa header declared no CRC reaches us looking like a good
+    // one. On a MeshCore tuning it is refused, as a stock node refuses it
+    // (rx_header_crc.h); key `h` turns that off and leaves the record.
+    uint32_t no_crc = 0;
+    bool     require_header_crc = true;
     uint32_t adv_valid = 0, adv_not_valid = 0, grp_pub_ok = 0, grp_pub_fail = 0;
     uint32_t ks_ok = 0, ks_bad = 0, ks_beacon_ok = 0, ks_beacon_bad = 0;
     for (;;) {
@@ -1449,6 +1464,9 @@ extern "C" void app_main(void) {
             std::printf("# WATCHDOG %s\n", g_watch.on ? "on" : "off");
         } else if (ch == 'r') {
             restartReceive("key", rssiInst(), true);
+        } else if (ch == 'h') {
+            require_header_crc = !require_header_crc;
+            std::printf("# HEADER_CRC %s\n", require_header_crc ? "required_on_meshcore" : "recorded_only");
         } else if (ch == 'x') {
             // Every restart with its time, for setting them beside something else's clock.
             g_log_every_restart = !g_log_every_restart;
@@ -1500,17 +1518,39 @@ extern "C" void app_main(void) {
             spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
             bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
+            // The CRC setting the radio read from this frame's header. With a
+            // header error there was no header to read it from. A register read
+            // that fails is an SPI failure like any other on this reception.
+            uint8_t hdr_crc_reg = 0;
+            bool    hdr_crc = false;
+            if (spi_ok && !hdr_bad) {
+                const bool reg_ok = readReg(meshy_device::kRegRxHeaderCrc, &hdr_crc_reg, 1);
+                hdr_crc = meshy_device::headerDeclaredCrc(reg_ok, hdr_crc_reg);
+                spi_ok  = reg_ok && readBuffer(start, g_frame, len);
+            }
             clearIrq(irq);
             uint32_t t_ms = nowMs();
+            const meshy_device::RxVerdict verdict = meshy_device::rxVerdict(
+                irq, hdr_crc, require_header_crc && tuning->protocol == meshy::Protocol::MeshCore);
+            if (spi_ok && !hdr_bad && !crc_bad && !hdr_crc) ++no_crc;
             if (!spi_ok) {
                 std::printf("# SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
-            } else if (hdr_bad || crc_bad) {
-                if (hdr_bad) ++hdr_err; else ++crc_err;
+            } else if (verdict == meshy_device::RxVerdict::NoCrc) {
+                // Refused, and printed with its bytes: a frame nothing checked is
+                // not handed to a decoder, and is still worth looking at.
+                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f hdr_crc_reg=0x%02x hex=", seq, t_ms, irq,
+                            meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr, hdr_crc_reg);
+                printHex(g_frame, len);
+                std::printf("\n");
+            } else if (verdict != meshy_device::RxVerdict::Ok) {
+                if (verdict == meshy_device::RxVerdict::HeaderError) ++hdr_err; else ++crc_err;
                 std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
-                            hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
+                            meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr);
             } else {
                 ++ok_frames;
+                // Handed on although its header declared no CRC: the refusal is
+                // off, or this tuning's protocol has given us no such rule.
+                if (!hdr_crc) std::printf("# NOCRC n=%" PRIu32 " hdr_crc_reg=0x%02x\n", seq, hdr_crc_reg);
                 // The radio's sync word says which network this frame is from.
                 meshy::Identified id = meshy::identify(g_frame, len, tuning->sync_word);
                 meshy::dispatch(id,
@@ -1648,14 +1688,15 @@ extern "C" void app_main(void) {
 #endif
         if (nowMs() - last_stat >= 30000) {
             last_stat = nowMs();
-            std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
+            std::printf("# STAT t=%" PRIu32 " tuning=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " no_crc=%" PRIu32 " mc_ok=%" PRIu32 " mc_bad=%" PRIu32
                         " mt_parsed=%" PRIu32 " mt_decrypted=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
                         " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32
                         " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 " ks_ok=%" PRIu32 " ks_bad=%" PRIu32 " ks_beacons_valid=%" PRIu32
-                        " ks_beacons_not_valid=%" PRIu32 " regulator=%s\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
+                        " ks_beacons_not_valid=%" PRIu32 " regulator=%s header_crc=%s\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err, no_crc,
                         mc_ok, mc_bad, mt_parsed, mt_dec, (double)rssiInst(), getStatus(), (double)g_watch.baseline, g_watch.on ? "on" : "off",
                         g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms, adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail,
-                        ks_ok, ks_bad, ks_beacon_ok, ks_beacon_bad, g_dcdc ? "dcdc" : "ldo");
+                        ks_ok, ks_bad, ks_beacon_ok, ks_beacon_bad, g_dcdc ? "dcdc" : "ldo",
+                        require_header_crc ? "required_on_meshcore" : "recorded_only");
         }
         sleepMs(2);
     }

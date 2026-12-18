@@ -23,5 +23,6 @@ idf_component_register(SRCS "main.cpp"
                        PRIV_REQUIRES bootloader_support)
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_BINARY_DIR}/generated"
+                                                         "${CMAKE_CURRENT_LIST_DIR}/../../common")
 endif()
