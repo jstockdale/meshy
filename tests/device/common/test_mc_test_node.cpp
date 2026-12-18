@@ -129,7 +129,8 @@ void receives_the_packs_frames(const Pack& p) {
     check(newer ? ev.what == mc_test::What::Advert : ev.what == mc_test::What::AdvertRefused, "a second ADVERT is taken only if its time is later (section 11.7)");
 
     // A direct message by flood: read, and answered with the path and the ACK in one frame.
-    const char* texts[] = { "txt_msg_flood_alice_to_bob_short", "txt_msg_flood_block_aligned_plaintext",
+    const char* texts[] = { "txt_msg_flood_alice_to_bob_short", "txt_msg_flood_block_aligned_n11",
+                            "txt_msg_flood_block_aligned_n10_regression",
                             "txt_msg_flood_long_multiblock", "txt_msg_flood_extended_attempt_5" };
     for (const char* label : texts) {
         const json& gt = p.vec(label).at("ground_truth");
@@ -188,10 +189,10 @@ void receives_the_packs_frames(const Pack& p) {
     check(ev.what == mc_test::What::NotForUs && !reply.present, "a message under a scope the node is not in is left alone");
 
     // An ACK nobody here is waiting for.
-    const Bytes ack = p.frame("ack_flood");
+    const Bytes ack = p.frame("ack_flood_4byte");
     bob.receive(ack.data(), ack.size(), ev, reply);
     check(ev.what == mc_test::What::Ack && !ev.ack_matched &&
-          same(ev.crc, 4, unhex(p.vec("ack_flood").at("ground_truth").at("ack_crc_hex").get<std::string>())), "an ACK is read, and matches nothing when nothing is pending");
+          same(ev.crc, 4, unhex(p.vec("ack_flood_4byte").at("ground_truth").at("ack_crc_hex").get<std::string>())), "an ACK is read, and matches nothing when nothing is pending");
 }
 
 void plain_ack_is_the_other_answer(const Pack& p) {
@@ -214,8 +215,10 @@ void plain_ack_is_the_other_answer(const Pack& p) {
 }
 
 void direct_frames_arrive_in_either_form(const Pack& p) {
+    // The pack's direct frame, since v1.2: the path is the relay alone, and
+    // the destination is named by the envelope's dest_hash (section 8.2).
     const char* label = "txt_msg_direct_alice_to_bob_via_relay";
-    const Bytes as_sent = p.frame(label);                 // path: the relay, then bob
+    const Bytes as_sent = p.frame(label);                 // path: the relay
     const Bytes want_crc = unhex(p.vec(label).at("ground_truth").at("expected_ack_crc_hex").get<std::string>());
     const std::string want_text = p.vec(label).at("ground_truth").at("pair_enc").at("plaintext").at("text").get<std::string>();
     mc_test::Event ev;
@@ -227,22 +230,46 @@ void direct_frames_arrive_in_either_form(const Pack& p) {
         bob.receive(as_sent.data(), as_sent.size(), ev, reply);
         check(ev.what == mc_test::What::NotForUs && !reply.present, "a direct frame whose next hop is someone else is left alone");
     }
-    {   // After the relay: one hop left, and it is bob. Delivered (section 8.2).
+    {   // After the relay: no hops left. Delivered, with the pack's text and checksum.
         mc_test::Node bob = make_node(p, "bob", "Bob");
         bob.add_contact(p.pub("alice").data());
-        const Bytes one_left = relay_direct(as_sent);
-        bob.receive(one_left.data(), one_left.size(), ev, reply);
-        check(ev.what == mc_test::What::Text && same_text(ev, want_text) && same(ev.crc, 4, want_crc), "a direct frame whose last hop is this node is delivered, with the pack's text and checksum");
+        const Bytes none_left = relay_direct(as_sent);
+        mc::Frame nf;
+        check(mc::decode_frame(mc::const_byte_span{ none_left.data(), none_left.size() }, nf) == mc::Status::Ok &&
+              mc::hop_count_from_path_byte(nf.path_length_byte) == 0, "the relay's pop leaves no hops");
+        bob.receive(none_left.data(), none_left.size(), ev, reply);
+        check(ev.what == mc_test::What::Text && same_text(ev, want_text) && same(ev.crc, 4, want_crc), "a direct frame with no hops left is delivered, with the pack's text and checksum");
         mc::Frame rf;
         check(reply.present && mc::decode_frame(mc::const_byte_span{ reply.bytes, reply.len }, rf) == mc::Status::Ok &&
               rf.payload_type == static_cast<std::uint8_t>(mc::PayloadType::Ack), "a direct message is answered with a plain ACK");
     }
-    {   // With no hops left at all: also delivered.
+    {   // The pack's direct frame between neighbours: no hops from the start.
+        const char* nlabel = "txt_msg_direct_alice_to_bob_neighbors";
+        const Bytes fr = p.frame(nlabel);
         mc_test::Node bob = make_node(p, "bob", "Bob");
         bob.add_contact(p.pub("alice").data());
-        const Bytes none_left = relay_direct(relay_direct(as_sent));
-        bob.receive(none_left.data(), none_left.size(), ev, reply);
-        check(ev.what == mc_test::What::Text && same_text(ev, want_text) && reply.present, "a direct frame with no hops left is delivered");
+        bob.receive(fr.data(), fr.size(), ev, reply);
+        check(ev.what == mc_test::What::Text && reply.present &&
+              same_text(ev, p.vec(nlabel).at("ground_truth").at("pair_enc").at("plaintext").at("text").get<std::string>()) &&
+              same(ev.crc, 4, unhex(p.vec(nlabel).at("ground_truth").at("expected_ack_crc_hex").get<std::string>())),
+              "a direct frame sent with no hops is delivered, with the pack's text and checksum");
+    }
+    {   // The form the pack had until v1.2: the relay, then the destination's
+        // own hash. Section 8.2 now rules it out, and a stock companion drops
+        // a frame whose one remaining hop is itself. This node still takes
+        // it. Pinned here, not endorsed, until the node is changed; the frame
+        // is built by putting bob's hash after the relay's.
+        Bytes old_form;
+        old_form.push_back(as_sent[0]);
+        old_form.push_back(0x02);                                    // two 1-byte hops
+        old_form.push_back(as_sent[2]);                              // the relay
+        old_form.push_back(mc::identity_hash(p.pub("bob").data()));  // then bob
+        old_form.insert(old_form.end(), as_sent.begin() + 3, as_sent.end());
+        mc_test::Node bob = make_node(p, "bob", "Bob");
+        bob.add_contact(p.pub("alice").data());
+        const Bytes one_left = relay_direct(old_form);
+        bob.receive(one_left.data(), one_left.size(), ev, reply);
+        check(ev.what == mc_test::What::Text && same_text(ev, want_text) && same(ev.crc, 4, want_crc), "a direct frame whose last hop is this node is still taken (the form before v1.2)");
     }
 }
 
@@ -294,7 +321,10 @@ void builds_the_packs_frames(const Pack& p) {
               same(out.bytes, out.len, p.frame("advert_chat_alice_name_only")), "the ADVERT the node builds is the pack's, byte for byte");
     }
     {   // Direct messages, and the ACK the node then waits for.
-        for (const char* label : { "txt_msg_flood_alice_to_bob_short", "txt_msg_flood_extended_attempt_5" }) {
+        // Two of these texts fill their block (11 characters): since v1.2
+        // the pack sends them, as the node does, with no zero byte after.
+        for (const char* label : { "txt_msg_flood_alice_to_bob_short", "txt_msg_flood_block_aligned_n11",
+                                   "txt_msg_flood_block_aligned_n10_regression", "txt_msg_flood_extended_attempt_5" }) {
             const json& gt = p.vec(label).at("ground_truth");
             const json& pt = gt.at("pair_enc").at("plaintext");
             mc_test::Node alice = make_node(p, "alice", "Alice");
@@ -307,6 +337,26 @@ void builds_the_packs_frames(const Pack& p) {
             check(alice.waiting_for_ack() && same(alice.pending_crc(), 4, unhex(gt.at("expected_ack_crc_hex").get<std::string>())),
                   "and the ACK it waits for is the pack's");
         }
+    }
+    {   // Read back: another node takes the same text and checksum from a
+        // frame the node built for a text that fills its block.
+        const char* label = "txt_msg_flood_block_aligned_n11";
+        const json& gt = p.vec(label).at("ground_truth");
+        const json& pt = gt.at("pair_enc").at("plaintext");
+        const std::string text = pt.at("text").get<std::string>();
+        const Bytes want_crc = unhex(gt.at("expected_ack_crc_hex").get<std::string>());
+        mc_test::Node alice = make_node(p, "alice", "Alice");
+        const int bob_c = alice.add_contact(p.pub("bob").data());
+        check((5 + text.size()) % 16 == 0 && pt.at("plaintext_len").get<std::size_t>() == 5 + text.size(), "the pack's n11 text fills its block");
+        check(alice.make_text(bob_c, span(text), pt.at("timestamp").get<std::uint32_t>(), 0, out) == mc::Status::Ok &&
+              same(out.bytes, out.len, p.frame(label)), "a text that fills its block goes out as the pack's frame");
+        mc_test::Node bob = make_node(p, "bob", "Bob");
+        bob.add_contact(p.pub("alice").data());
+        mc_test::Event ev;
+        mc_test::Outgoing reply;
+        bob.receive(out.bytes, out.len, ev, reply);
+        check(ev.what == mc_test::What::Text && ev.status == mc::Status::Ok && same_text(ev, text) &&
+              same(ev.crc, 4, want_crc) && reply.present, "and is read to the same text and acknowledged with the pack's checksum");
     }
     {   // A channel message: "name: text".
         const json& pt = p.vec("grp_txt_flood_public_channel").at("ground_truth").at("chan_enc").at("plaintext");
@@ -431,10 +481,11 @@ void two_nodes_converse(const Pack& p) {
     a.receive(out.bytes, out.len, ev, reply);
     check(ev.what == mc_test::What::ChannelText && same_text(ev, "Bob: two"), "a reads b's");
 
-    // A text that fills its blocks exactly with no terminator, as one seen
-    // on the air did. The specification requires the terminator and the
-    // decoder refuses a plaintext without one, so the node reports it and
-    // sends no ACK. This is here so that a change to that rule is noticed.
+    // A text that fills its blocks exactly, with no zero byte after it, as
+    // stock devices send it (docs/VALIDATION.md, 2026-12-16). By the
+    // specification author's ruling of 2026-12-18 the text runs to the end
+    // of the plaintext, so the node reads all 27 characters and
+    // acknowledges them.
     {
         std::uint8_t pt[32], payload[mc::kMaxPacketPayload], frame[mc::kMaxFrameSize];
         std::size_t  payload_len = 0, frame_len = 0;
@@ -446,12 +497,13 @@ void two_nodes_converse(const Pack& p) {
         f.payload_type = static_cast<std::uint8_t>(mc::PayloadType::TxtMsg);
         check(mc::pair_enc_encrypt(p.seed("alice").data(), p.pub("bob").data(), mc::identity_hash(p.pub("bob").data()),
                                    mc::identity_hash(p.pub("alice").data()), mc::const_byte_span{ pt, sizeof pt },
-                                   mc::byte_span{ payload, sizeof payload }, &payload_len) == mc::Status::Ok, "a 32-byte plaintext with no terminator encrypts");
+                                   mc::byte_span{ payload, sizeof payload }, &payload_len) == mc::Status::Ok, "a 32-byte plaintext with no zero byte encrypts");
         f.payload = mc::const_byte_span{ payload, payload_len };
         check(mc::encode_frame(f, mc::byte_span{ frame, sizeof frame }, &frame_len) == mc::Status::Ok, "and frames");
         b.receive(frame, frame_len, ev, reply);
-        check(ev.what == mc_test::What::Text && ev.status == mc::Status::MalformedFrame && !reply.present,
-              "a text with no terminator is reported as unreadable and is not acknowledged");
+        check(ev.what == mc_test::What::Text && ev.status == mc::Status::Ok &&
+              same_text(ev, "xxxxxxxxxxxxxxxxxxxxxxxxxxx") && reply.present,
+              "a text with no zero byte after it is read to the end of the plaintext and acknowledged");
     }
 }
 

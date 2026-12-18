@@ -8,14 +8,24 @@
 //
 //   timestamp (4 LE)
 //   flags     (1)        attempt(2 low bits) | txt_type(6 high bits)
-//   body      (rest)     UTF-8, NULL-terminated; for SIGNED_PLAIN
-//                        the first 4 bytes of body are sender's
-//                        pubkey[0..4] prefix.
+//   body      (rest)     UTF-8; for SIGNED_PLAIN the first 4 bytes of
+//                        body are sender's pubkey[0..4] prefix.
+//
+// Where the text ends (the specification author's ruling of 2026-12-18,
+// which replaces §11.5's "the terminator is required"; see
+// docs/meshcore/CORRECTIONS.md).  A receiver takes the text up to the
+// first zero byte, or to the end of the plaintext when there is none.
+// A sender with an attempt of 0..3 writes no zero byte: the plaintext is
+// header, optional prefix and text, and the zeros that the §3 composite
+// pads the last block with end the text for the receiver.  A text that
+// fills its last block exactly therefore has no zero byte after it at
+// all, which is what stock devices send.  The same holds for GRP_TXT,
+// whose plaintext has this layout.
 //
 // Attempt encoding (§11.5, R2.5a): an attempt of 0..3 travels in the
 // flags byte's two low bits.  An attempt of 4..255 travels in the
-// "extended" form: the flags byte's attempt bits are zero, and one
-// byte holding the attempt follows the body's NULL terminator.  The
+// "extended" form: the flags byte's attempt bits are zero, and the text
+// is followed by a zero byte and then one byte holding the attempt.  The
 // encoder picks the form from the attempt value alone.
 //
 // The §14 ACK CRC depends on txt_type:
@@ -113,8 +123,8 @@ constexpr std::uint8_t txt_wire_flags(std::uint8_t txt_type,
 // Decoder outputs: every field.  `flags` is the raw flags byte exactly
 // as received; the §14 ACK CRC covers it verbatim, and for an extended
 // message it cannot be rebuilt from the decoded attempt.  `body`
-// excludes the NULL terminator and, for SIGNED_PLAIN, the 4-byte
-// sender prefix (surfaced in `sender_prefix`).
+// excludes any zero byte after the text and, for SIGNED_PLAIN, the
+// 4-byte sender prefix (surfaced in `sender_prefix`).
 struct TxtMsgPlaintext {
     std::uint32_t   timestamp     = 0;
     std::uint8_t    txt_type      = 0;
@@ -122,30 +132,35 @@ struct TxtMsgPlaintext {
     std::uint8_t    flags         = 0;       // decode-only: raw flags byte
     bool            extended_attempt = false; // decode-only
     std::uint8_t    sender_prefix[4] = {};   // SIGNED_PLAIN only
-    const_byte_span body;                    // UTF-8, no NULL, no prefix
+    const_byte_span body;                    // UTF-8, no zero byte, no prefix
 };
 
 // Decode a TXT_MSG plaintext (the zero-padded output of
 // composite_decrypt).  The caller passes the *padded* plaintext
-// because the §3 composite doesn't carry the original length; we
-// recover the body length by walking to the NULL terminator inside.
+// because the §3 composite doesn't carry the original length.  The body
+// runs from its start (after the header, and after the 4-byte prefix
+// for SIGNED_PLAIN) to the first zero byte, or to the end of the
+// plaintext when there is none (ruling of 2026-12-18): a text that
+// fills its last block has no zero byte after it.  The scan starts
+// after the SIGNED_PLAIN prefix, so a zero byte inside the prefix does
+// not end the text.
 //
 // Attempt: the inline attempt comes from the flags byte.  When those
-// bits are zero and the byte right after the NULL is non-zero, that
-// byte is reported as the attempt and `extended_attempt` is set.  This
-// recovery is best-effort and receivers do not need it: "Don't try to
-// recover the actual high attempt number; nothing on the receive side
-// needs it" (R2.5b).  Note that ANY non-zero byte after the NULL is read
-// as an attempt, whether or not the sender meant one.  Messages are
+// bits are zero and the byte right after the text's zero byte is
+// non-zero, that byte is reported as the attempt and `extended_attempt`
+// is set.  A text with no zero byte after it has no extended attempt.
+// This recovery is best-effort and receivers do not need it: "Don't try
+// to recover the actual high attempt number; nothing on the receive side
+// needs it" (R2.5b).  Note that ANY non-zero byte after the zero byte is
+// read as an attempt, whether or not the sender meant one.  Messages are
 // identified by (timestamp, sender, text) and acknowledged through the
 // raw `flags` byte, neither of which depends on this field.
 //
 // `out` is fully reinitialised on entry, so a reused struct carries no
 // stale fields on any return path.
 //
-// Returns Status::MalformedFrame on bad framing (plaintext shorter
-// than the 5-byte header, or than 9 bytes for SIGNED_PLAIN, or no NULL
-// terminator after the body).
+// Returns Status::MalformedFrame on bad framing: a plaintext shorter
+// than the 5-byte header, or than 9 bytes for SIGNED_PLAIN.
 inline Status decode_txt_msg_plaintext(const_byte_span padded_pt,
                                        TxtMsgPlaintext& out) noexcept {
     out = TxtMsgPlaintext{};
@@ -159,12 +174,11 @@ inline Status decode_txt_msg_plaintext(const_byte_span padded_pt,
         return Status::MalformedFrame;
     }
 
-    // Find the NULL terminator inside the padded plaintext.  Anything
-    // past the NULL is either zero-pad bytes from §3 or the extended-
-    // attempt byte.
+    // The text ends at the first zero byte, or at the end of the
+    // plaintext when it has none.  Anything past a zero byte is either
+    // zero-pad bytes from §3 or the extended-attempt byte.
     std::size_t null_pos = body_off + (is_signed ? kTxtSignedPrefixSize : 0u);
     while (null_pos < padded_pt.size && padded_pt.data[null_pos] != 0u) ++null_pos;
-    if (null_pos >= padded_pt.size) return Status::MalformedFrame;
 
     out.timestamp = load_le_u32(padded_pt.data);
     out.flags     = flags;
@@ -191,16 +205,20 @@ inline Status decode_txt_msg_plaintext(const_byte_span padded_pt,
 // Encode a TXT_MSG plaintext (NOT yet encrypted).  Writes:
 //
 //   ts(4) || txt_wire_flags(txt_type, attempt) || [sender_prefix(4) for SIGNED]
-//   || body(N) || \0 [|| attempt(1) when attempt >= 4]
+//   || body(N) [|| 0x00 || attempt(1) when attempt >= 4]
 //
 // and returns the unpadded plaintext length in `out_len`.  The caller
-// then composite-encrypts that length, which round-up-pads to 16.
+// then composite-encrypts that length, which round-up-pads to 16 with
+// zeros.  No zero byte is written after the text for attempt 0..3
+// (ruling of 2026-12-18): the padding ends the text for the receiver,
+// and a text that fills its last block is sent without one, as stock
+// devices send it, and not one block longer.
 //
 // Returns:
 //   Status::InvalidArgument  txt_type > 63 (it would not fit its 6-bit
 //                            field), or `body` contains a 0x00 byte (the
-//                            receiver's strlen walk would stop there and
-//                            read the rest as an attempt or as padding);
+//                            receiver would end the text there and read
+//                            the rest as an attempt or as padding);
 //   Status::PayloadTooLong   the plaintext would exceed kTxtMsgMaxPlaintext
 //                            (176) bytes, so its ciphertext could not fit
 //                            the payload field;
@@ -224,8 +242,7 @@ inline Status encode_txt_msg_plaintext(const TxtMsgPlaintext& pt,
         kTxtMsgPlaintextHeaderSize +
         (is_signed ? kTxtSignedPrefixSize : 0u) +
         pt.body.size +
-        1u +                        // NULL terminator
-        (extended ? 1u : 0u);       // extended-attempt byte
+        (extended ? 2u : 0u);       // zero byte and attempt, extended form only
     if (need > kTxtMsgMaxPlaintext) return Status::PayloadTooLong;
     if (out.size < need) return Status::BufferTooSmall;
 
@@ -240,8 +257,8 @@ inline Status encode_txt_msg_plaintext(const TxtMsgPlaintext& pt,
         std::memcpy(out.data + off, pt.body.data, pt.body.size);
         off += pt.body.size;
     }
-    out.data[off++] = 0u;   // NULL terminator
     if (extended) {
+        out.data[off++] = 0u;           // ends the text
         out.data[off++] = pt.attempt;
     }
 

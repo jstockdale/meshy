@@ -82,7 +82,7 @@ void key_from(const char* scope, std::uint8_t key[16]) {
 
 int main() {
     MCT_CHECK_EQ(pv::kTransport_count, std::size_t{1});
-    MCT_CHECK_EQ(pv::kFrames_count,    std::size_t{29});
+    MCT_CHECK_EQ(pv::kFrames_count,    std::size_t{45});
 
     const pv::TransportVec& tv = pv::kTransport[0];
     const Buf tv_raw = hex(tv.raw_frame_hex);
@@ -125,7 +125,7 @@ int main() {
         MCT_CHECK(!matches_any_transport_scope(decode_ok(flipped.data, flipped.size), right_key.data, 1));
 
         // Unscoped frames are never filtered, even with no keys.
-        const Buf af = hex(frame_vec("ack_flood").raw_frame_hex);
+        const Buf af = hex(frame_vec("ack_flood_4byte").raw_frame_hex);
         MCT_CHECK(matches_any_transport_scope(decode_ok(af.data, af.size), nullptr, 0));
         const Buf ad = hex(frame_vec("ack_direct_via_relay_to_alice").raw_frame_hex);
         MCT_CHECK(matches_any_transport_scope(decode_ok(ad.data, ad.size), nullptr, 0));
@@ -239,9 +239,9 @@ int main() {
             MCT_CHECK_STATUS(packet_hash(decode_ok(r.data, len), h), Status::Ok);
             MCT_CHECK_BYTES_EQ(h, 8, want.data, want.size);
         }
-        // 18 flood vectors (no TRACE or RAW_CUSTOM among them) and the 2
-        // direct vectors that state a path.
-        MCT_CHECK_EQ(checked, std::size_t{20});
+        // 23 flood vectors (no TRACE or RAW_CUSTOM among them) and the 10
+        // direct vectors that state a path with a hop in it (pack v1.2.1).
+        MCT_CHECK_EQ(checked, std::size_t{33});
     }
 
     // ---- TRACE: each relay step changes the packet hash (§7 step 3) ----
@@ -283,7 +283,7 @@ int main() {
 
     // ---- ACK: two forms, two packet hashes, one dedup key --------------
     {
-        const Buf a4 = hex(frame_vec("ack_flood").raw_frame_hex);
+        const Buf a4 = hex(frame_vec("ack_flood_4byte").raw_frame_hex);
         Buf a5 = a4;
         a5.data[a5.size++] = 0x07;        // 5-byte form: unsynced_count 7 appended
         const Frame f4 = decode_ok(a4.data, a4.size);

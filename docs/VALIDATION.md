@@ -60,6 +60,7 @@ end.
 | Region scope | 1 frame; its transport code equals the code computed from the scope's name |
 | TRACE and discovery | 6 TRACE frames and 4 discovery frames decode |
 | The device tests' node, played the capture as `bob`, `alice` and `carl` | Reads 34 direct messages. For the 30 of them that a stock device acknowledged, it computes the checksum that device sent |
+| The same, on 2026-12-18, with the library after the ruling on where a text ends | Reads 37 direct messages and refuses none, where it read 34 and refused 3. For all 33 that a stock device acknowledged it computes the checksum that device sent. Of the channel texts it reads 22 and refuses none, where it read 19 and refused 3 |
 
 ### Findings
 
@@ -68,7 +69,10 @@ the specification it is a question for the specification's author, listed
 in [docs/meshcore/CORRECTIONS.md](meshcore/CORRECTIONS.md) under the same
 date.
 
-1. **A text that fills its last block has no terminator.** 8 frames, 3
+1. **A text that fills its last block has no terminator.** (Since
+   2026-12-18 this is the rule, by the specification author's ruling, and
+   the library reads and sends this form: what follows is the record of
+   the day.) 8 frames, 3
    channel messages and 5 direct-message frames (3 messages, 2 of them
    heard before and after the repeater), have a plaintext of exactly 16 or
    32 bytes with no zero byte after the text. They are every frame in the

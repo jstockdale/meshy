@@ -73,6 +73,16 @@ PT_RAW_CUSTOM = 0x0F
 TXT_PLAIN = 0
 TXT_CLI_DATA = 1
 TXT_SIGNED_PLAIN = 2
+TXT_CLI_COMMAND = 3   # NEW v1.2: receiver synthesizes a type-1 CLI_DATA reply; no ACK
+
+# ANON_REQ sub-type codes (NEW v1.2 §11.10.1). plaintext[4] in [0x01, 0x1F]
+# selects a sub-type; plaintext[4] == 0 or >= 0x20 is a login password.
+ANON_SUBTYPE_REGIONS = 0x01
+ANON_SUBTYPE_OWNER   = 0x02
+ANON_SUBTYPE_BASIC   = 0x03
+
+# KEEP_ALIVE REQ sub-type (R3.Q6; carried into v1.2 §14)
+REQ_TYPE_KEEP_ALIVE  = 0x02
 
 # Advert types (in app_data flags low nibble)
 ADV_NONE = 0
@@ -443,7 +453,7 @@ class Frame:
         f.transport_code_2 = tc2
 
         if payload_type == PT_TRACE and route_type in (ROUTE_DIRECT, ROUTE_TRANSPORT_DIRECT):
-            # TRACE direct: path_len byte is a raw uint8 cursor.
+            # TRACE direct: the path-length byte is a raw uint8 cursor.
             # Path field carries SNR bytes. Forward path is in payload.
             f.trace_path_len_raw = path_len_b
             snr_bytes = path_len_b  # 1 byte per accumulated SNR
@@ -544,8 +554,21 @@ def build_anon_enc_payload(dest_pubkey: bytes, sender: Identity,
 def build_txt_msg_plaintext(timestamp: int, attempt: int, txt_type: int,
                               text: str, signed_sender_prefix: Optional[bytes] = None) -> bytes:
     """Build the inner plaintext of a TXT_MSG payload before encryption.
-    Includes the trailing null terminator and (for attempt > 3) the
-    extended-attempt encoding (null + attempt_byte at tail)."""
+
+    v1.2 spec correction (Round 5 observation 1): the on-wire plaintext
+    does NOT contain a trailing null terminator for attempt <= 3. For
+    attempt > 3 a 0x00 separator precedes the hidden attempt byte.
+
+    Layout for attempt <= 3:
+        timestamp(4) || flags(1) || [signed_sender_prefix(4) iff SIGNED] || text(N)
+    Layout for attempt > 3:
+        timestamp(4) || flags(1) || [signed_sender_prefix(4) iff SIGNED] || text(N) || 0x00 || attempt(1)
+
+    The receiver recovers text length from the decrypted plaintext length
+    (ciphertext_len minus any MAC/envelope bytes) minus the header size
+    (5 or 9); it does NOT rely on a wire-side null terminator to find the
+    text end.
+    """
     text_bytes = text.encode("utf-8")
     flags = ((txt_type & 0x3F) << 2) | (attempt & 0x03 if attempt <= 3 else 0)
     out = struct.pack("<I", timestamp) + bytes([flags])
@@ -553,10 +576,12 @@ def build_txt_msg_plaintext(timestamp: int, attempt: int, txt_type: int,
         if signed_sender_prefix is None or len(signed_sender_prefix) != 4:
             raise ValueError("TXT_SIGNED_PLAIN requires 4-byte signed_sender_prefix")
         out += signed_sender_prefix
-    out += text_bytes + b"\x00"
+    out += text_bytes
     if attempt > 3:
-        # Extended encoding: hide actual attempt at tail
-        out += bytes([attempt])
+        # Extended encoding: 0x00 separator + hidden attempt byte at tail.
+        # The separator makes the hidden attempt byte unambiguously past the
+        # text end even when the text itself contains no null.
+        out += b"\x00" + bytes([attempt])
     return out
 
 
@@ -570,9 +595,108 @@ def build_txt_msg_payload(sender: Identity, recipient_pubkey: bytes,
 
 
 def build_ack_payload(ack_crc_4: bytes) -> bytes:
-    """ACK body: 4-byte CRC."""
+    """ACK body: 4-byte CRC. Used by repeater, sensor, room-server (TXT_MSG),
+    and TXT_TYPE_SIGNED_PLAIN direct replies."""
     assert len(ack_crc_4) == 4
     return ack_crc_4
+
+
+def build_ack_payload_6byte(ack_crc_4: bytes, random_byte: int,
+                             reserved_byte: int = 0x00) -> bytes:
+    """ACK body (6-byte form, v1.2 §11.6): used by companion-role nodes
+    for TXT_TYPE_PLAIN direct replies.
+
+    Layout:
+        ack_crc(4) || reserved_byte(1) || random_byte(1)
+
+    reserved_byte: v1.2 §11.6 corrected (Round 5 follow-up Q1): byte 4 is
+                   reserved. meshcore-lite senders SHOULD write 0x00.
+                   Receivers MUST ignore this byte. Default 0x00; the
+                   argument is only exposed for byte-exact reproduction of
+                   captured stock frames (which can contain non-zero
+                   uninitialized-memory bytes here for some text lengths).
+    random_byte:   receiver-chosen uint8 to perturb the §7 packet hash so
+                   successive ACKs for the same CRC don't dedup-collide
+                   in the single-ring dedup architecture (§7 v1.2).
+    """
+    assert len(ack_crc_4) == 4
+    assert 0 <= reserved_byte <= 0xFF and 0 <= random_byte <= 0xFF
+    return ack_crc_4 + bytes([reserved_byte, random_byte])
+
+
+def build_keepalive_ack_payload(ack_crc_4: bytes, unsynced_count: int) -> bytes:
+    """ACK body (5-byte form, v1.2 §11.6): used by room-server responses to
+    KEEP_ALIVE REQ. Layout: ack_crc(4) || unsynced_count(1).
+
+    unsynced_count: uint8 saturating at 0xFF; the room server's count of
+                    messages pending for the requesting client.
+    """
+    assert len(ack_crc_4) == 4
+    assert 0 <= unsynced_count <= 0xFF
+    return ack_crc_4 + bytes([unsynced_count])
+
+
+# ---------------------------------------------------------------------------
+# KEEP_ALIVE REQ (v1.2 §14, from R3.Q6)
+# ---------------------------------------------------------------------------
+
+def build_keepalive_req_plaintext(timestamp: int, sync_since: int) -> bytes:
+    """KEEP_ALIVE inner REQ plaintext (9 bytes):
+        timestamp(4 LE) || REQ_TYPE_KEEP_ALIVE(1) || sync_since(4 LE)
+    """
+    return (struct.pack("<I", timestamp) +
+            bytes([REQ_TYPE_KEEP_ALIVE]) +
+            struct.pack("<I", sync_since))
+
+
+def compute_ack_crc_keepalive(timestamp: int, sync_since: int,
+                                sender_pubkey: bytes) -> bytes:
+    """ACK CRC for KEEP_ALIVE: sha256(plaintext_9 || sender_pubkey)[0..4]."""
+    pt = build_keepalive_req_plaintext(timestamp, sync_since)
+    return sha256_n(pt + sender_pubkey, 4)
+
+
+# ---------------------------------------------------------------------------
+# ANON_REQ sub-types (NEW v1.2 §11.10.1, from Round 5 observation 3)
+# ---------------------------------------------------------------------------
+
+def build_anon_req_subtype_plaintext(timestamp: int, subtype: int,
+                                       reply_path: bytes,
+                                       hash_size: int = 1) -> bytes:
+    """ANON_REQ sub-type request plaintext (sub-type codes 0x01..0x1F):
+
+        timestamp(4 LE) || subtype(1) || reply_path_byte(1) || reply_path(N)
+
+    reply_path_byte is packed per §6.4 as (size_code << 6) | hop_count.
+    size_code = hash_size - 1 (so hash_size 1 -> code 0, 2 -> 1, 3 -> 2).
+    hop_count = len(reply_path) // hash_size.
+
+    subtype must be in [0x01, 0x1F]; 0x00 and >=0x20 are login bytes.
+    """
+    assert 0x01 <= subtype <= 0x1F, "sub-type must be in control range [0x01, 0x1F]"
+    assert hash_size in (1, 2, 3)
+    assert len(reply_path) % hash_size == 0
+    hop_count = len(reply_path) // hash_size
+    assert hop_count <= 63
+    path_byte = ((hash_size - 1) << 6) | (hop_count & 0x3F)
+    return (struct.pack("<I", timestamp) +
+            bytes([subtype, path_byte]) + reply_path)
+
+
+def build_anon_req_subtype_response_plaintext(sender_ts: int, local_clock: int,
+                                                 subtype_payload: bytes) -> bytes:
+    """ANON_REQ sub-type RESPONSE plaintext (prefix + sub-type payload):
+
+        sender_ts(4 LE) || local_clock(4 LE) || subtype_payload(N)
+
+    For sub-type 0x01 (Regions): subtype_payload is UTF-8 region-name list.
+    For sub-type 0x02 (Owner):   subtype_payload is UTF-8 "name\\nowner_info".
+    For sub-type 0x03 (Basic):   subtype_payload starts with 1 byte of
+                                 feature bits, followed by sub-type-specific
+                                 extensions.
+    """
+    return (struct.pack("<I", sender_ts) +
+            struct.pack("<I", local_clock) + subtype_payload)
 
 
 def build_path_inner_with_extra(path_len_byte_value: int, path_bytes: bytes,
@@ -598,10 +722,14 @@ def build_path_payload(sender: Identity, recipient_pubkey: bytes,
 
 
 def build_grp_txt_plaintext(timestamp: int, sender_name: str, message: str) -> bytes:
-    """GRP_TXT inner plaintext. Convention: body = "name: message", null-term."""
+    """GRP_TXT inner plaintext per spec v1.2 §11.8: no on-wire null terminator.
+    The composite body "name: message" is recovered by the receiver by scanning
+    from offset 5 to the first 0x00 byte or to the end of the decrypted buffer,
+    exactly as for TXT_MSG (§11.5). The UI layer applies the "name: message"
+    split as a display convention; the plaintext itself is one text field."""
     body = f"{sender_name}: {message}"
     flags = (TXT_PLAIN << 2)  # attempt = 0
-    return struct.pack("<I", timestamp) + bytes([flags]) + body.encode("utf-8") + b"\x00"
+    return struct.pack("<I", timestamp) + bytes([flags]) + body.encode("utf-8")
 
 
 def build_grp_txt_payload(channel: Channel, timestamp: int,
@@ -680,9 +808,41 @@ def build_trace_payload(tag: int, auth_code: int, hash_size_code: int,
 
 def build_multipart_ack_payload(remaining: int, ack_crc_4: bytes) -> bytes:
     """MULTIPART containing an ACK. sub_header(1) = (remaining<<4)|0x03,
-    then ack_crc(4)."""
+    then ack_crc(4). 4-byte inner ACK form only; use
+    build_multipart_ack_payload_ext for 5/6-byte inner forms."""
     assert 0 <= remaining <= 15 and len(ack_crc_4) == 4
     return bytes([(remaining << 4) | PT_ACK]) + ack_crc_4
+
+
+def build_multipart_ack_payload_ext(remaining: int, inner_ack_bytes: bytes) -> bytes:
+    """MULTIPART containing an ACK, generalized to any inner ACK payload form.
+    inner_ack_bytes may be 4, 5, or 6 bytes (standard, keep-alive, random-tail).
+    Full outer payload is: sub_header(1) || inner_ack_bytes."""
+    assert 0 <= remaining <= 15
+    assert len(inner_ack_bytes) in (4, 5, 6), f"inner ACK must be 4/5/6 bytes, got {len(inner_ack_bytes)}"
+    return bytes([(remaining << 4) | PT_ACK]) + inner_ack_bytes
+
+
+def compute_multipart_inner_ack_hash(outer_payload: bytes) -> bytes:
+    """8-byte dedup key for a MULTIPART envelope carrying an inner ACK.
+
+    Per spec v1.2.1 §7.2 and §11.13: the outer MULTIPART type nibble (0x0A)
+    is RETAINED and the outer payload's leading sub-header byte is STRIPPED
+    before hashing. `remaining_count` does not enter the hash because it
+    lives in the stripped byte.
+
+    Formally:
+        hash = sha256(0x0A || outer_payload[1:])[0..8]
+
+    outer_payload is the full payload field of the outer MULTIPART frame
+    (sub_header byte + inner payload bytes)."""
+    assert len(outer_payload) >= 1, "outer MULTIPART payload must be non-empty"
+    # Keep outer MULTIPART type nibble; strip only sub-header byte from payload
+    stripped = outer_payload[1:]
+    h = hashlib.sha256()
+    h.update(bytes([PT_MULTIPART]))
+    h.update(stripped)
+    return h.digest()[:8]
 
 
 # ---------------------------------------------------------------------------
@@ -712,18 +872,45 @@ def make_txt_msg_flood_frame(sender: Identity, recipient_pubkey: bytes,
 
 def make_txt_msg_direct_frame(sender: Identity, recipient_pubkey: bytes,
                                  timestamp: int, text: str, path: bytes,
-                                 hash_size: int = 1, attempt: int = 0) -> Frame:
-    """Direct-routed TXT_MSG. path is the explicit list of relay hashes from
-    sender toward recipient (head = next hop)."""
+                                 hash_size: int = 1, attempt: int = 0,
+                                 txt_type: int = TXT_PLAIN) -> Frame:
+    """Direct-routed TXT_MSG.
+
+    IMPORTANT (v1.2 §8.2, Round 5 observation 5): `path` must contain ONLY
+    RELAY HASHES between sender and recipient. The recipient's own hash
+    must NOT be appended to the path. The destination is identified by the
+    PAIR-ENC envelope's dest_hash byte (payload[0]). A direct frame whose
+    path ends in the destination's own hash will be silently dropped by
+    companion-role receivers (forwarding not permitted; they do not fall
+    through to dest_hash matching after a path head-match).
+
+    For the neighbor-to-neighbor case with no relays, use
+    make_txt_msg_direct_zero_hop_frame() instead, or pass path=b''.
+    """
     if len(path) % hash_size != 0:
         raise ValueError("path length not a multiple of hash_size")
     hop_count = len(path) // hash_size
     if hop_count > 63:
         raise ValueError("too many hops for 6-bit hop count")
     payload = build_txt_msg_payload(sender, recipient_pubkey, timestamp,
-                                       attempt, TXT_PLAIN, text)
+                                       attempt, txt_type, text)
     return Frame(route_type=ROUTE_DIRECT, payload_type=PT_TXT_MSG, payload=payload,
                  path=path, hop_count=hop_count, hash_size=hash_size)
+
+
+def make_txt_msg_direct_zero_hop_frame(sender: Identity, recipient_pubkey: bytes,
+                                          timestamp: int, text: str,
+                                          hash_size: int = 1, attempt: int = 0,
+                                          txt_type: int = TXT_PLAIN) -> Frame:
+    """Direct-routed TXT_MSG with no relays (neighbor-to-neighbor).
+
+    hop_count == 0, empty path field. The destination identifies this frame
+    as its own via the PAIR-ENC envelope's dest_hash byte at payload[0].
+    """
+    payload = build_txt_msg_payload(sender, recipient_pubkey, timestamp,
+                                       attempt, txt_type, text)
+    return Frame(route_type=ROUTE_DIRECT, payload_type=PT_TXT_MSG, payload=payload,
+                 path=b"", hop_count=0, hash_size=hash_size)
 
 
 def make_ack_flood_frame(ack_crc_4: bytes) -> Frame:
@@ -732,10 +919,34 @@ def make_ack_flood_frame(ack_crc_4: bytes) -> Frame:
 
 
 def make_ack_direct_frame(ack_crc_4: bytes, path: bytes, hash_size: int = 1) -> Frame:
+    """Direct-routed ACK.
+
+    IMPORTANT (v1.2 §8.2): `path` must contain ONLY RELAY HASHES. For a
+    direct ACK traveling back toward the original sender, the path is the
+    reverse of the route the originating message took, EXCLUDING both the
+    original sender's own hash (that's the destination of this ACK,
+    identified by the ACK's dedup CRC and the sender's state) and the ACK
+    transmitter's own hash. See make_txt_msg_direct_frame for rationale.
+    """
     if len(path) % hash_size != 0:
         raise ValueError("path length not a multiple of hash_size")
     return Frame(route_type=ROUTE_DIRECT, payload_type=PT_ACK,
                  payload=build_ack_payload(ack_crc_4),
+                 path=path, hop_count=len(path) // hash_size, hash_size=hash_size)
+
+
+def make_ack_direct_frame_6byte(ack_crc_4: bytes, random_byte: int,
+                                   path: bytes, hash_size: int = 1,
+                                   reserved_byte: int = 0x00) -> Frame:
+    """Direct-routed ACK in v1.2 6-byte form (companion TXT_TYPE_PLAIN
+    direct replies). See build_ack_payload_6byte() for byte semantics.
+
+    reserved_byte defaults to 0x00 per v1.2 spec (Round 5 follow-up Q1).
+    """
+    if len(path) % hash_size != 0:
+        raise ValueError("path length not a multiple of hash_size")
+    return Frame(route_type=ROUTE_DIRECT, payload_type=PT_ACK,
+                 payload=build_ack_payload_6byte(ack_crc_4, random_byte, reserved_byte),
                  path=path, hop_count=len(path) // hash_size, hash_size=hash_size)
 
 
@@ -786,7 +997,7 @@ def make_trace_originator_frame(tag: int, auth_code: int, hash_size_code: int,
 def make_trace_inflight_frame(tag: int, auth_code: int, hash_size_code: int,
                                 forward_path: bytes, snr_log: bytes) -> Frame:
     """TRACE direct frame after K hops have been processed. The path field
-    is the SNR log so far (1 byte per hop accumulated). path_len byte raw
+    is the SNR log so far (1 byte per hop accumulated). The path-length byte is a raw
     cursor = len(snr_log) = K."""
     payload = build_trace_payload(tag, auth_code, hash_size_code, forward_path)
     f = Frame(route_type=ROUTE_DIRECT, payload_type=PT_TRACE, payload=payload)
@@ -889,8 +1100,26 @@ def decode_chan_enc_payload(payload: bytes, channel_secret_32: bytes) -> Optiona
     }
 
 
-def decode_txt_msg_plaintext(pt: bytes) -> dict:
-    """Inverse of build_txt_msg_plaintext. Walks the inner format."""
+def decode_txt_msg_plaintext(pt: bytes, padded_len: Optional[int] = None) -> dict:
+    """Inverse of build_txt_msg_plaintext (v1.2 layout).
+
+    v1.2 layout:
+        attempt <= 3:  ts(4) || flags(1) || [prefix(4) iff SIGNED] || text(N)
+        attempt >  3:  ts(4) || flags(1) || [prefix(4) iff SIGNED] || text(N) || 0x00 || attempt(1)
+
+    No wire-side null terminator for attempt <= 3. Receivers recover text
+    length from the plaintext length. For the attempt > 3 case the 0x00 is
+    the separator before the hidden attempt byte, not a terminator.
+
+    Caller passes `pt` as the raw decrypted padded plaintext (ciphertext_len
+    bytes). AES zero padding past the real plaintext end is tolerated by the
+    heuristic below.
+
+    If `padded_len` is given, it's trusted as the plaintext length and the
+    text goes from body_start..padded_len. Otherwise we detect the extended-
+    attempt encoding by scanning backwards from the end for the
+    (0x00, attempt_byte, zero_pad*) pattern.
+    """
     timestamp = struct.unpack("<I", pt[:4])[0]
     flags_byte = pt[4]
     attempt_low = flags_byte & 0x03
@@ -901,16 +1130,27 @@ def decode_txt_msg_plaintext(pt: bytes) -> dict:
     if txt_type == TXT_SIGNED_PLAIN:
         out["sender_prefix_hex"] = pt[5:9].hex()
         body_start = 9
-    # Walk body to first null
-    null_idx = pt.index(b"\x00", body_start) if b"\x00" in pt[body_start:] else len(pt)
-    out["text"] = pt[body_start:null_idx].decode("utf-8", errors="replace")
-    out["text_len"] = null_idx - body_start
-    # Check for extended-attempt encoding
-    after_null = pt[null_idx + 1:] if null_idx < len(pt) else b""
-    # If the byte right after the null is a non-zero attempt value, that's
-    # the extended encoding. Heuristic: it's followed by zero padding.
-    if len(after_null) >= 1 and after_null[0] != 0 and all(b == 0 for b in after_null[1:]):
-        out["extended_attempt"] = after_null[0]
+
+    # Strip trailing AES zero padding to find the logical plaintext end.
+    end = len(pt)
+    while end > body_start and pt[end - 1] == 0:
+        end -= 1
+
+    # Check for extended-attempt encoding: the real plaintext ends in
+    # text || 0x00 || attempt_byte (non-zero). The non-zero byte won't have
+    # been stripped as padding, so if byte-1 is non-zero and byte-2 is zero
+    # AND attempt_low == 0, treat the last byte as the extended attempt.
+    extended_attempt = None
+    if end - body_start >= 2 and pt[end - 1] != 0 and pt[end - 2] == 0 and attempt_low == 0:
+        extended_attempt = pt[end - 1]
+        text_end = end - 2  # strip 0x00 + attempt byte
+    else:
+        text_end = end
+
+    out["text"] = pt[body_start:text_end].decode("utf-8", errors="replace")
+    out["text_len"] = text_end - body_start
+    if extended_attempt is not None:
+        out["extended_attempt"] = extended_attempt
     return out
 
 
@@ -941,6 +1181,22 @@ def _self_test():
     assert f2.route_type == f.route_type
     assert f2.payload_type == f.payload_type
     assert f2.payload == f.payload
+
+    # v1.2 TXT_MSG plaintext layout check: no null terminator for attempt <= 3.
+    pt_attempt0 = build_txt_msg_plaintext(1730000000, 0, TXT_PLAIN, "hello")
+    assert len(pt_attempt0) == 5 + 5, f"expected 10 bytes, got {len(pt_attempt0)}"
+    assert pt_attempt0[-1] == ord('o'), "last byte should be text's last char, not null"
+
+    # v1.2 TXT_MSG attempt > 3 layout: text || 0x00 || attempt_byte
+    pt_attempt5 = build_txt_msg_plaintext(1730000000, 5, TXT_PLAIN, "hello")
+    assert len(pt_attempt5) == 5 + 5 + 2, f"expected 12 bytes, got {len(pt_attempt5)}"
+    assert pt_attempt5[-2] == 0x00, "second-to-last byte should be 0x00 separator"
+    assert pt_attempt5[-1] == 5, "last byte should be hidden attempt"
+
+    # N=11 block-aligned case (the discriminating vector per Round 5)
+    pt_n11 = build_txt_msg_plaintext(1730000000, 0, TXT_PLAIN, "01234567890")
+    assert len(pt_n11) == 16, f"N=11 plaintext must be exactly 16 bytes, got {len(pt_n11)}"
+
     # Decrypt and validate plaintext
     secret = bob.shared_secret_with(alice.pubkey)
     decoded = decode_pair_enc_payload(f2.payload, secret)
@@ -949,6 +1205,59 @@ def _self_test():
     pt_decoded = decode_txt_msg_plaintext(pt_bytes)
     assert pt_decoded["text"] == "hello"
     assert pt_decoded["timestamp"] == 1730000000
+
+    # KEEP_ALIVE ACK CRC cross-check against known value from Round 3 vectors.
+    ack = compute_ack_crc_keepalive(1730000100, 0, alice.pubkey)
+    assert ack.hex() == "2613e8fa", f"keepalive ACK CRC mismatch: {ack.hex()}"
+
+    # ANON_REQ sub-type plaintext round-trip
+    anon_sub = build_anon_req_subtype_plaintext(
+        1730000000, ANON_SUBTYPE_REGIONS,
+        reply_path=bytes([0xDD, 0xCC, 0xBB]), hash_size=1)
+    assert anon_sub[4] == ANON_SUBTYPE_REGIONS
+    assert anon_sub[5] == 3  # hop_count=3, size_code=0
+
+    # 6-byte ACK payload round-trip (v1.2 §11.6: byte 4 = reserved, writes 0x00 by default)
+    ack6 = build_ack_payload_6byte(b"\x01\x02\x03\x04", random_byte=0xBE)
+    assert ack6 == bytes.fromhex("0102030400be")
+    # Explicit reserved_byte argument for stock-reproduction vectors
+    ack6_stock = build_ack_payload_6byte(b"\x01\x02\x03\x04", random_byte=0xBE, reserved_byte=0x05)
+    assert ack6_stock == bytes.fromhex("0102030405be")
+
+    # v1.2.1: MULTIPART-inner-ACK hash form (Round 6 Q4a)
+    # Property 1: remaining_count does NOT enter the hash (it's in the stripped byte)
+    outer1 = build_multipart_ack_payload_ext(remaining=3, inner_ack_bytes=b"\xAA\xBB\xCC\xDD")
+    outer2 = build_multipart_ack_payload_ext(remaining=1, inner_ack_bytes=b"\xAA\xBB\xCC\xDD")
+    assert outer1 != outer2, "sanity: different remaining must produce different outer payloads"
+    assert compute_multipart_inner_ack_hash(outer1) == compute_multipart_inner_ack_hash(outer2), \
+        "MULTIPART inner-ACK hashes must agree when remaining differs"
+    # Property 2: different inner payloads produce different hashes
+    outer3 = build_multipart_ack_payload_ext(remaining=3, inner_ack_bytes=b"\xAA\xBB\xCC\xDE")
+    assert compute_multipart_inner_ack_hash(outer1) != compute_multipart_inner_ack_hash(outer3), \
+        "different inner ACK payloads must hash differently"
+    # Property 3: hash form is NOT the standalone-ACK hash
+    standalone_ack_hash = compute_packet_hash(PT_ACK, b"\xAA\xBB\xCC\xDD")
+    mp_hash = compute_multipart_inner_ack_hash(outer1)
+    assert standalone_ack_hash != mp_hash, \
+        "MULTIPART-inner-ACK hash must differ from standalone ACK hash"
+    # Property 4: 5-byte and 6-byte inner forms work too
+    outer5 = build_multipart_ack_payload_ext(remaining=2,
+        inner_ack_bytes=b"\xAA\xBB\xCC\xDD\x11")  # keep-alive 5-byte form
+    outer6 = build_multipart_ack_payload_ext(remaining=2,
+        inner_ack_bytes=b"\xAA\xBB\xCC\xDD\x00\xBE")  # standard 6-byte
+    assert len(outer5) == 6 and len(outer6) == 7
+    h5 = compute_multipart_inner_ack_hash(outer5)
+    h6 = compute_multipart_inner_ack_hash(outer6)
+    assert h5 != h6, "5-byte and 6-byte inner forms hash differently (same leading 4 bytes)"
+    # Property 5: concrete known-value check
+    # outer = 0x23 || 0x01020304 (remaining=2, inner_type=3, CRC=01020304)
+    # stripped = 0x01020304
+    # hash = sha256(0x0A || 0x01020304)[:8]
+    expected = hashlib.sha256(bytes([0x0A, 0x01, 0x02, 0x03, 0x04])).digest()[:8]
+    actual = compute_multipart_inner_ack_hash(
+        build_multipart_ack_payload_ext(remaining=2, inner_ack_bytes=b"\x01\x02\x03\x04"))
+    assert actual == expected, f"MULTIPART-inner-ACK known-value mismatch: {actual.hex()} != {expected.hex()}"
+
     print("All self-tests passed.")
 
 

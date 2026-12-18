@@ -258,7 +258,7 @@ KEYS="20:v,100:b" python ../tools/capture.py PORT tx.log 135
 ```
 
 With that flag, and only on tuning `1`, the key `v` sends the specification
-author's 29 synthetic frames byte for byte and `b` sends three frames the
+author's 45 synthetic frames byte for byte and `b` sends three frames the
 firmware builds itself with the same pack's test identities and test
 channel key: a channel message, a direct message, and the acknowledgement
 for it (which it first decrypts with the other test identity). Each frame

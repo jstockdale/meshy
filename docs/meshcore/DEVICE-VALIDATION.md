@@ -31,7 +31,7 @@ with test keys (Part 1 below, run by a helper on 2026-12-16;
 | Messages between two nodes, and the ACK for each | every text reads as typed; 33 of 33 ACK checksums are the ones meshy computes |
 | Logins, requests, responses, PATH returns | all open; the login passwords read as typed |
 | A stock repeater's re-sent frames | 17 of 17 are, byte for byte, what the library's forwarding functions produce |
-| What did not match | 8 texts that fill their block and have no terminator are refused; see Part 3 |
+| What did not match | 8 texts that fill their block and have no zero byte after them were refused. The specification's author ruled on 2026-12-18 that this is the form to send and to read, and the library now does both |
 
 What has not:
 
@@ -218,8 +218,9 @@ the owner arranges that and the board.
 
 Nothing needs writing for this. The test firmware's transmit build
 (`tests/device/README.md`, "Off-network transmit test") already sends two
-sets of frames on the test setting. One is the 29 frames of the
-specification author's synthetic pack, byte for byte. The other is three
+sets of frames on the test setting. One is the frames of the
+specification author's synthetic pack, byte for byte: 45 of them since
+the v1.2.1 pack of 2026-12-18, where the round of 2026-12-08 sent 29. The other is three
 frames the firmware builds itself with the pack's test identities: a
 channel message, a direct message from `alice` to `bob`, and the
 acknowledgement for it. Each frame goes out once, and the board's log
@@ -270,7 +271,9 @@ removed first: in the first round of Part 1 a room server used it.
 
 Two messages to include each way, because of what Part 1 showed: a direct
 message of 11 characters and one of 27. A stock device sends those with no
-terminator and one block fewer than meshy does.
+zero byte after the text. Until the ruling of 2026-12-18 meshy sent them
+one block longer and could not read the device's; it now sends and reads
+the device's form, and this is where that is seen against a device.
 
 When it is ready, on the test setting:
 
@@ -315,7 +318,10 @@ the dates given.
    the last block exactly? Steps 3 and 5 of Part 1 showed what devices on
    release v1.19.0 do: every such text, 8 frames, has no terminator, and
    the receiving device shows and acknowledges it. What they should do is
-   the author's to say.
+   the author's to say. **Answered 2026-12-18:** yes. A receiver takes the
+   text to the end of the plaintext, and a sender writes no zero byte for
+   attempt 0 to 3. The library does both now (CORRECTIONS.md, Rounds 6
+   and 7).
 
 A fourth comes from reading, not from the air.
 
@@ -354,9 +360,9 @@ board, next to the T3-S3, on the same traffic.
   verifies, every decrypted text is the text that was typed, and every
   ACK carries the checksum meshy computes for the message it answers.
   As of 2026-12-16 that holds for the 167 frames of the first round, with
-  one exception that is now a question for the author (the texts with no
-  terminator), and with step 6 and the learned path of step 7 still to be
-  seen.
+  one exception, the texts with no terminator, which the author's ruling
+  of 2026-12-18 settled and the library now reads, and with step 6 and the
+  learned path of step 7 still to be seen.
 - Part 2a: what a stock device did with each frame meshy sent is known,
   and every frame it ignored or refused is explained by the specification
   or has become a question for its author.

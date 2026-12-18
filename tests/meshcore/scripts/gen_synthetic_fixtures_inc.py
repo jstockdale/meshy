@@ -35,7 +35,7 @@ def cstr(s):
     return 'R"____v(' + s + ')____v"'
 
 
-FORMAT_VERSION = 'meshcore-lite-synthetic-vectors-v1.0'
+FORMAT_VERSION = 'meshcore-lite-synthetic-vectors-v1.2.1'
 FIXTURE_KEYS = {'identities', 'channels', 'shared_secrets', 'constants'}
 IDENTITY_KEYS = {'seed_hex', 'pubkey_hex', 'pubkey_first_byte_hex'}
 PAIR_ENC_KEYS = {'dest_hash', 'src_hash', 'plaintext'}

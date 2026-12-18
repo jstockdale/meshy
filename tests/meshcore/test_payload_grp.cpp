@@ -30,8 +30,8 @@ int main() {
     using vu::hex;
     using vu::u8;
 
-    MCT_CHECK_EQ(payload_vectors::kGrpVecs_count, std::size_t{3});
-    std::size_t txt_seen = 0, data_seen = 0, psk16 = 0, psk32 = 0;
+    MCT_CHECK_EQ(payload_vectors::kGrpVecs_count, std::size_t{5});   // pack v1.2.1: two fill their block
+    std::size_t txt_seen = 0, data_seen = 0, psk16 = 0, psk32 = 0, block_filling = 0;
     for (std::size_t i = 0; i < payload_vectors::kGrpVecs_count; ++i) {
         const auto& v = payload_vectors::kGrpVecs[i];
         std::printf("[grp]   %s\n", v.frame.label);
@@ -82,6 +82,40 @@ int main() {
             MCT_CHECK_BYTES_EQ(pt.body.data, pt.body.size, u8(v.body), std::strlen(v.body));
             MCT_CHECK_STATUS(encode_txt_msg_plaintext(pt, byte_span{ pt_buf, sizeof pt_buf }, &pt_len),
                              Status::Ok);
+            // A channel text carries no zero byte after its body (§11.8,
+            // v1.2).  Where the body fills its last block there is none in
+            // the plaintext at all and no padding follows: stock devices
+            // send channel texts so (docs/VALIDATION.md, 2026-12-16).
+            if (v.plaintext_len >= 0) {
+                MCT_CHECK_EQ(pt_len, static_cast<std::size_t>(v.plaintext_len));
+            }
+            if (pt_len % 16 == 0) {
+                ++block_filling;
+                MCT_CHECK(v.plaintext_len >= 0);
+                MCT_CHECK_EQ(padded_len, pt_len);
+                for (std::size_t k = 5; k < padded_len; ++k) MCT_CHECK(padded[k] != 0);
+                MCT_CHECK(pt.body.data + pt.body.size == padded + padded_len);
+            }
+            // The form with a zero byte after the body, as senders wrote it
+            // before v1.2, built by adding the byte: it must read the same.
+            {
+                std::uint8_t with_zero[256];
+                std::memcpy(with_zero, pt_buf, pt_len);
+                with_zero[pt_len] = 0;
+                std::uint8_t zwire[256], zback[256];
+                std::size_t  zwire_len = 0, zback_len = 0;
+                MCT_CHECK_STATUS(chan_enc_encrypt(secret, env.channel_hash,
+                                                  const_byte_span{ with_zero, pt_len + 1 },
+                                                  byte_span{ zwire, sizeof zwire }, &zwire_len), Status::Ok);
+                MCT_CHECK_EQ(zwire_len, f.payload.size + (pt_len % 16 == 0 ? 16u : 0u));
+                MCT_CHECK_STATUS(chan_enc_decrypt(secret, const_byte_span{ zwire, zwire_len },
+                                                  byte_span{ zback, sizeof zback }, &zback_len), Status::Ok);
+                TxtMsgPlaintext again;
+                MCT_CHECK_STATUS(decode_txt_msg_plaintext(const_byte_span{ zback, zback_len }, again),
+                                 Status::Ok);
+                MCT_CHECK_EQ(again.body.size, pt.body.size);
+                MCT_CHECK_BYTES_EQ(again.body.data, again.body.size, pt.body.data, pt.body.size);
+            }
         } else {
             ++data_seen;
             GrpDataPlaintext pt;
@@ -105,6 +139,7 @@ int main() {
         MCT_CHECK_BYTES_EQ(wire, wire_len, f.payload.data, f.payload.size);
     }
     MCT_CHECK(txt_seen >= 1 && data_seen >= 1 && psk16 >= 1 && psk32 >= 1);
+    MCT_CHECK_EQ(block_filling, std::size_t{2});
 
     // ---- §12.1: only 16- and 32-byte PSKs --------------------------------
     {

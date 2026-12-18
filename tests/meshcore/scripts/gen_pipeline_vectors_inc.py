@@ -188,10 +188,32 @@ def main():
             crc = check_hex(need(ip, 'ack_crc_hex', label), label)
             if len(crc) != 8:
                 die(f'{label}: inner ack_crc_hex is not 4 bytes')
+            # v1.2.1 pack.  The inner ACK is 4 bytes, or the 6-byte form of
+            # §11.6 when the vector states its reserved and random bytes.
+            unknown = set(ip) - {'ack_crc_hex', 'reserved_byte_hex', 'random_byte_hex', 'inner_form'}
+            if unknown:
+                die(f'{label}: inner_payload key(s) {sorted(unknown)} not understood')
+            if ('reserved_byte_hex' in ip) != ('random_byte_hex' in ip):
+                die(f'{label}: reserved_byte_hex and random_byte_hex come together')
+            tail = ''
+            if 'reserved_byte_hex' in ip:
+                tail = check_hex(ip['reserved_byte_hex'], label) + check_hex(ip['random_byte_hex'], label)
+                if len(tail) != 4:
+                    die(f'{label}: the 6-byte inner form has one reserved and one random byte')
+            # The ring key of the inner ACK (§7.2): stated on the vector and,
+            # by the newer vectors, in the ground truth too; they must agree.
+            key = check_hex(need(v, 'multipart_inner_ack_dedup_hash_hex', label), label)
+            if len(key) != 16:
+                die(f'{label}: multipart_inner_ack_dedup_hash_hex is not 8 bytes')
+            if gt.get('expected_inner_ack_dedup_hash_hex', key) != key:
+                die(f'{label}: the two statements of the inner-ACK ring key disagree')
+            pair = gt.get('pair_label')
+            if pair is not None and not isinstance(pair, str):
+                die(f'{label}: pair_label must be a label')
             mparts.append(dict(label=label, raw=raw, path_hex=path_hex,
                                sub=parse_hex_byte(need(m, 'sub_header_hex', label), label),
                                remaining=need(m, 'remaining', label),
-                               inner=inner, crc=crc))
+                               inner=inner, crc=crc, inner_hex=crc + tail, key=key, pair=pair))
 
     # ---- TRACE chains ---------------------------------------------------
     groups = {}
@@ -381,11 +403,15 @@ def main():
 
         w('struct MultipartVec {\n    const char* label;\n    const char* raw_frame_hex;\n'
           '    const char* path_hex;\n    unsigned    sub_header;\n    unsigned    remaining;\n'
-          '    unsigned    inner_payload_type;\n    const char* inner_ack_crc_hex;\n};\n')
+          '    unsigned    inner_payload_type;\n    const char* inner_ack_crc_hex;\n'
+          '    const char* inner_payload_hex;      // the inner ACK: 4 bytes, or the 6-byte form\n'
+          '    const char* inner_ack_ring_key_hex; // §7.2: sha256(0x0A || payload[1..])[0..8]\n'
+          '    const char* pair_label;             // a vector stated to share that key, or null\n};\n')
         w('inline constexpr MultipartVec kMultiparts[] = {\n')
         for m in mparts:
             w(f'    {{ {cstr(m["label"])}, {cstr(m["raw"])}, {cstr(m["path_hex"])}, '
-              f'0x{m["sub"]:02x}u, {m["remaining"]}u, {m["inner"]}u, {cstr(m["crc"])} }},\n')
+              f'0x{m["sub"]:02x}u, {m["remaining"]}u, {m["inner"]}u, {cstr(m["crc"])}, '
+              f'{cstr(m["inner_hex"])}, {cstr(m["key"])}, {cstr(m["pair"]) if m["pair"] else "nullptr"} }},\n')
         w('};\ninline constexpr std::size_t kMultiparts_count = sizeof kMultiparts / sizeof kMultiparts[0];\n\n')
 
         w('}  // namespace pipeline_vectors\n\n')

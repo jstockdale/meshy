@@ -339,11 +339,11 @@ void ring_eviction(const char* name) {
 int main() {
     // ---- the generated tables are what we expect ----------------------
     MCT_CHECK_EQ(pv::kIdentities_count,    std::size_t{4});
-    MCT_CHECK_EQ(pv::kFrames_count,        std::size_t{29});
+    MCT_CHECK_EQ(pv::kFrames_count,        std::size_t{45});
     MCT_CHECK_EQ(pv::kTraceChains_count,   std::size_t{2});
     MCT_CHECK_EQ(pv::kDiscoverReqs_count,  std::size_t{2});
     MCT_CHECK_EQ(pv::kDiscoverResps_count, std::size_t{2});
-    MCT_CHECK_EQ(pv::kMultiparts_count,    std::size_t{1});
+    MCT_CHECK_EQ(pv::kMultiparts_count,    std::size_t{5});
     MCT_CHECK_EQ(pv::kTransport_count,     std::size_t{1});
 
     const Buf pk_alice = pk_of("alice");
@@ -444,9 +444,9 @@ int main() {
     // ====================================================================
     {
         CaseScope cs("ring selection");
-        const Buf ack = raw("ack_flood");
-        const Buf ack_h = phash("ack_flood");
-        const Buf crc = hex(frame_vec("ack_flood").ack_crc_hex);
+        const Buf ack = raw("ack_flood_4byte");
+        const Buf ack_h = phash("ack_flood_4byte");
+        const Buf crc = hex(frame_vec("ack_flood_4byte").ack_crc_hex);
         const Frame fa = decode_ok(ack);
 
         PacketHashDedup seen;
@@ -470,7 +470,7 @@ int main() {
         // ...and its packet-hash argument is not even read.
         MCT_CHECK(!already_seen(fa, nullptr, seen2, acks2));
 
-        // 5-byte form of the same ACK (ack_flood's frame with one byte,
+        // 5-byte form of the same ACK (ack_flood_4byte's frame with one byte,
         // 0x07, appended to the payload): the same key.
         Bytes five; five.put(ack).u8(0x07);
         const Frame f5 = decode_ok(five.b, five.n);
@@ -548,7 +548,7 @@ int main() {
         // Flood ACK: no, with or without hops.  (With hops: the
         // direct vector's path and payload under a flood header, and the
         // same under a transport-flood header with codes 0x1234 / 0x0000.)
-        MCT_CHECK(!is_direct_ack_early_delivery(decode_ok(raw("ack_flood"))));
+        MCT_CHECK(!is_direct_ack_early_delivery(decode_ok(raw("ack_flood_4byte"))));
         {
             Bytes fh; fh.u8(pack_header(1, 3)).put(d.data + 1, d.size - 1);
             MCT_CHECK(!is_direct_ack_early_delivery(decode_ok(fh.b, fh.n)));
@@ -578,14 +578,14 @@ int main() {
     // ====================================================================
     {
         CaseScope cs("direct_route_role");
-        const Buf d = raw("ack_direct_via_relay_to_alice");                 // path 68 e7
+        const Buf d = raw("ack_direct_via_relay_to_alice");                 // path 68: the relay alone (§8.2)
         const Frame fd = decode_ok(d);                                      // views into d
         MCT_CHECK(direct_route_role(fd, pk_relay.data) == DirectRouteRole::Relay);
         MCT_CHECK(direct_route_role(fd, pk_alice.data) == DirectRouteRole::OffPath);
         MCT_CHECK(direct_route_role(fd, pk_bob.data)   == DirectRouteRole::OffPath);
         MCT_CHECK(direct_route_role(fd, nullptr)       == DirectRouteRole::OffPath);
 
-        MCT_CHECK(direct_route_role(decode_ok(raw("ack_flood")), pk_relay.data)
+        MCT_CHECK(direct_route_role(decode_ok(raw("ack_flood_4byte")), pk_relay.data)
                   == DirectRouteRole::NotDirect);
         // TRACE has its own helper.
         MCT_CHECK(direct_route_role(decode_ok(raw("trace_originator_3hop_1byte_hashes")),
@@ -658,11 +658,11 @@ int main() {
         };
         const std::uint8_t body[6] = { 0x10, 0x22, 0x33, 0x44, 0x55, 0x66 };
 
-        // Baseline: ack_flood with empty rings forwards; with forwarding
+        // Baseline: ack_flood_4byte with empty rings forwards; with forwarding
         // disabled it does not.
-        const Buf ack = raw("ack_flood");
+        const Buf ack = raw("ack_flood_4byte");
         const Frame fa = decode_ok(ack);
-        const Buf ack_h = phash("ack_flood");
+        const Buf ack_h = phash("ack_flood_4byte");
         MCT_CHECK( should_forward_flood(fa, true,  ack_h.data, none, no_acks));
         MCT_CHECK(!should_forward_flood(fa, false, ack_h.data, none, no_acks));
 
@@ -813,15 +813,17 @@ int main() {
             check_ok(label, r.data, r.size, r.size, direct, want.b, want.n);
         }
 
-        // Pop all the way down, then once more.
+        // Pop all the way down, then once more.  The pack's direct path
+        // holds the relay alone (§8.2, v1.2), so one pop empties it and the
+        // frame is then the one its destination receives.
         {
             CaseScope cs("direct: pop to zero");
             const Buf r = raw("ack_direct_via_relay_to_alice");
             const Buf crc = hex(frame_vec("ack_direct_via_relay_to_alice").ack_crc_hex);
+            MCT_CHECK_EQ(static_cast<int>(frame_vec("ack_direct_via_relay_to_alice").hop_count), 1);
             HeapBuf buf(r.size);
             std::memcpy(buf.p, r.data, r.size);
             std::size_t len = r.size;
-            MCT_CHECK_STATUS(prepare_direct_forward(buf.span(), &len), Status::Ok);
             MCT_CHECK_STATUS(prepare_direct_forward(buf.span(), &len), Status::Ok);
             Bytes want; want.u8(r.data[0]).u8(0x00).put(crc);
             MCT_CHECK_BYTES_EQ(buf.p, len, want.b, want.n);
@@ -854,12 +856,13 @@ int main() {
                      in.b, in.n, in.n, direct, want.b, want.n);
         }
         // Transport-direct: route type from the header, codes untouched.
+        // The vector's path is the relay alone, so none is left after it.
         {
             const Buf r = raw("ack_direct_via_relay_to_alice");
             Bytes in; in.u8(pack_header(3, 3)).u8(0x34).u8(0x12).u8(0x78).u8(0x56)
                          .put(r.data + 1, r.size - 1);
             Bytes want; want.u8(pack_header(3, 3)).u8(0x34).u8(0x12).u8(0x78).u8(0x56)
-                           .u8(0x01).put(r.data + 3, r.size - 3);
+                           .u8(0x00).put(r.data + 3, r.size - 3);
             check_ok("direct: transport-direct", in.b, in.n, in.n, direct, want.b, want.n);
         }
         // RAW_CUSTOM and a low-sub-type CONTROL are relayed normally.
@@ -884,7 +887,7 @@ int main() {
                            r.data, r.size, 40, 8, Status::InvalidArgument, direct);
 
             // Flood frames (route type 1 and 0).
-            check_rejected("direct: flood frame", raw("ack_flood").data, 6, 6, 6,
+            check_rejected("direct: flood frame", raw("ack_flood_4byte").data, 6, 6, 6,
                            Status::InvalidArgument, direct);
             const Buf tf = raw("transport_flood_txt_msg_scoped");
             check_rejected("direct: transport-flood frame", tf.data, tf.size, tf.size, tf.size,
@@ -944,13 +947,13 @@ int main() {
                            .put(f.payload.data, f.payload.size);
             check_ok(v.label, r.data, r.size, r.size + hs, flood, want.b, want.n);
         }
-        MCT_CHECK_EQ(flood_vectors, std::size_t{18});
+        MCT_CHECK_EQ(flood_vectors, std::size_t{23});
 
-        // Two relays in turn (relay then carl) on ack_flood.
+        // Two relays in turn (relay then carl) on ack_flood_4byte.
         {
             CaseScope cs("flood: two hops");
-            const Buf r = raw("ack_flood");
-            const Buf crc = hex(frame_vec("ack_flood").ack_crc_hex);
+            const Buf r = raw("ack_flood_4byte");
+            const Buf crc = hex(frame_vec("ack_flood_4byte").ack_crc_hex);
             HeapBuf buf(r.size + 2);
             std::memcpy(buf.p, r.data, r.size);
             std::size_t len = r.size;
@@ -1014,7 +1017,7 @@ int main() {
 
         // Errors.
         {
-            const Buf r = raw("ack_flood");
+            const Buf r = raw("ack_flood_4byte");
             Bytes good; good.put(r);
             check_argument_errors("flood", good, flood);
             check_decode_errors("flood", flood);
@@ -1293,7 +1296,7 @@ int main() {
         MCT_CHECK(is_flood_trace_drop(decode_ok(tf.b, tf.n)));
         tf.b[0] = pack_header(3, 9);
         MCT_CHECK(!is_flood_trace_drop(decode_ok(tf.b, tf.n)));
-        MCT_CHECK(!is_flood_trace_drop(decode_ok(raw("ack_flood"))));
+        MCT_CHECK(!is_flood_trace_drop(decode_ok(raw("ack_flood_4byte"))));
     }
 
     return mctest::report();

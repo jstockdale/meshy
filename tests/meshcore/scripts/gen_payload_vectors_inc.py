@@ -165,11 +165,30 @@ def parse_txt(v, gt, ctx, ident_by_hash, idents):
                            'ground_truth', 'shared_secret_hex'), optional=('notes',))
     take(gt, ctx + '.ground_truth', required=('route_type', 'payload_type', 'pair_enc'),
          optional=FRAME_GT_KEYS + ('expected_ack_crc_hex', 'from_pubkey_hex',
-                                   'to_pubkey_hex', 'ciphertext_len'))
+                                   'to_pubkey_hex', 'ciphertext_len', 'expected_ack'))
     pe = take(gt['pair_enc'], ctx + '.pair_enc', required=('dest_hash', 'src_hash', 'plaintext'))
     pt = take(pe['plaintext'], ctx + '.plaintext', required=('timestamp', 'text'),
-              optional=('txt_type', 'attempt_low', 'extended_attempt'))
+              optional=('txt_type', 'attempt_low', 'extended_attempt',
+                        'plaintext_len', 'txt_type_name'))
     r = {'frame': frame_gt(v, gt, ctx)}
+    # v1.2 pack.  plaintext_len: the length of the plaintext as the sender
+    # wrote it, before the composite pads it.  expected_ack: present and
+    # null where the pack says no ACK is sent for this text (§14: text
+    # types 1 and 3); it cannot stand beside a stated checksum.
+    r['pt_len'] = need_int(pt['plaintext_len'], ctx + '.plaintext_len', 5, 176) if 'plaintext_len' in pt else -1
+    if 'expected_ack' in gt:
+        if gt['expected_ack'] is not None:
+            fail(ctx, 'expected_ack is only understood as null ("no ACK is sent")')
+        if 'expected_ack_crc_hex' in gt:
+            fail(ctx, 'expected_ack: null beside an expected_ack_crc_hex')
+        r['no_ack'] = True
+    else:
+        r['no_ack'] = False
+    if 'txt_type_name' in pt:
+        names = {0: 'TXT_TYPE_PLAIN', 1: 'TXT_TYPE_CLI_DATA', 2: 'TXT_TYPE_SIGNED_PLAIN',
+                 3: 'TXT_TYPE_CLI_COMMAND'}
+        if 'txt_type' not in pt or names.get(pt['txt_type']) != pt['txt_type_name']:
+            fail(ctx, f"txt_type_name {pt['txt_type_name']!r} does not name txt_type {pt.get('txt_type')!r}")
     r['secret'] = need_hex(v['shared_secret_hex'], ctx + '.shared_secret_hex', 32)
     r['dest'] = need_int(pe['dest_hash'], ctx + '.dest_hash', 0, 255)
     r['src'] = need_int(pe['src_hash'], ctx + '.src_hash', 0, 255)
@@ -202,8 +221,19 @@ def parse_ack(v, gt, ctx):
     take(v, ctx, required=('label', 'raw_frame_hex', 'frame_len', 'packet_hash_hex',
                            'ground_truth'), optional=('notes',))
     take(gt, ctx + '.ground_truth', required=('route_type', 'payload_type', 'ack_crc_hex'),
-         optional=FRAME_GT_KEYS)
-    return {'frame': frame_gt(v, gt, ctx), 'crc': need_hex(gt['ack_crc_hex'], ctx + '.ack_crc_hex', 4)}
+         optional=FRAME_GT_KEYS + ('ack_payload_len', 'ack_reserved_byte_hex', 'ack_random_byte_hex',
+                                   'note_vs_multipart'))   # v1.2.1: a descriptive string
+    r = {'frame': frame_gt(v, gt, ctx), 'crc': need_hex(gt['ack_crc_hex'], ctx + '.ack_crc_hex', 4)}
+    # v1.2 pack, §11.6: the payload is 4, 5 or 6 bytes; the 6-byte form is
+    # crc(4) || reserved(1) || random(1), and states both bytes.
+    r['plen'] = need_int(gt['ack_payload_len'], ctx + '.ack_payload_len', 4, 6) if 'ack_payload_len' in gt else -1
+    six = r['plen'] == 6
+    for k in ('ack_reserved_byte_hex', 'ack_random_byte_hex'):
+        if (k in gt) != six:
+            fail(ctx, f'{k} must be stated exactly for a 6-byte ACK')
+    r['reserved'] = int(need_hex(gt['ack_reserved_byte_hex'], ctx + '.reserved', 1), 16) if six else -1
+    r['random'] = int(need_hex(gt['ack_random_byte_hex'], ctx + '.random', 1), 16) if six else -1
+    return r
 
 
 def parse_advert(v, gt, ctx, ident_by_pubkey):
@@ -267,6 +297,7 @@ def parse_grp(v, gt, ctx):
     r['body'] = None
     r['data_type'] = r['data_len'] = 0
     r['data_hex'] = None
+    r['pt_len'] = -1
     if r['is_data']:
         take(pt, ctx + '.plaintext', required=('data_type', 'data_len', 'data_hex'))
         r['data_type'] = need_int(pt['data_type'], ctx + '.data_type', 0, 0xFFFF)
@@ -275,7 +306,24 @@ def parse_grp(v, gt, ctx):
         if len(r['data_hex']) // 2 != r['data_len']:
             fail(ctx, 'data_len disagrees with data_hex')
     else:
-        take(pt, ctx + '.plaintext', required=('body',), optional=('timestamp', 'txt_type'))
+        take(pt, ctx + '.plaintext', required=('body',),
+             optional=('timestamp', 'txt_type', 'body_bytes', 'total_plaintext_bytes',
+                       'ciphertext_blocks'))
+        # v1.2.1 pack (third issue): the block-aligned channel texts state
+        # their sizes.  body_bytes is the body's length, the plaintext is 5
+        # more, and the ciphertext is that many whole blocks of the frame.
+        if 'total_plaintext_bytes' in pt:
+            body_len = len(pt['body'].encode('utf-8'))
+            if need_int(pt['body_bytes'], ctx + '.body_bytes', 0, 171) != body_len:
+                fail(ctx, 'body_bytes disagrees with body')
+            r['pt_len'] = need_int(pt['total_plaintext_bytes'], ctx + '.total_plaintext_bytes', 5, 176)
+            if r['pt_len'] != 5 + body_len:
+                fail(ctx, 'total_plaintext_bytes is not 5 + body_bytes')
+            ct_len = len(v['raw_frame_hex']) // 2 - 2 - 3      # flood, no path: header, path byte, CHAN-ENC header
+            if need_int(pt['ciphertext_blocks'], ctx + '.ciphertext_blocks', 1, 11) * 16 != ct_len:
+                fail(ctx, 'ciphertext_blocks disagrees with the frame')
+        elif 'body_bytes' in pt or 'ciphertext_blocks' in pt:
+            fail(ctx, 'body_bytes, total_plaintext_bytes and ciphertext_blocks come together')
         if 'timestamp' in pt:
             r['ts'] = need_int(pt['timestamp'], ctx + '.timestamp', 0, 0xFFFFFFFF)
         if 'txt_type' in pt:
@@ -292,16 +340,32 @@ def parse_anon(v, gt, ctx, ident_by_hash, ident_by_pubkey):
     take(gt, ctx + '.ground_truth', required=('route_type', 'payload_type', 'anon_enc'),
          optional=FRAME_GT_KEYS)
     ae = take(gt['anon_enc'], ctx + '.anon_enc', required=('dest_hash', 'sender_pubkey_hex', 'plaintext'))
-    pt = take(ae['plaintext'], ctx + '.plaintext', required=('timestamp', 'password'),
-              optional=('sync_since',))
-    r = {'frame': frame_gt(v, gt, ctx)}
+    # v1.2 pack, §11.10.1: a repeater's sub-type request is not a login.
+    # It states a code, its name and the reply path, and no password.
+    is_sub = 'subtype_code' in ae['plaintext']
+    if is_sub:
+        pt = take(ae['plaintext'], ctx + '.plaintext',
+                  required=('timestamp', 'subtype_code', 'subtype_name', 'reply_path_byte',
+                            'reply_path_hex'))
+    else:
+        pt = take(ae['plaintext'], ctx + '.plaintext', required=('timestamp', 'password'),
+                  optional=('sync_since',))
+    r = {'frame': frame_gt(v, gt, ctx), 'is_sub': is_sub}
     r['secret'] = need_hex(v['shared_secret_hex'], ctx + '.shared_secret_hex', 32)
     r['dest'] = need_int(ae['dest_hash'], ctx + '.dest_hash', 0, 255)
     r['recipient'] = ident_by_hash(r['dest'], ctx)
     r['sender_pk'] = need_hex(ae['sender_pubkey_hex'], ctx + '.sender_pubkey_hex', 32)
     r['sender'] = ident_by_pubkey(r['sender_pk'], ctx)
-    r['is_room'] = 'sync_since' in pt
     r['ts'] = need_int(pt['timestamp'], ctx + '.timestamp', 0, 0xFFFFFFFF)
+    if is_sub:
+        r['code'] = need_int(pt['subtype_code'], ctx + '.subtype_code', 0x01, 0x1F)
+        if {1: 'Regions', 2: 'Owner', 3: 'Basic'}.get(r['code']) != pt['subtype_name']:
+            fail(ctx, f"subtype_name {pt['subtype_name']!r} does not name code {r['code']}")
+        r['name'] = pt['subtype_name']
+        r['rp_byte'] = need_int(pt['reply_path_byte'], ctx + '.reply_path_byte', 0, 255)
+        r['rp_hex'] = need_hex(pt['reply_path_hex'], ctx + '.reply_path_hex')
+        return r
+    r['is_room'] = 'sync_since' in pt
     r['sync'] = need_int(pt['sync_since'], ctx + '.sync_since', 0, 0xFFFFFFFF) if r['is_room'] else 0
     if not isinstance(pt['password'], str):
         fail(ctx, 'password must be a string')
@@ -421,7 +485,7 @@ def main():
             fail(ctx, f'pubkey {pk[:16]}... resolves to {len(hits)} fixture identities')
         return hits[0]
 
-    fam = {k: [] for k in ('txt', 'ack', 'advert', 'grp', 'anon', 'path', 'trace')}
+    fam = {k: [] for k in ('txt', 'ack', 'advert', 'grp', 'anon', 'anon_sub', 'path', 'trace')}
     for i, v in enumerate(doc['vectors']):
         ctx = f'vectors[{i}] {v.get("label", "?")}'
         if v.get('kind') == 'section_marker':
@@ -440,7 +504,8 @@ def main():
         elif pt in (PT_GRP_TXT, PT_GRP_DATA):
             fam['grp'].append(parse_grp(v, gt, ctx))
         elif pt == PT_ANON_REQ:
-            fam['anon'].append(parse_anon(v, gt, ctx, ident_by_hash, ident_by_pubkey))
+            a = parse_anon(v, gt, ctx, ident_by_hash, ident_by_pubkey)
+            fam['anon_sub' if a['is_sub'] else 'anon'].append(a)
         elif pt == PT_PATH:
             fam['path'].append(parse_path(v, gt, ctx, ident_by_hash))
         elif pt == PT_TRACE:
@@ -489,20 +554,26 @@ def main():
           '    const char* from_pubkey_hex;\n    const char* to_pubkey_hex;\n'
           '    int ciphertext_len;\n    std::uint32_t timestamp;\n    int txt_type;\n    int attempt_low;\n'
           '    int extended_state;    // -1: not stated, 0: stated null, 1: stated value\n'
-          '    int extended_attempt;\n    const char* text;\n    const char* expected_ack_crc_hex;\n};\n')
+          '    int extended_attempt;\n    const char* text;\n    const char* expected_ack_crc_hex;\n'
+          '    int plaintext_len;     // as the sender wrote it; -1: not stated\n'
+          '    bool no_ack_expected;  // the pack says no ACK is sent for this text\n};\n')
         w('inline constexpr TxtVec kTxtVecs[] = {\n')
         for r in fam['txt']:
             w('    { ' + ', '.join([
                 frame_init(r['frame']), cstr(r['secret']), str(r['dest']), str(r['src']),
                 f"{r['sender']}u", f"{r['recipient']}u", cstr(r['from_pk']), cstr(r['to_pk']),
                 str(r['ct_len']), f"{r['ts']}u", str(r['txt_type']), str(r['attempt_low']),
-                str(r['ext_state']), str(r['ext']), cstr(r['text']), cstr(r['crc'])]) + ' },\n')
+                str(r['ext_state']), str(r['ext']), cstr(r['text']), cstr(r['crc']),
+                str(r['pt_len']), cbool(r['no_ack'])]) + ' },\n')
         w('};\ninline constexpr std::size_t kTxtVecs_count = sizeof kTxtVecs / sizeof kTxtVecs[0];\n\n')
 
-        w('struct AckVec { FrameGt frame; const char* ack_crc_hex; };\n')
+        w('// payload_len -1: not stated.  reserved_byte / random_byte: the fifth and sixth\n')
+        w('// bytes of the 6-byte form (§11.6), -1 for the other forms.\n')
+        w('struct AckVec { FrameGt frame; const char* ack_crc_hex; int payload_len; '
+          'int reserved_byte; int random_byte; };\n')
         w('inline constexpr AckVec kAckVecs[] = {\n')
         for r in fam['ack']:
-            w(f"    {{ {frame_init(r['frame'])}, {cstr(r['crc'])} }},\n")
+            w(f"    {{ {frame_init(r['frame'])}, {cstr(r['crc'])}, {r['plen']}, {r['reserved']}, {r['random']} }},\n")
         w('};\ninline constexpr std::size_t kAckVecs_count = sizeof kAckVecs / sizeof kAckVecs[0];\n\n')
 
         w('struct AdvertVec {\n    FrameGt frame;\n    const char* pubkey_hex;\n    std::size_t signer;\n'
@@ -520,13 +591,14 @@ def main():
         w('struct GrpVec {\n    FrameGt frame;\n    const char* psk_hex;\n    int channel_hash;\n'
           '    const char* expected_channel_hash_hex;\n    bool is_data;\n'
           '    long long timestamp;   // GRP_TXT; -1: not stated\n    int txt_type;   // -1: not stated\n'
-          '    const char* body;\n    unsigned data_type;\n    unsigned data_len;\n    const char* data_hex;\n};\n')
+          '    const char* body;\n    unsigned data_type;\n    unsigned data_len;\n    const char* data_hex;\n'
+          '    int plaintext_len;     // GRP_TXT as the sender wrote it; -1: not stated\n};\n')
         w('inline constexpr GrpVec kGrpVecs[] = {\n')
         for r in fam['grp']:
             w('    { ' + ', '.join([
                 frame_init(r['frame']), cstr(r['psk']), str(r['chash']), cstr(r['chash_hex']),
                 cbool(r['is_data']), str(r['ts']), str(r['txt_type']), cstr(r['body']),
-                f"{r['data_type']}u", f"{r['data_len']}u", cstr(r['data_hex'])]) + ' },\n')
+                f"{r['data_type']}u", f"{r['data_len']}u", cstr(r['data_hex']), str(r['pt_len'])]) + ' },\n')
         w('};\ninline constexpr std::size_t kGrpVecs_count = sizeof kGrpVecs / sizeof kGrpVecs[0];\n\n')
 
         w('struct AnonVec {\n    FrameGt frame;\n    const char* shared_secret_hex;\n    int dest_hash;\n'
@@ -540,6 +612,19 @@ def main():
                 cstr(r['sender_pk']), f"{r['sender']}u", cbool(r['is_room']), f"{r['ts']}u",
                 f"{r['sync']}u", cstr(r['password'])]) + ' },\n')
         w('};\ninline constexpr std::size_t kAnonVecs_count = sizeof kAnonVecs / sizeof kAnonVecs[0];\n\n')
+
+        w('// ANON_REQ sub-type requests to a repeater (§11.10.1): not logins.\n')
+        w('struct AnonSubVec {\n    FrameGt frame;\n    const char* shared_secret_hex;\n    int dest_hash;\n'
+          '    std::size_t recipient;\n    const char* sender_pubkey_hex;\n    std::size_t sender;\n'
+          '    std::uint32_t timestamp;\n    int subtype_code;\n    const char* subtype_name;\n'
+          '    int reply_path_byte;\n    const char* reply_path_hex;\n};\n')
+        w('inline constexpr AnonSubVec kAnonSubVecs[] = {\n')
+        for r in fam['anon_sub']:
+            w('    { ' + ', '.join([
+                frame_init(r['frame']), cstr(r['secret']), str(r['dest']), f"{r['recipient']}u",
+                cstr(r['sender_pk']), f"{r['sender']}u", f"{r['ts']}u", str(r['code']),
+                cstr(r['name']), str(r['rp_byte']), cstr(r['rp_hex'])]) + ' },\n')
+        w('};\ninline constexpr std::size_t kAnonSubVecs_count = sizeof kAnonSubVecs / sizeof kAnonSubVecs[0];\n\n')
 
         w('struct PathVec {\n    FrameGt frame;\n    const char* shared_secret_hex;\n    int dest_hash;\n'
           '    int src_hash;\n    std::size_t sender;\n    std::size_t recipient;\n'

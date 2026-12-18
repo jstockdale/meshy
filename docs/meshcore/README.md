@@ -189,16 +189,16 @@ component do this for you.
 | Pack | Vectors | Source |
 |---|---|---|
 | Bootstrap (crypto primitives) | 21 | spec author |
-| Synthetic (frames and payloads) | 29 | spec author |
+| Synthetic (frames and payloads), v1.2.1 | 45 | spec author |
 | KEEP_ALIVE and ACK forms | 5 | spec author |
-| Cross-check (signed and CLI text, ADVERT flag combinations) | 22 | generated from the spec author's Python reference; not authoritative |
+| Cross-check (signed and CLI text, texts that fill their block, ADVERT flag combinations) | 26 | generated from the spec author's Python reference; not authoritative |
 
 | Build | ctest | Assertions |
 |---|---|---|
-| OpenSSL | 31 / 31 | 8,142 |
-| mbedTLS 3.6 | 31 / 31 | 8,142 |
-| NULL | 20 / 20 | 3,348 |
-| OpenSSL + ASan + UBSan | 31 / 31 | 8,142 |
+| OpenSSL | 31 / 31 | 9,547 |
+| mbedTLS 3.6 | 31 / 31 | 9,547 |
+| NULL | 20 / 20 | 3,424 |
+| OpenSSL + ASan + UBSan | 31 / 31 | 9,547 |
 
 All builds are warning-free under `-Wall -Wextra -Wpedantic -Wconversion`
 and more. A deterministic mutation fuzzer (`tests/meshcore/fuzz/`) has run

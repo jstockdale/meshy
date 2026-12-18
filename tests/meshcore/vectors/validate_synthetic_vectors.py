@@ -93,16 +93,39 @@ def validate_txt_msg(v) -> int:
 
 
 def validate_ack(v) -> int:
+    """v1.2 ACK validation: accept 4, 5, or 6 byte payload forms."""
     raw = bytes.fromhex(v["raw_frame_hex"])
     f = Frame.from_bytes(raw)
     gt = v["ground_truth"]
     if f.payload_type != gt["payload_type"]:
         return fail(v["label"], "payload_type mismatch")
-    if len(f.payload) != 4:
-        return fail(v["label"], f"ACK payload should be 4 bytes, got {len(f.payload)}")
-    if f.payload.hex() != gt["ack_crc_hex"]:
-        return fail(v["label"], "ack_crc mismatch")
-    return ok(v["label"], f"crc={gt['ack_crc_hex']}")
+    expected_len = gt.get("ack_payload_len", 4)
+    if len(f.payload) != expected_len:
+        return fail(v["label"],
+            f"ACK payload should be {expected_len} bytes, got {len(f.payload)}")
+    # First 4 bytes are always the CRC.
+    if f.payload[:4].hex() != gt["ack_crc_hex"]:
+        return fail(v["label"], "ack_crc mismatch (bytes 0..4)")
+    # 5-byte room-server KEEP_ALIVE form: byte 4 = unsynced_count
+    if expected_len == 5 and "unsynced_count" in gt:
+        if f.payload[4] != gt["unsynced_count"]:
+            return fail(v["label"],
+                f"unsynced_count mismatch: got 0x{f.payload[4]:02x}")
+    # 6-byte companion TXT_TYPE_PLAIN form: byte 4 = reserved (v1.2 corrected
+    # from reflected), byte 5 = random
+    if expected_len == 6:
+        # Accept both the v1.1-name key (ack_reflected_byte_hex) and the
+        # v1.2-name key (ack_reserved_byte_hex); same byte, different name.
+        exp_byte4 = gt.get("ack_reserved_byte_hex", gt.get("ack_reflected_byte_hex"))
+        if exp_byte4 is not None:
+            if f.payload[4:5].hex() != exp_byte4:
+                return fail(v["label"],
+                    f"byte 4 mismatch: got {f.payload[4:5].hex()} expected {exp_byte4}")
+        if "ack_random_byte_hex" in gt:
+            if f.payload[5:6].hex() != gt["ack_random_byte_hex"]:
+                return fail(v["label"],
+                    f"random byte mismatch: got {f.payload[5:6].hex()}")
+    return ok(v["label"], f"crc={gt['ack_crc_hex']} len={expected_len}")
 
 
 def validate_path(v) -> int:
@@ -245,6 +268,22 @@ def validate_multipart(v) -> int:
         return fail(v["label"], "inner_payload_type mismatch")
     if remaining != gt["multipart"]["remaining"]:
         return fail(v["label"], "remaining mismatch")
+    # v1.2.1: validate the MULTIPART-inner-ACK dedup hash form (§7.2 / §11.13)
+    if "multipart_inner_ack_dedup_hash_hex" in v:
+        recomputed = mc.compute_multipart_inner_ack_hash(f.payload)
+        stored = bytes.fromhex(v["multipart_inner_ack_dedup_hash_hex"])
+        if recomputed != stored:
+            return fail(v["label"],
+                f"multipart inner-ACK dedup hash mismatch: "
+                f"got {recomputed.hex()} vs stored {stored.hex()}")
+    # Explicit expected-hash anchor (for known-value vectors)
+    if "expected_inner_ack_dedup_hash_hex" in gt:
+        expected = bytes.fromhex(gt["expected_inner_ack_dedup_hash_hex"])
+        recomputed = mc.compute_multipart_inner_ack_hash(f.payload)
+        if recomputed != expected:
+            return fail(v["label"],
+                f"multipart inner-ACK dedup hash vs expected: "
+                f"got {recomputed.hex()} vs expected {expected.hex()}")
     return ok(v["label"], f"inner_type=0x{inner_type:02x} remaining={remaining}")
 
 
@@ -340,6 +379,27 @@ def main():
                 pkt_hash_pass += 1
             else:
                 fail_count += 1
+
+    # v1.2.1 cross-check: pairs that MUST share a MULTIPART-inner-ACK dedup hash
+    # (validates §7.2 / §11.13 by observation rather than computation).
+    pair_cross_check_fail = 0
+    by_label = {v["label"]: v for v in d["vectors"] if "label" in v}
+    for v in d["vectors"]:
+        gt = v.get("ground_truth", {}) or {}
+        pair_label = gt.get("pair_label")
+        if pair_label and pair_label in by_label:
+            other = by_label[pair_label]
+            my_hash = v.get("multipart_inner_ack_dedup_hash_hex")
+            other_hash = other.get("multipart_inner_ack_dedup_hash_hex")
+            if my_hash is None or other_hash is None:
+                print(f"[FAIL cross-pair] {v['label']} <-> {pair_label}: "
+                      f"missing multipart_inner_ack_dedup_hash_hex field")
+                pair_cross_check_fail += 1
+            elif my_hash != other_hash:
+                print(f"[FAIL cross-pair] {v['label']} <-> {pair_label}: "
+                      f"dedup hashes differ ({my_hash} vs {other_hash})")
+                pair_cross_check_fail += 1
+    fail_count += pair_cross_check_fail
 
     print(f"\n{'='*60}")
     print(f"Vectors validated: {success_count}")

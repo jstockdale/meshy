@@ -256,8 +256,14 @@ Status compute_ack_crc_txt_signed(uint32_t timestamp, uint8_t flags,
                                   const uint8_t receiver_pk[32], uint8_t out[4]);
 ```
 
+Where a text ends (ruling of 2026-12-18): the decoder takes the body to
+the first zero byte, or to the end of the plaintext when there is none,
+which is how a text that fills its last block arrives. The encoder writes
+no zero byte after the text for attempt 0 to 3; the composite's zero
+padding ends it for the receiver. GRP_TXT uses the same two functions.
+
 The encoder chooses the attempt form from `attempt` alone: 0 to 3 go in
-the flags byte, 4 to 255 in a trailing byte (R2.5a). The ACK CRC is
+the flags byte, 4 to 255 in a trailing byte after a zero byte (R2.5a). The ACK CRC is
 computed over the flags byte as it went on the air: pass `msg.flags`
 from a decoded message, or `txt_wire_flags(type, attempt)` for one you
 are sending.

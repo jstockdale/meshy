@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
 # Mutation check for the receive pipeline (pipeline.h, dedup.h, payload_ack.h,
-# payload_multipart.h, payload_control.h) and for the checks of crypto
+# payload_multipart.h, payload_control.h), for the checks of crypto
 # backend results (composite.h, transport_code.h, wire.h, payload_chan_enc.h,
-# payload_txt_msg.h, identity.h, crypto_null.h).
+# payload_txt_msg.h, identity.h, crypto_null.h) and for where a text ends
+# (payload_txt_msg.h).
 #
 #   tests/meshcore/mutation_check.py [--mbedtls[=PREFIX]] <scratch dir> [path to the meshy tree]
 #
@@ -14,8 +15,9 @@
 # when a test fails or the code no longer compiles (a static_assert).  It
 # prints one line per mutation and a list of survivors.
 #
-# Expected on 0.9.1, main list (built on OpenSSL): 119
-# mutations (73 on the pipeline, 46 on the fail-closed crypto checks); 116
+# Expected after 1.0.1, main list (built on OpenSSL): 126
+# mutations (73 on the pipeline, 46 on the fail-closed crypto checks, 7 on
+# where a text ends); 123
 # caught by a failing test; 2 caught at compile time by a
 # static_assert in the tests (printed as "does not compile", and listed on
 # the final "survivors" line with "(no compile)" after their name: those
@@ -200,8 +202,27 @@ for prim, tail, zero in [
     if zero:
         MUT.append((f'null: {prim} leaves its output', NB, tail + body, tail + "    return false;\n"))
 
+# ---- Where a text ends (after 1.0.1) ---------------------------------------
+#
+# The specification author's ruling of 2026-12-18 (docs/meshcore/CORRECTIONS.md):
+# a receiver takes a text to the first zero byte or to the end of the
+# plaintext; a sender writes no zero byte after it for attempt 0..3, and
+# text, zero byte, attempt for 4..255.  Each of these puts one part of the
+# old rule back or breaks one part of the new one.  test_payload_txt_msg and
+# test_payload_grp must notice (the last one through the address sanitizer
+# this script builds with: it reads one byte past the plaintext).
+MUT += [
+ ('txt: a text with no zero byte is refused', TX, "    while (null_pos < padded_pt.size && padded_pt.data[null_pos] != 0u) ++null_pos;\n", "    while (null_pos < padded_pt.size && padded_pt.data[null_pos] != 0u) ++null_pos;\n    if (null_pos >= padded_pt.size) return Status::MalformedFrame;\n"),
+ ('txt: a signed text is scanned from its prefix', TX, "    std::size_t null_pos = body_off + (is_signed ? kTxtSignedPrefixSize : 0u);", "    std::size_t null_pos = body_off;"),
+ ('txt: an attempt is read past the end of the plaintext', TX, "        null_pos + 1u < padded_pt.size &&\n", ""),
+ ('txt: a zero byte is written after every text', TX, "    if (extended) {\n        out.data[off++] = 0u;           // ends the text\n        out.data[off++] = pt.attempt;\n    }\n", "    out.data[off++] = 0u;\n    if (extended) {\n        out.data[off++] = pt.attempt;\n    }\n"),
+ ('txt: the extended form loses its zero byte', TX, "        out.data[off++] = 0u;           // ends the text\n", ""),
+ ('txt: size check forgets the extended form', TX, "        (extended ? 2u : 0u);       // zero byte and attempt, extended form only", "        0u;"),
+ ('txt: size check still counts a zero byte', TX, "        (extended ? 2u : 0u);       // zero byte and attempt, extended form only", "        (extended ? 2u : 1u);"),
+]
+
 TESTS = ['test_pipeline', 'test_routing', 'test_payload_multipart', 'test_payload_control', 'test_payload_keepalive',
-         'test_backend_failure']
+         'test_backend_failure', 'test_payload_txt_msg', 'test_payload_grp']
 BACKEND_ARGS = ['-DMESHY_MESHCORE_CRYPTO_BACKEND=OPENSSL']
 EQUIVALENT = {'drr: no self_pk null guard'}
 

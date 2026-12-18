@@ -108,8 +108,23 @@ def test_decode_hex_no_plaintext(cli_env, tmp_path, synth_pack, secrets_and_keys
                 walk(v)
     for r in jsonl(tmp_path / "a.jsonl"):
         walk(r)
-    texts = {t for t in texts if len(t) >= 4}
-    assert texts, "the pack should contain decryptable text messages"
+    # A text that is also a word of the output's own vocabulary cannot be
+    # looked for by substring: the v1.2 pack has a command text "status",
+    # and every record has a "decode_status" field.
+    keys = set()
+
+    def walk_keys(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                keys.add(k)
+                walk_keys(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk_keys(v)
+    for r in jsonl(tmp_path / "a.jsonl"):
+        walk_keys(r)
+    texts = {t for t in texts if len(t) >= 4 and not any(t in k for k in keys)}
+    assert len(texts) >= 5, "the pack should contain decryptable text messages"
     assert any(t in out1 for t in texts)               # shown without the flag
     rc, out2, err2 = run(["decode-hex", "--file", "f.txt", "--keys", kf, "--jsonl", "b.jsonl",
                           "--vectors", "b.vec", "--no-plaintext"], cli_env, tmp_path)

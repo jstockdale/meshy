@@ -910,6 +910,104 @@ vectors pass.** What ran and what it showed is in
   rule that a failed send leaves a session unchanged, and no fuzzing of
   its beacon, session or group paths. These are in the roadmap.
 
+## Where a MeshCore text ends, and specification v1.2.1 (2026-12-18, after 1.0.1)
+
+The questions from the first round went to the specification's author and
+came back answered the same day, in three sets, and with them version 1.2
+of the specification, a new vector pack and reference, and then an errata,
+v1.2.1. All of it is in `docs/meshcore/CORRECTIONS.md` under "Rounds 6 and
+7", "Specification v1.2 and its pack" and "The v1.2.1 errata". One ruling
+is implemented; the v1.2.1 pack is in the tree; the rest is recorded as
+not landed.
+
+### What changed
+
+A MeshCore text now ends at the first zero byte or at the end of the
+plaintext, and the encoder writes no zero byte after it for attempt 0 to
+3. `decode_txt_msg_plaintext` used to refuse a plaintext with no zero
+byte; `encode_txt_msg_plaintext` used to write one always. On the air one
+case differs: a text that fills its last block goes out in that block, 16
+bytes shorter than before, as stock devices send it.
+
+The author's synthetic pack, reference and validator replace the v1.0
+ones in `tests/meshcore/vectors/`, as received: v1.2 first, and within the
+hour its errata, v1.2.1, twice reissued. The tests read 45 packet vectors where they read
+29.
+
+429 of 429 vectors on the Meshtastic-compatible side, which is untouched.
+
+### Decisions made in this pass
+
+1. **The go-ahead for the text change was the owner's "continue".** It had
+   been put to the owner twice as a question, with the author's statement
+   that it is safe to make now. It changes bytes on the air in the one
+   case above.
+2. **The change was made from the ruling, hours before the author's
+   vectors for it existed.** Expected values came from our cross-check
+   pack, which took the old reference's plaintext and removed the zero
+   byte. When the v1.2 pack arrived, the library matched every one of its
+   12 text vectors byte for byte before any test was touched, and the new
+   reference built exactly our derived plaintexts. The derivation was then
+   removed: the text vectors are the reference's own bytes again.
+3. **A rule of ours stayed in the cross-check pack for two vectors, for
+   about an hour.** The v1.2 reference still wrote a zero byte after a
+   channel text, against section 11.8 of v1.2 and against what stock
+   devices send, and the author's pack had no channel text that fills its
+   block to show it. Ours had two, built without the byte. Reported to the
+   author, who fixed the reference and added exactly those two shapes to
+   the pack; ours were then removed, and nothing in the cross-check pack
+   is derived by a rule of ours.
+4. **The old form of a text is still tested although no pack has it.**
+   The v1.0 pack's frames carried the zero byte; v1.2's do not. A receiver
+   must read both, so the test builds the old form from every pack vector
+   by adding the byte.
+5. **New vectors for things the library does not do are checked as far as
+   it goes, and the test output names the rest.** The 6-byte ACK is read
+   and not built. The anonymous sub-type requests are opened and their
+   layout checked on the bytes; there is no decoder, and what the login
+   decoder makes of one today is pinned. Text type 3 passes through the
+   codec by number. Each of those, and the single dedup ring, alters what
+   this side sends or accepts or its API, and waits for its own yes.
+6. **The device tests' node keeps a form v1.2 rules out, for now.** It
+   still takes a direct frame whose last hop is its own hash. The pack no
+   longer has such a frame, so its test builds one and says the behaviour
+   is pinned, not endorsed. Changing the node changes what the
+   conversation firmware accepts, which is the owner's call.
+7. **The seven odd-length frames of 2026-12-08 are damaged copies of
+   ordinary frames.** Comparing each with its neighbours showed it; the
+   record of 2026-12-09 looked at each alone and drew a question from
+   them that the bytes answer. The correction is appended to that record
+   and the old text is left as it was written.
+8. **A file from the author was not taken.** The owner's file-checking
+   desk found two function names from the MeshCore source in the author's
+   answers to our third note. The file was not fetched; the owner has
+   asked for a copy without them. The two names, seen in the desk's
+   message, are recorded in the outside-sources table as seen and unused.
+9. **The mutation check now runs the text tests.** Seven entries on where
+   a text ends would otherwise have had nothing to catch them.
+
+### Not done
+
+- The 6-byte ACK on send, a decoder for the anonymous sub-types, text
+  type 3 by name, the test node's direct form, and the single dedup ring.
+- `decode_ack_lenient` reports the fifth byte of a 6-byte ACK as a
+  keep-alive count; by v1.2 that byte is reserved and means nothing.
+- The ring key of an ACK inside a MULTIPART (v1.2.1 section 7.2) is not
+  computed by the library; the tests check the pack's values against the
+  formula by hand.
+- v1.2.1 has a receiver drop a channel text whose type is not 0. The codec
+  reads any type.
+- A relay built on the library forwards a frame whose path length does not
+  line up with its length; the author says a relay may refuse it. And a
+  caller must not hand the library a frame whose LoRa header declared no
+  CRC, which stock nodes drop.
+- The transmit test for the dedup ring: three made-up flood ACK frames
+  past a stock repeater. It needs a radio that can send raw frames and the
+  owner's yes for the test.
+- The receive firmware does not yet record whether a frame's LoRa header
+  declared a CRC.
+- `mc-inspect` still shows an anonymous sub-type request as a login.
+
 ## The MeshCore side against stock devices, first round (2026-12-16, after 1.0.1)
 
 A helper ran Part 1 of
@@ -924,7 +1022,8 @@ for byte. The library did not change. 429 of 429 vectors.
 
 ### Decisions made in this pass
 
-1. **The decoder still refuses a text with no terminator.** The devices
+1. **The decoder still refuses a text with no terminator.** (Until
+   2026-12-18: see "Where a MeshCore text ends" below.) The devices
    send one whenever header and text fill the last block, and show and
    acknowledge one when they receive it; the specification author's
    reference reads one too. The specification's text says the terminator
