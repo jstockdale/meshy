@@ -159,7 +159,15 @@ meshcore-mutation:
 # specification author's synthetic pack: frames from the pack go in, and the
 # frames the node builds are compared with the pack's. It needs a crypto
 # library with Ed25519, so it is built on OpenSSL.
+#
+# Before it, the other piece of code the firmware shares with the desktop:
+# what its receive loops make of a reception (tests/device/common/
+# rx_header_crc.h). That one needs no library at all.
 device-node:
+	@mkdir -p tests/build && \
+	    $(CXX) $(CXXFLAGS) -I tests/device/common tests/device/common/test_rx_header_crc.cpp \
+	        -o tests/build/test_rx_header_crc && \
+	    tests/build/test_rx_header_crc
 	@if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $(CXX) -x c++ -fsyntax-only - 2>/dev/null; then \
 	    mkdir -p tests/build && \
 	    $(CXX) $(CXXFLAGS) -DMESHY_MESHCORE_CRYPTO_USE_OPENSSL $(INCLUDES) -I tests/device/common \

@@ -985,6 +985,16 @@ hour its errata, v1.2.1, twice reissued. The tests read 45 packet vectors where 
    message, are recorded in the outside-sources table as seen and unused.
 9. **The mutation check now runs the text tests.** Seven entries on where
    a text ends would otherwise have had nothing to catch them.
+10. **The receive firmware refuses a MeshCore frame whose LoRa header
+    declared no CRC, and only records one on the other protocols'
+    settings.** The refusal is the author's ruling R8.5a about stock nodes.
+    For Meshtastic and Kestrel nobody has given us such a rule, so there
+    the frame is handed on as before with a line saying what it was. The
+    register that holds the header's CRC setting (0x076B, bit 4) is not in
+    the SX1262 data sheet; its address and bit come from the radio vendor's
+    own driver, read for those two facts and nothing else. Because no
+    board has shown it yet, the refusal has a key that turns it off without
+    a reflash. This changes nothing that is sent.
 
 ### Not done
 
@@ -1004,8 +1014,10 @@ hour its errata, v1.2.1, twice reissued. The tests read 45 packet vectors where 
 - The transmit test for the dedup ring: three made-up flood ACK frames
   past a stock repeater. It needs a radio that can send raw frames and the
   owner's yes for the test.
-- The receive firmware does not yet record whether a frame's LoRa header
-  declared a CRC.
+- The receive firmware now reads whether a frame's LoRa header declared a
+  CRC, and on a MeshCore setting refuses a frame that did not (see the
+  decision below). It has been compiled and tested on the desktop, and has
+  not run on a board.
 - `mc-inspect` still shows an anonymous sub-type request as a login.
 
 ## The MeshCore side against stock devices, first round (2026-12-16, after 1.0.1)

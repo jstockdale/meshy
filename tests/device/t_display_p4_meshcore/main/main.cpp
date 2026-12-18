@@ -21,7 +21,9 @@
 //   {...}     a frame with a good CRC: sequence number, time, length, RSSI,
 //             SNR, radio settings, and the bytes as raw_frame_hex
 //   # MC      what meshy::identify and meshy::meshcore::decode_frame said
-//   # ERR     a frame the radio rejected (header or CRC error)
+//   # ERR     a frame the radio rejected (header or CRC error), or one whose
+//             LoRa header declared no CRC (no_crc, with its bytes); key h
+//             turns that refusal off, and such a frame then gets # NOCRC
 //   # STAT    counters, every 30 s
 //   # KAT     known-answer checks of the crypto backend, once at boot
 //
@@ -55,6 +57,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+// What a reception is taken for, and whether its LoRa header declared a CRC
+// (tests/device/common).
+#include "rx_header_crc.h"
 
 namespace {
 
@@ -544,6 +550,11 @@ extern "C" void app_main(void) {
     std::printf(", i/e antenna, n noise floor, w watchdog off/on, r restart rx\n");
 
     uint32_t seq = 0, ok_frames = 0, crc_err = 0, hdr_err = 0, well_formed = 0, malformed = 0, ambiguous = 0, last_stat = nowMs();
+    // A frame whose LoRa header declared no CRC reaches us looking like a good
+    // one. It is refused, as a stock node refuses it (rx_header_crc.h); key
+    // `h` turns that off and leaves the record.
+    uint32_t no_crc = 0;
+    bool     require_header_crc = true;
     uint32_t adv_valid = 0, adv_not_valid = 0, grp_pub_ok = 0, grp_pub_fail = 0;
     for (;;) {
         int ch = std::fgetc(stdin);
@@ -553,6 +564,9 @@ extern "C" void app_main(void) {
             std::printf("# WATCHDOG %s\n", g_watch.on ? "on" : "off");
         } else if (ch == 'r') {
             restartReceive("key", rssiInst(), true);
+        } else if (ch == 'h') {
+            require_header_crc = !require_header_crc;
+            std::printf("# HEADER_CRC %s\n", require_header_crc ? "required" : "recorded_only");
         } else if (ch == 'n') {
             float lo = 0, hi = -200, sum = 0;
             int got = 0;
@@ -582,17 +596,37 @@ extern "C" void app_main(void) {
             spi_ok = spi_ok && xfer(pt, pr, 5);
             float rssi = -0.5f * pr[2], snr = 0.25f * (int8_t)pr[3];
             bool crc_bad = (irq & 0x0040) != 0, hdr_bad = (irq & 0x0020) != 0;
-            if (spi_ok && !hdr_bad) spi_ok = readBuffer(start, g_frame, len);
+            // The CRC setting the radio read from this frame's header. With a
+            // header error there was no header to read it from. A register read
+            // that fails is an SPI failure like any other on this reception.
+            uint8_t hdr_crc_reg = 0;
+            bool    hdr_crc = false;
+            if (spi_ok && !hdr_bad) {
+                const bool reg_ok = readReg(meshy_device::kRegRxHeaderCrc, &hdr_crc_reg, 1);
+                hdr_crc = meshy_device::headerDeclaredCrc(reg_ok, hdr_crc_reg);
+                spi_ok  = reg_ok && readBuffer(start, g_frame, len);
+            }
             clearIrq(irq);
             uint32_t t_ms = nowMs();
+            const meshy_device::RxVerdict verdict = meshy_device::rxVerdict(irq, hdr_crc, require_header_crc);
+            if (spi_ok && !hdr_bad && !crc_bad && !hdr_crc) ++no_crc;
             if (!spi_ok) {
                 std::printf("# SPI_ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x spi_read_failed\n", seq, t_ms, irq);
-            } else if (hdr_bad || crc_bad) {
-                if (hdr_bad) ++hdr_err; else ++crc_err;
+            } else if (verdict == meshy_device::RxVerdict::NoCrc) {
+                // Refused, and printed with its bytes: a frame nothing checked is
+                // not handed to a decoder, and is still worth looking at.
+                std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f hdr_crc_reg=0x%02x hex=", seq, t_ms, irq,
+                            meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr, hdr_crc_reg);
+                printHex(g_frame, len);
+                std::printf("\n");
+            } else if (verdict != meshy_device::RxVerdict::Ok) {
+                if (verdict == meshy_device::RxVerdict::HeaderError) ++hdr_err; else ++crc_err;
                 std::printf("# ERR n=%" PRIu32 " t=%" PRIu32 " irq=0x%04x %s len=%u rssi=%.1f snr=%.2f\n", seq, t_ms, irq,
-                            hdr_bad ? "header_error" : "crc_error", len, (double)rssi, (double)snr);
+                            meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr);
             } else {
                 ++ok_frames;
+                // Handed on although its header declared no CRC: the refusal is off.
+                if (!hdr_crc) std::printf("# NOCRC n=%" PRIu32 " hdr_crc_reg=0x%02x\n", seq, hdr_crc_reg);
                 std::printf("{\"n\":%" PRIu32 ",\"t_ms\":%" PRIu32 ",\"len\":%u,\"rssi_dbm\":%.1f,\"snr_db\":%.2f,\"preset\":\"%s\",\"freq_hz\":%" PRIu32
                             ",\"bw_hz\":%" PRIu32 ",\"sf\":%u,\"raw_frame_hex\":\"", seq, t_ms, len, (double)rssi, (double)snr, tuning->name,
                             tuning->freq_hz, tuning->bw_hz, tuning->sf);
@@ -676,11 +710,11 @@ extern "C" void app_main(void) {
         watchReceiver(*tuning, irq);
         if (nowMs() - last_stat >= 30000) {
             last_stat = nowMs();
-            std::printf("# STAT t=%" PRIu32 " preset=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " well_formed=%" PRIu32 " malformed=%" PRIu32
+            std::printf("# STAT t=%" PRIu32 " preset=%s ok=%" PRIu32 " crc_err=%" PRIu32 " hdr_err=%" PRIu32 " no_crc=%" PRIu32 " header_crc=%s well_formed=%" PRIu32 " malformed=%" PRIu32
                         " ambiguous_by_bytes=%" PRIu32 " rssi_inst=%.1f status=0x%02x floor=%.1f watchdog=%s restarts_floor=%" PRIu32
                         " restarts_preamble=%" PRIu32 " deaf_ms=%" PRIu32 " adverts_valid=%" PRIu32 " adverts_not_valid=%" PRIu32
                         " grp_pub_ok=%" PRIu32 " grp_pub_fail=%" PRIu32 "\n", last_stat, tuning->name, ok_frames, crc_err, hdr_err,
-                        well_formed, malformed, ambiguous, (double)rssiInst(), getStatus(), (double)g_watch.baseline,
+                        no_crc, require_header_crc ? "required" : "recorded_only", well_formed, malformed, ambiguous, (double)rssiInst(), getStatus(), (double)g_watch.baseline,
                         g_watch.on ? "on" : "off", g_watch.restarts_floor, g_watch.restarts_preamble, g_watch.deaf_ms,
                         adv_valid, adv_not_valid, grp_pub_ok, grp_pub_fail);
         }

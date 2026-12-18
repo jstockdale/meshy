@@ -31,6 +31,7 @@ rx = {}        # n -> dict
 mesh = {}      # n -> dict
 app = {}       # n -> line
 errs = []
+nocrc = set()  # n of each frame whose LoRa header declared no CRC
 noise = []
 stats = []
 for l in dev:
@@ -40,8 +41,11 @@ for l in dev:
         d = kv(l); mesh[int(d["n"])] = d
     elif l.startswith("APP "):
         app[int(kv(l)["n"])] = l
-    elif l.startswith("ERR "):
+    # The T3-S3 firmware prints these two with "# " in front.
+    elif l.startswith(("ERR ", "# ERR ")):
         errs.append(l)
+    elif l.startswith(("NOCRC ", "# NOCRC ")):
+        nocrc.add(int(kv(l)["n"]))
     elif l.startswith("NOISE "):
         noise.append(kv(l))
     elif l.startswith("STAT "):
@@ -64,8 +68,15 @@ for l in host:
 print(f"== capture: {dev_path}")
 dur_ms = max((int(d["t"]) for d in rx.values()), default=0)
 crc_errors = sum(1 for e in errs if " crc_error " in e)
-print(f"frames with good CRC: {len(rx)}   CRC errors: {crc_errors}   "
-      f"header errors: {len(errs) - crc_errors}   span: {dur_ms/1000:.0f} s")
+header_errors = sum(1 for e in errs if " header_error " in e)
+print(f"frames with no CRC error: {len(rx)}   CRC errors: {crc_errors}   "
+      f"header errors: {header_errors}   span: {dur_ms/1000:.0f} s")
+# A frame whose LoRa header declared no CRC is among the frames above: the
+# radio raised no error for it because nothing was checked.
+print(f"of those frames, LoRa header declared no CRC: {len(nocrc)}"
+      + (f"   (n = {', '.join(str(n) for n in sorted(nocrc)[:20])})" if nocrc else ""))
+if len(errs) != crc_errors + header_errors:
+    print(f"ERR lines of another kind: {len(errs) - crc_errors - header_errors}")
 if noise:
     print("noise floor (rssi_inst avg, dBm):", ", ".join(n.get("avg", "?") for n in noise))
 print(f"lines the serial link corrupted (skipped by the replay): {len(bad)}")

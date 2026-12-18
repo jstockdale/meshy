@@ -48,6 +48,11 @@ transmit is compiled out. Console keys: `m`, `l`, `s` switch to the
 MediumFast, LongFast or ShortFast default channel; `i` and `e` select the
 internal or external antenna; `n` prints the noise floor.
 
+A frame whose LoRa header declared no CRC arrives looking like one whose
+CRC was good, although nothing checked it. Such a frame gets a `NOCRC`
+line before its `RX` line and is counted in `STAT` as `no_crc`; it is
+handed on as before (`common/rx_header_crc.h`, under [`common/`](#common)).
+
 To check a capture against the desktop build:
 
 ```sh
@@ -114,6 +119,15 @@ five seconds after boot. `i` and `e` select the antenna, `n` prints the noise
 floor. A frequency outside 863–870 and 902–928 MHz, or a bandwidth other
 than 62.5, 125, 250 or 500 kHz, is refused and the radio stays where it was.
 
+A frame whose LoRa header declared no CRC is refused, as a stock MeshCore
+node refuses it: nothing checked its payload. It is printed as a `# ERR`
+line with the word `no_crc` and its bytes, and counted in `# STAT` as
+`no_crc`. Key `h` turns the refusal off and on; with it off such a frame
+gets a `# NOCRC` line and is then printed like any other. The `# STAT`
+line says which it is (`header_crc=required` or `recorded_only`). See
+[`common/`](#common) for where this comes from and what has not yet been
+seen on a board.
+
 Every console line begins with `# ` except the one line per frame with a
 good CRC, which is JSON. That makes a capture readable by the desktop tool
 in `tools/meshcore`:
@@ -170,7 +184,10 @@ SF9; receive only, nothing here sends a Kestrel frame), `n` the noise
 floor and the radio's interrupt flags, `w` the receiver watchdog off and
 on, `r` start reception again, `g` the radio's regulator between DC-DC
 and LDO, `x` whether every restart of the receiver is logged or only the
-first five.
+first five, `h` whether a frame whose LoRa header declared no CRC is
+refused on a MeshCore tuning (the start-up choice) or only recorded. On
+the Meshtastic and Kestrel tunings such a frame is always only recorded:
+a `# NOCRC` line before it, and `no_crc` in the `# STAT` line.
 
 On a MeshCore tuning the output is the sniffer's (a JSON line per frame,
 `#` lines otherwise), with two more lines where they apply. `# ADV` gives
@@ -367,11 +384,17 @@ sent message was waiting for), `channel`, `response`. Text is printed
 here, unlike everywhere else in this firmware: these are the test's own
 messages, on a frequency no network uses.
 
-The two `:o route` forms that send direct exist because the specification
-and its author's vectors differ on whether a direct frame's path ends with
-the destination's own hash. The node takes both on receive and floods
-unless told otherwise; which form a real device uses is one of the things
-the test is for.
+The two `:o route` forms that send direct date from when the specification
+and its author's vectors differed on whether a direct frame's path ends
+with the destination's own hash. The author has since ruled (2026-12-18,
+R6.Q5 in [CORRECTIONS.md](../../docs/meshcore/CORRECTIONS.md)) that the
+path holds relays only and the destination is found by its hash in the
+payload, and the v1.2 pack's direct vectors are built that way. So `:o
+route relays` is the form the specification describes. `:o route dest`,
+and the node's taking of that form on receive, are still there, pinned in
+the desktop test as taken and not endorsed, until the owner decides
+whether they go; do not use `:o route dest` against a real device unless
+that form is what the run is about. The node floods unless told otherwise.
 
 This transmits. Agree each run beforehand, use a build directory of its own
 (`-B`), and flash the default build afterwards.
@@ -393,6 +416,23 @@ the specification author's synthetic pack (`make device-node`, part of
 compared with the pack's byte for byte where the pack has the same frame,
 and two nodes hold a conversation through a relay played by the library's
 forwarding functions.
+
+`common/rx_header_crc.h` is what the three receive loops make of a
+reception: a header error, a CRC error, a frame whose LoRa header declared
+no CRC, or a frame to hand on. An SX1262 in explicit-header mode goes by
+what the received header says, so a frame that declares no CRC is
+delivered with no error flag and nothing checked. The MeshCore
+specification's author has ruled that a stock node refuses such a frame
+(R8.5a in [CORRECTIONS.md](../../docs/meshcore/CORRECTIONS.md)), and on a
+MeshCore setting the firmware now does the same. The radio keeps the
+header's CRC setting in a register its data sheet does not list; the
+address and the bit are the ones the radio vendor's own driver reads, as
+the file says. `common/test_rx_header_crc.cpp` runs every combination of
+flags, header and switch on the desktop, also under `make device-node`.
+**It has been compiled and has not yet run on a board.** On its first run,
+frames from a device known to send a CRC must come through with `no_crc`
+staying at 0; if they do not, key `h` puts the receiver back as it was and
+the register is the thing to look at.
 
 ## `tools/`
 

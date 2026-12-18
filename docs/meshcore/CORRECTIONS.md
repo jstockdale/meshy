@@ -412,12 +412,16 @@ byte without the path? At the project owner's decision that note carried
 the seven frames and the four copies of allowed length, as hex. They are
 other people's traffic and are not in this repository.
 
-Two things follow for this side, neither done yet. A relay built on this
-library must not forward a frame its radio reported with a CRC error; the
-library sees bytes and cannot know, so that is the caller's to hold to.
-And the receive firmware under `tests/device/` should record whether a
-frame's LoRa header declared a CRC, so that the next such frame can be
-placed on one side of the last hop or the other.
+Two things follow for this side. A relay built on this library must not
+forward a frame its radio reported with a CRC error; the library sees
+bytes and cannot know, so that is the caller's to hold to. And the receive
+firmware under `tests/device/` should record whether a frame's LoRa header
+declared a CRC, so that the next such frame can be placed on one side of
+the last hop or the other. The second is done since 2026-12-18
+(`tests/device/common/rx_header_crc.h`): the firmware reads the header's
+CRC setting, refuses a frame without one on a MeshCore setting as R8.5a
+says a stock node does, and prints it with its bytes. It has not yet run
+on a board.
 
 ### A group text with no terminator, and how a direct frame names its destination (2026-12-15)
 
