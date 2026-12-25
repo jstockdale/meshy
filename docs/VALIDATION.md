@@ -11,9 +11,12 @@ The harnesses that produced these results are in
 [tests/device](../tests/device/README.md). Nothing here is a claim about
 hardware or conditions other than the ones listed.
 
-There are six entries, newest first: [stock MeshCore devices on a bench,
-2026-12-16](#stock-meshcore-devices-on-a-bench-2026-12-16), which is the
-first with traffic between devices whose keys we hold, [three sides on the
+There are seven entries, newest first: the [bench session of
+2026-12-19](#bench-session-2026-12-19), which is the first run of the
+conversation firmware and of the header CRC read, [stock MeshCore devices
+on a bench, 2026-12-16](#stock-meshcore-devices-on-a-bench-2026-12-16),
+which is the first with traffic between devices whose keys we hold, [three
+sides on the
 T3-S3, 2026-12-09](#three-sides-on-the-t3-s3-2026-12-09), which is the first for
 the Kestrel side, the [SDR and T3-S3 checks of
 2026-12-08](#sdr-and-t3-s3-checks-2026-12-08), which are the first for the
@@ -21,6 +24,108 @@ MeshCore side and the first on an ESP32-S3, the [run after the security
 review](#run-after-the-security-review-2026-12-07), the [re-test after the
 fixes](#re-test-after-the-fixes-2026-11-30) and the original [run of
 2026-11-30](#run-of-2026-11-30) that found the defects.
+
+## Bench session, 2026-12-19
+
+The first run on hardware of two things written since the last entry: the
+receive loops' reading of whether a frame's LoRa header declared a CRC, and
+the conversation firmware. A helper lent the T3-S3 and the RTL-SDR for the
+day, and the owner approved flashing and transmitting for this session. The
+stock MeshCore devices of the 2026-12-16 entry were not on the bench, so
+**nothing here is an exchange with another implementation**: every frame
+of ours that was sent was received by the SDR, not by a MeshCore device.
+
+### What was run
+
+| | |
+|---|---|
+| Tree | `bb1a033` on a desktop and in the firmware, plus one line not yet committed at the time: the receive-only Kestrel tuning `K` of `tests/device/t3_s3_radio` |
+| Board | LilyGO T3-S3 (ESP32-S3, SX1262), three builds of `tests/device/t3_s3_radio` in turn: receive-only, with the test transmitter, and the conversation build. No warnings in any. Its flash was read out first, to be written back at the end |
+| Second receiver | RTL-SDR Blog V4 with `meshy-meshcore-sdr`, `mc-inspect` built from this tree on OpenSSL, and the specification author's reference parser as cross-check. `doctor` clean, loopback self-test 6 of 6 |
+| Start-up checks on the board | 12 of 12 MeshCore known-answer checks and 18 of 18 Kestrel ones, on every start |
+| Transmitting | Only on 921.000 MHz, 62.5 kHz, SF7, 4/5, at -9 dBm, through the firmware's test transmitter. Each run was announced beforehand where the bench is coordinated |
+
+### Results
+
+| Check | Result |
+|---|---|
+| **Header CRC read, Kestrel frames** | Two listens of 6.5 and 19.5 minutes on 917.250 MHz, 500 kHz, SF9: 10 frames with a good CRC, no CRC error, no header error. **All 10 were read as declaring a CRC** (`no_crc` 0), which is what a Kestrel node sends. All 10 are identity beacons and all 10 verify on the board. Of the nine in the second listen, three were first transmissions and six relayed copies; two are in the log of another node on the bench at the same second |
+| **Header CRC read, a live MeshCore network** | 14.5 minutes on 910.525 MHz, 62.5 kHz, SF7: 140 frames with a good CRC, 16 with a CRC error, 5 header errors. **All 140 were read as declaring a CRC**, and none was refused. All 140 are well formed; 8 ADVERTs, every signature valid on the board. RSSI -96 to -94 dBm, SNR -8.25 to -3 dB |
+| Header CRC read, the Meshtastic channel | 9.5 minutes on 913.125 MHz, 250 kHz, SF9: one frame with a good CRC, read as declaring one, parsed and decrypted; 6 CRC errors and 8 header errors. Too few to say anything about Meshtastic frames. On 2026-12-09 the same setting gave 21 frames in five minutes; why it was nearly silent today was not looked into |
+| A frame that declares no CRC | **Not seen.** Nothing on the bench sends one, so the refusal itself has run only in the desktop test. What the board has shown is the other half: 151 frames from three protocols' devices, known to carry a CRC, all reported as carrying one |
+| **The pack on the air** | The test transmitter sent the 45 frames of the specification author's v1.2.1 pack and three frames the library built, once each. 48 `tx_done`. The SDR received **48 of 48 byte for byte**; `mc-inspect` and the reference parser agree on all 48; 26 opened with the pack's test keys; the sync word read as 0x12 on all 48. On 2026-12-08 the older pack's 29 frames were sent the same way and one in 32 was lost on each run |
+| **The conversation build's first start** | Comes up as the pack's `carl`, named `meshy-test`; the public key it prints equals the pack's. Takes the clock from the host. Sent nothing until told to |
+| Its ADVERT and a channel message | Two frames, both received byte for byte. The ADVERT's signature verifies on the desktop; the channel message opens with the pack's test channel key and reads as typed. Both decoders agree on both |
+| Its direct messages | Seven, to the pack's `alice`: texts of 2, 10, 11, 12, 27 and 28 characters and a second attempt of one of them. All seven received byte for byte and opened with `alice`'s test key; each text reads as typed and the second attempt reads as attempt 1. The frames are 22, 22, 22, 38, 38 and 54 bytes: the 11-character text fills its block and the 12-character one starts the next, which is the text ending of specification v1.2.1 |
+| The ACK it expects | For each of the seven the board printed the ACK it will wait for. `mc-inspect` computes the same value from the received frame, 7 of 7. That is the firmware and the desktop agreeing with each other; the reference parser prints no ACK, and no device answered |
+| Its logins | One as to a repeater and one as to a room server, to the pack's `relay`: both received byte for byte and opened; the password reads as typed in each layout |
+| Its empty PATH return | Refused by the node and not sent, as written: it goes along a path learned from a frame the peer sent, and no peer had sent one |
+
+In all, 107 frames were transmitted: the 59 above, and 48 in a first
+attempt at the pack run that nothing recorded. The SDR tool had failed to
+start for want of a setting, and the board was keyed without that being
+checked. The run was repeated with the listener confirmed recording; the
+later runs check it before the first frame.
+
+### Receiver restarts
+
+The watchdog's counts, since they are what a quiet capture has to be read
+against. On the Kestrel setting, 3 restarts in 19.5 minutes and 0.6 s
+counted deaf; two of them when the channel rose to -67 dBm with nothing
+decodable, about five minutes apart, from a transmitter near the bench
+that is not on that setting and was not identified. On the MeshCore
+setting, 89 in 14.5 minutes (23 for a raised floor, 66 for a preamble with
+no frame after it) and 6.9 s deaf. On the Meshtastic channel, 73 in 9.5
+minutes, 71 of them a preamble with no frame, 0.6 s deaf.
+
+The SDR listened beside the board on the MeshCore network's setting and
+heard nothing, not a preamble. The frames arrived at the board at -95 dBm
+and an SNR below -3 dB, and the dongle, at the gain used for the bench
+transmitter, is the less sensitive of the two. So that listen has one
+receiver, not two.
+
+### One thing found
+
+The Kestrel nodes on the bench were not where the firmware listened. Key
+`k` is the profile in the Kestrel side's `radio.h`: 906.875 MHz, 250 kHz,
+preamble 8. Two listens there, 5 and 2.5 minutes, heard nothing. The
+nodes send on the US profile the specification now gives for use over the
+air (RFC-0004 section 4.1 and RFC-0002 section 1.1, read at commit
+`9d11ef6b0bba` of its repository): channel 29 of a 500 kHz grid,
+917.250 MHz, SF9, preamble 16. The firmware got a second receive-only
+tuning, `K`, for it. The constants in `radio.h` are public API and were
+not changed; whether they should follow the specification is the owner's
+decision.
+
+### The display
+
+Added the same evening, after the board's dark screen was taken at the
+bench for a dead board: the firmware now shows on the T3-S3's display
+which build it is, the tuning, and counts (`tests/device/common/
+status_screen.h`). The receive-only build with it was flashed. On the
+board the display answered at its I2C address and took its start-up
+commands, the start-up checks passed as before (12 of 12 and 18 of 18),
+and the receiver came up. The session that wrote it cannot see the panel.
+Word came from the bench later that evening, at second hand: a close-up
+photograph taken there was described in the project's channel as showing
+the five lines the right way up and legible at the start-up brightness
+(`MESHY RX ONLY`, `KS-US915-500K`, `917.250 500 SF9`, `RX 0 ERR 0`,
+`NOCRC 0`), with no turn of the picture needed. Whether a lit display
+beside the receiver costs it anything was not measured.
+
+### Not done
+
+- Anything with a stock MeshCore device: receiving its frames on the test
+  tuning, a message each way with its acknowledgement, the channel each
+  way, a repeater in between, a login that is answered. Parts 2 and 3 of
+  [docs/meshcore/DEVICE-VALIDATION.md](meshcore/DEVICE-VALIDATION.md)
+  still stand as written.
+- A frame whose header declares no CRC, on a board.
+- The T-Display-P4 firmware with the same header CRC read was built and
+  not flashed.
+
+No capture, recording or keys file from this session is in the
+repository.
 
 ## Stock MeshCore devices on a bench, 2026-12-16
 

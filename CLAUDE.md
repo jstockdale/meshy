@@ -144,11 +144,12 @@ with a message where cmake is not installed), `make openssl-check` (the
 same vectors with OpenSSL in place of mbedtls, the two libraries compared
 with each other, and the mutations of the OpenSSL branches; skipped with
 a message where OpenSSL's headers are not installed), `make
-meshcore-check`, `make kestrel-check` and `make device-node` (two pieces
+meshcore-check`, `make kestrel-check` and `make device-node` (three pieces
 of code the device firmware shares with the desktop: what its receive
-loops make of a reception, and the small MeshCore node the conversation
-firmware runs, against the specification author's pack; the node is
-skipped with a message without OpenSSL).
+loops make of a reception, what the T3-S3 firmware shows on its display,
+and the small MeshCore node the conversation firmware runs, against the
+specification author's pack; the node is skipped with a message without
+OpenSSL).
 
 The MeshCore side has its own tests under `tests/meshcore/`, built with
 CMake:

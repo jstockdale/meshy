@@ -18,10 +18,14 @@
 // docs/meshcore/CORRECTIONS.md) that a stock node hands a frame to its mesh
 // logic only if the radio reported no error and the header declared a CRC.
 // On a MeshCore setting the receive loops hold to the same rule, and print
-// the frame they refuse with its bytes, so that it is still evidence. On
-// the other protocols' settings no such rule has been given to us, so
-// there the frame is handed on as before and a line records that its
-// header declared no CRC.
+// the frame they refuse with its bytes, so that it is still evidence.
+//
+// For the other two protocols no rule for the receiver is written down.
+// Kestrel's RFC-0002 section 1.1 has a frame sent with the CRC on, as the
+// Kestrel side's radio.h has it, and says nothing of what a receiver does
+// with a frame that arrives without one; for Meshtastic nothing has been
+// given to us either way. On those settings the frame is handed on as
+// before and a line records that its header declared no CRC.
 //
 // How an SX126x tells: after a reception it holds the CRC setting it read
 // from the header in bit 4 of register 0x076B. The data sheet does not
@@ -31,10 +35,13 @@
 // documentation adds that the value means something only in explicit-header
 // mode. Nothing but the address and the bit position is taken from there.
 //
-// This has not yet been seen on a board. Each firmware that refuses
-// therefore has a key that turns the refusal off, leaving the record: if a
-// radio does not keep the register as its vendor's driver expects, the
-// receiver is one key press from working as it did before.
+// On a board (T3-S3, 2026-12-19, docs/VALIDATION.md) 151 frames from
+// devices of all three protocols, which send a CRC, were all read as
+// declaring one. A frame that declares none has not been seen there:
+// nothing on the bench sends one. Each firmware that refuses therefore
+// keeps a key that turns the refusal off, leaving the record: if a radio
+// does not keep the register as its vendor's driver expects, the receiver
+// is one key press from working as it did before.
 //
 // It is test code, not library API, and it has no dependencies, so that the
 // firmware and a desktop test (test_rx_header_crc.cpp) share it.
