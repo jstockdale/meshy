@@ -160,14 +160,18 @@ meshcore-mutation:
 # frames the node builds are compared with the pack's. It needs a crypto
 # library with Ed25519, so it is built on OpenSSL.
 #
-# Before it, the other piece of code the firmware shares with the desktop:
-# what its receive loops make of a reception (tests/device/common/
-# rx_header_crc.h). That one needs no library at all.
+# Before it, the other two pieces of code the firmware shares with the
+# desktop: what its receive loops make of a reception (tests/device/common/
+# rx_header_crc.h), and what the T3-S3 firmware draws on the board's display
+# (status_screen.h). Those need no library at all.
 device-node:
 	@mkdir -p tests/build && \
 	    $(CXX) $(CXXFLAGS) -I tests/device/common tests/device/common/test_rx_header_crc.cpp \
 	        -o tests/build/test_rx_header_crc && \
 	    tests/build/test_rx_header_crc
+	@$(CXX) $(CXXFLAGS) -I tests/device/common tests/device/common/test_status_screen.cpp \
+	        -o tests/build/test_status_screen && \
+	    tests/build/test_status_screen
 	@if printf '#include <openssl/evp.h>\nint main(){return 0;}\n' | $(CXX) -x c++ -fsyntax-only - 2>/dev/null; then \
 	    mkdir -p tests/build && \
 	    $(CXX) $(CXXFLAGS) -DMESHY_MESHCORE_CRYPTO_USE_OPENSSL $(INCLUDES) -I tests/device/common \

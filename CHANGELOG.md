@@ -200,7 +200,8 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   `tests/device/common/`, not library API, and `make device-node` (part
   of `make check`) runs the same code on the desktop against the
   specification author's pack. `tests/device/tools/converse.py` drives it.
-  Compiled; not yet run on a board.
+  Run on a T3-S3 with an SDR as listener (docs/VALIDATION.md, 2026-12-19);
+  not yet against a real device.
   [docs/meshcore/DEVICE-VALIDATION.md](docs/meshcore/DEVICE-VALIDATION.md)
   says what is needed from a helper with real devices, and what may and
   may not be sent to this project under the cleanroom rule.
@@ -213,7 +214,21 @@ changelog, [docs/meshcore/CHANGELOG.md](docs/meshcore/CHANGELOG.md).
   a line saying what it was. The rule is in
   `tests/device/common/rx_header_crc.h`, shared by the three receive
   loops and a desktop test under `make device-node`. Nothing that is
-  sent changes. Compiled; not yet run on a board.
+  sent changes. On a T3-S3, frames that carry a CRC are read as carrying
+  one (docs/VALIDATION.md, 2026-12-19); a frame that declares none has
+  not been seen on a board.
+- The T3-S3 firmware drives the board's display: which build is loaded,
+  with a build that can transmit marked by a lit bar, the tuning, and
+  counts of frames received and sent. Before this a board running it had a
+  dark screen. Keys `o` (off and on), `f` (turn the picture round) and
+  `d` (brightness). The
+  layout, font and controller commands are in
+  `tests/device/common/status_screen.h`, with a desktop test under `make
+  device-node`.
+- The T3-S3 firmware has a second receive-only Kestrel tuning, key `K`:
+  the US profile of the Kestrel RFCs for use over the air (917.250 MHz,
+  500 kHz, SF9, preamble 16). Key `k` stays the profile in the Kestrel
+  side's `radio.h`.
 - `make meshcore-check` (part of `make check`) and `make meshcore-mutation`;
   CI jobs `meshcore` and `meshcore-mutation`.
 

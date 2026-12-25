@@ -910,6 +910,70 @@ vectors pass.** What ran and what it showed is in
   rule that a failed send leaves a session unchanged, and no fuzzing of
   its beacon, session or group paths. These are in the roadmap.
 
+## Bench session (2026-12-19, after 1.0.1)
+
+The header CRC read and the conversation firmware ran on a T3-S3 for the
+first time, with an RTL-SDR as the second receiver. The results are in
+[docs/VALIDATION.md](docs/VALIDATION.md#bench-session-2026-12-19). The
+library did not change. No stock MeshCore device was on the bench, so the
+exchange with one is still to do.
+
+### Decisions made in this pass
+
+1. **The T3-S3 firmware has a second Kestrel tuning, key `K`, receive
+   only.** The Kestrel nodes on the bench send on the US profile the RFCs
+   now give for use over the air (917.250 MHz, 500 kHz, SF9, preamble 16),
+   not on the profile in the Kestrel side's `radio.h` (906.875 MHz,
+   250 kHz, preamble 8), which the RFCs now call a bench profile. The
+   firmware's table is test code, so it got the tuning. `radio.h` is
+   public API and was left alone: whether its constants follow the
+   specification is the owner's decision.
+2. **Decision 10 of the pass below said nobody had given us a CRC rule for
+   Kestrel. That was half right.** RFC-0002 section 1.1 has a Kestrel
+   frame sent with the CRC on, and `kLoRaCrcEnabled` already said so. What
+   it does not give is what a receiver does with a frame that arrives
+   without one. The firmware's behaviour on the Kestrel tunings is
+   unchanged (hand on, and mark); the comment in `rx_header_crc.h` and the
+   README now say which half is known. Refusing there too would be a
+   change to make with the owner.
+3. **The addressed frames of the conversation build were sent with no
+   device to receive them.** The stock devices were not on the bench. The
+   SDR tool holds the pack's test keys, so it can open what the node
+   sends to `alice` and `relay` and compare it with the reference parser.
+   That checks what the node builds, on the air; it checks nothing the
+   node does on receiving.
+4. **A transmit run now checks its listener first.** The first pack run
+   went out with the SDR tool not running. The runs after it keyed the
+   board only once the listener was seen running and recording. That
+   check was made by hand; neither `capture.py` nor `converse.py` makes
+   it.
+
+5. **The T3-S3 firmware drives the board's display.** The owner asked for
+   it from the bench the same evening: a board running the test firmware
+   had a dark screen, and was taken for a dead one. It now shows the
+   build, the tuning and moving counts, and a build that can transmit has
+   its first line on a lit bar. Choices made: the font is drawn for the
+   purpose, three dots by five and shown double, so that no font file
+   with a licence of its own comes into the tree; the display's commands
+   are from its controller's data sheet and its wiring from the board
+   maker's hardware page, both named in `status_screen.h`; the receive
+   loop sends at most one changed page of the display each time round,
+   so the radio waits about 4 ms at most on its account; and key `o`
+   turns the display off, because a lit panel and its bus beside a
+   receiver are a thing a test may want to rule out. Whether the display
+   costs the receiver anything was not measured. The panel's size (128
+   by 64) and which way up it sits are not on the maker's page; key `f`
+   turns the picture if it is the wrong way.
+
+### Not done, and why
+
+- Whether the display costs the receiver anything. That it reads well and
+  sits the right way up was reported from a bench photograph the same
+  evening (`docs/VALIDATION.md`), so keys `f` and `d` were not needed.
+- Everything that needs a stock MeshCore device, because none was there.
+- A frame that declares no CRC on a board, because nothing on the bench
+  sends one. The refusal is covered by the desktop test only.
+
 ## Where a MeshCore text ends, and specification v1.2.1 (2026-12-18, after 1.0.1)
 
 The questions from the first round went to the specification's author and

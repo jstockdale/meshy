@@ -84,6 +84,7 @@
 
 #include "bootloader_random.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_mac.h"
 #if MESHY_DEVICE_ALLOW_CONVERSE
@@ -117,6 +118,9 @@
 // (tests/device/common).
 #include "rx_header_crc.h"
 
+// What the board's display shows (tests/device/common).
+#include "status_screen.h"
+
 namespace {
 
 namespace mc = meshy::meshcore;
@@ -145,8 +149,13 @@ struct Tuning {
 // Meshtastic: the US default channels of two presets, filled in at start-up
 // from MeshSession::radioConfig().
 //
-// Kestrel: the radio profile RFC-0002 gives, as the Kestrel side's radio.h
-// has it. For listening only.
+// Kestrel: key k is the radio profile as the Kestrel side's radio.h has it,
+// which is the specification's narrow bench profile (906.875 MHz, 250 kHz).
+// Key K is the US profile RFC-0004 section 4.1 gives for use over the air:
+// channel 29 of its 500 kHz grid, 917.250 MHz, SF9, CR 4/5, with the
+// 16-symbol preamble of RFC-0002 section 1.1 (read on 2026-12-19 at commit
+// 9d11ef6b0bba of the specification's repository). The Kestrel boards on
+// the bench send on K. Both are for listening only.
 Tuning g_tunings[] = {
     { '1', "mc-offnet-921",   meshy::Protocol::MeshCore,   921000000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, true  },
     { '2', "mc-us-ca",        meshy::Protocol::MeshCore,   910525000u,  62500u,  7, 5, mc::kLoRaPreambleSymbols, mc::kLoRaSyncWord, false },
@@ -156,6 +165,7 @@ Tuning g_tunings[] = {
     { 'l', "mt-longfast",     meshy::Protocol::Meshtastic, 0, 0, 0, 0, 0, 0, false },
     { 'k', "ks-default",      meshy::Protocol::Kestrel,    ks::kDefaultFrequencyHz, ks::kDefaultBandwidthHz, ks::kDefaultSpreadingFactor,
                                                            ks::kDefaultCodingRate, ks::kLoRaPreambleSymbols, ks::kLoRaSyncWord, false },
+    { 'K', "ks-us915-500k",   meshy::Protocol::Kestrel,    917250000u, 500000u, 9, 5, 16, ks::kLoRaSyncWord, false },
 };
 constexpr int kTuningCount = sizeof(g_tunings) / sizeof(g_tunings[0]);
 
@@ -166,6 +176,156 @@ spi_device_handle_t g_spi = nullptr;
 
 uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 void sleepMs(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
+
+// ---------------- Status screen ----------------
+// The board's display says which firmware this is, whether it is a build
+// that can transmit, what it is tuned to, and how many frames have come in,
+// so that a board running this does not look dead to someone who did not
+// flash it. What is shown, and where the display's wiring and commands come
+// from, is in tests/device/common/status_screen.h; here are only the I2C
+// calls. If nothing answers at the display's address the firmware says so
+// once and carries on without it.
+//
+// The receive loop sends at most one changed page of the display each time
+// round, about 4 ms of bus traffic, so the radio is never left unread for
+// longer than that on the display's account. Key o turns the display off
+// and on, for a run where its supply or its bus is to be ruled out as a
+// source of noise; key f turns the picture round, for a board whose panel
+// is mounted the other way up; key d steps its brightness.
+constexpr gpio_num_t kOledSda = GPIO_NUM_18, kOledScl = GPIO_NUM_17;
+
+#if MESHY_DEVICE_ALLOW_NET_ADVERT
+constexpr char kBuildName[] = "NET ADVERT";
+#elif MESHY_DEVICE_ALLOW_CONVERSE
+constexpr char kBuildName[] = "CONVERSE";
+#elif MESHY_DEVICE_ALLOW_TX
+constexpr char kBuildName[] = "TEST TX";
+#else
+constexpr char kBuildName[] = "RX ONLY";
+#endif
+
+i2c_master_dev_handle_t   g_oled = nullptr;
+meshy_device::ScreenState g_screen;
+meshy_device::FrameBuffer g_fb;                                 // what should be on the display
+uint8_t  g_fb_shown[meshy_device::kScreenBytes];                // what was last sent to it
+bool     g_page_known[meshy_device::kScreenPages] = {};         // false: that page has to be sent whatever it holds
+bool     g_screen_lit = true, g_screen_turned = false;
+int      g_screen_contrast = 0;                                 // index into kScreenContrast
+uint32_t g_screen_drawn_ms = 0, g_screen_rx_ms = 0, g_screen_errors = 0;
+
+bool oledCommands(const uint8_t* c, size_t n) {
+    uint8_t buf[1 + sizeof meshy_device::kSsd1306Init];
+    if (g_oled == nullptr || n > sizeof buf - 1) return false;
+    buf[0] = meshy_device::kSsd1306ControlCommands;
+    std::memcpy(buf + 1, c, n);
+    return i2c_master_transmit(g_oled, buf, n + 1, 50) == ESP_OK;
+}
+
+bool oledSendPage(int page) {
+    const uint8_t where[] = { meshy_device::kSsd1306SetColumns, 0, meshy_device::kScreenWidth - 1,
+                              meshy_device::kSsd1306SetPages, (uint8_t)page, (uint8_t)page };
+    uint8_t buf[1 + meshy_device::kScreenWidth];
+    buf[0] = meshy_device::kSsd1306ControlData;
+    std::memcpy(buf + 1, g_fb.bytes + page * meshy_device::kScreenWidth, meshy_device::kScreenWidth);
+    return oledCommands(where, sizeof where) && i2c_master_transmit(g_oled, buf, sizeof buf, 50) == ESP_OK;
+}
+
+// Brings the frame buffer up to date. No bus traffic.
+void screenRender() {
+    uint32_t now = nowMs();
+    g_screen.heartbeat = ((now / 1000u) & 1u) != 0;
+    g_screen.rx_mark   = g_screen_rx_ms != 0 && now - g_screen_rx_ms < 400;
+    meshy_device::renderScreen(g_screen, g_fb);
+}
+
+// Sends the first page that differs from what the display holds. True if a
+// page was sent.
+bool screenSendOnePage() {
+    if (g_oled == nullptr || !g_screen_lit) return false;
+    const int w = meshy_device::kScreenWidth;
+    for (int page = 0; page < meshy_device::kScreenPages; ++page) {
+        if (g_page_known[page] && std::memcmp(g_fb.bytes + page * w, g_fb_shown + page * w, w) == 0) continue;
+        if (oledSendPage(page)) {
+            std::memcpy(g_fb_shown + page * w, g_fb.bytes + page * w, w);
+            g_page_known[page] = true;
+            g_screen_errors = 0;
+        } else if (++g_screen_errors >= 20) {
+            std::printf("# SCREEN given up: the display stopped answering\n");
+            g_oled = nullptr;
+        }
+        return true;
+    }
+    return false;
+}
+
+// The whole picture at once, for the moments outside the receive loop:
+// start-up, a failure, and between the frames of a long transmit run.
+void screenShowNow() {
+    if (g_oled == nullptr) return;
+    screenRender();
+    for (int i = 0; i < meshy_device::kScreenPages && screenSendOnePage(); ++i) {}
+}
+
+// Once round the receive loop.
+void screenService() {
+    if (g_oled == nullptr) return;
+    uint32_t now = nowMs();
+    if (now - g_screen_drawn_ms >= 200) { g_screen_drawn_ms = now; screenRender(); }
+    screenSendOnePage();
+}
+
+bool screenContrast(int level) {
+    const uint8_t c[] = { meshy_device::kSsd1306SetContrast, meshy_device::kScreenContrast[level] };
+    return oledCommands(c, sizeof c);
+}
+
+void screenStart() {
+    g_screen.build        = kBuildName;
+    g_screen.can_transmit = MESHY_DEVICE_CAN_TRANSMIT != 0;
+    i2c_master_bus_config_t bc = {};
+    bc.i2c_port = I2C_NUM_0; bc.sda_io_num = kOledSda; bc.scl_io_num = kOledScl;
+    bc.clk_source = I2C_CLK_SRC_DEFAULT; bc.glitch_ignore_cnt = 7; bc.flags.enable_internal_pullup = 1;
+    i2c_master_bus_handle_t bus = nullptr;
+    if (i2c_new_master_bus(&bc, &bus) != ESP_OK) { std::printf("# SCREEN none: the I2C bus did not start\n"); return; }
+    if (i2c_master_probe(bus, meshy_device::kScreenI2cAddress, 50) != ESP_OK) {
+        std::printf("# SCREEN none: nothing answers at 0x%02x on SDA=%d SCL=%d\n", meshy_device::kScreenI2cAddress, (int)kOledSda, (int)kOledScl);
+        return;
+    }
+    i2c_device_config_t dc = {};
+    dc.dev_addr_length = I2C_ADDR_BIT_LEN_7; dc.device_address = meshy_device::kScreenI2cAddress; dc.scl_speed_hz = 400000;
+    if (i2c_master_bus_add_device(bus, &dc, &g_oled) != ESP_OK) { g_oled = nullptr; std::printf("# SCREEN none: the display could not be added to the bus\n"); return; }
+    if (!oledCommands(meshy_device::kSsd1306Init, sizeof meshy_device::kSsd1306Init) || !screenContrast(g_screen_contrast)) {
+        g_oled = nullptr;
+        std::printf("# SCREEN none: the display did not take its start-up commands\n");
+        return;
+    }
+    std::printf("# SCREEN ssd1306 at 0x%02x on SDA=%d SCL=%d, showing \"MESHY %s\" (key o off/on, key f turn the picture round, key d brightness)\n",
+                meshy_device::kScreenI2cAddress, (int)kOledSda, (int)kOledScl, kBuildName);
+    screenShowNow();
+}
+
+void screenLit(bool lit) {
+    g_screen_lit = lit;
+    const uint8_t c = lit ? meshy_device::kSsd1306DisplayOn : meshy_device::kSsd1306DisplayOff;
+    bool ok = oledCommands(&c, 1);
+    std::printf("# SCREEN %s%s\n", lit ? "on" : "off", g_oled == nullptr ? " (no display)" : ok ? "" : " (the display did not answer)");
+}
+
+void screenDim() {
+    g_screen_contrast = (g_screen_contrast + 1) % meshy_device::kScreenContrastCount;
+    bool ok = screenContrast(g_screen_contrast);
+    std::printf("# SCREEN brightness 0x%02x%s\n", meshy_device::kScreenContrast[g_screen_contrast],
+                g_oled == nullptr ? " (no display)" : ok ? "" : " (the display did not answer)");
+}
+
+void screenTurn() {
+    g_screen_turned = !g_screen_turned;
+    bool ok = g_screen_turned ? oledCommands(meshy_device::kSsd1306Turned, sizeof meshy_device::kSsd1306Turned)
+                              : oledCommands(meshy_device::kSsd1306Upright, sizeof meshy_device::kSsd1306Upright);
+    // The segment re-map applies to what is written afterwards, so every page goes again.
+    for (bool& known : g_page_known) known = false;
+    std::printf("# SCREEN %s%s\n", g_screen_turned ? "turned" : "upright", g_oled == nullptr ? " (no display)" : ok ? "" : " (the display did not answer)");
+}
 
 // ---------------- SX1262 ----------------
 bool waitBusy(uint32_t timeout_ms = 200) {
@@ -579,6 +739,8 @@ int radioTransmitRaw(const Tuning& t, const uint8_t* frame, size_t len, int8_t d
     if (!radioResumeRx(t)) radioListen(t);
     std::printf("# TXDONE irq=0x%04x %s on_air_ms=%" PRId64 " power_dbm=%d errors=0x%04x\n", irq,
                 (irq & 0x0001) ? "tx_done" : "TIMEOUT", (u1 - u0) / 1000, dbm, errs);
+    if (irq & 0x0001) ++g_screen.tx;
+    screenShowNow();
     return (irq & 0x0001) ? 1 : 0;
 }
 #endif // MESHY_DEVICE_CAN_TRANSMIT
@@ -1386,6 +1548,7 @@ extern "C" void app_main(void) {
                 MESHY_MESHCORE_VERSION_MAJOR, MESHY_MESHCORE_VERSION_MINOR, MESHY_MESHCORE_VERSION_PATCH,
                 MESHY_KESTREL_VERSION_MAJOR, MESHY_KESTREL_VERSION_MINOR, MESHY_KESTREL_VERSION_PATCH,
                 meshy::kSyncWordMeshtastic, meshy::kSyncWordMeshCore, meshy::kSyncWordKestrel);
+    screenStart();
     knownAnswers();
     kestrelKnownAnswers();
     {
@@ -1404,13 +1567,24 @@ extern "C" void app_main(void) {
         if (g_tunings[i].key == 'l') fillMeshtasticTuning(g_tunings[i], MODEM_LONG_FAST, node);
     }
 
-    if (!boardInit() || !radioInit()) { std::printf("# TEST init failed\n# === TEST ABORT ===\n"); return; }
+    // From here the display says the radio did not start, unless it does.
+    g_screen.phase = meshy_device::ScreenPhase::Failed;
+    if (!boardInit() || !radioInit()) { screenShowNow(); std::printf("# TEST init failed\n# === TEST ABORT ===\n"); return; }
 
     const Tuning* tuning = &g_tunings[0];
-    if (!radioListen(*tuning)) { std::printf("# TEST radio did not enter RX\n# === TEST ABORT ===\n"); return; }
+    if (!radioListen(*tuning)) { screenShowNow(); std::printf("# TEST radio did not enter RX\n# === TEST ABORT ===\n"); return; }
+    auto screenTuning = [](const Tuning& t) {
+        g_screen.phase   = meshy_device::ScreenPhase::Running;
+        g_screen.tuning  = t.name;
+        g_screen.freq_hz = t.freq_hz; g_screen.bw_hz = t.bw_hz; g_screen.sf = t.sf;
+        g_screen.has_last = false;                      // the level shown is of a frame on this tuning
+    };
+    screenTuning(*tuning);
+    screenShowNow();
     std::printf("# TEST ready. keys:");
     for (int i = 0; i < kTuningCount; ++i) std::printf(" %c=%s", g_tunings[i].key, g_tunings[i].name);
-    std::printf(", n noise floor, w receiver watchdog off/on, r start reception again, g regulator dcdc/ldo, x log every restart");
+    std::printf(", n noise floor, w receiver watchdog off/on, r start reception again, g regulator dcdc/ldo, x log every restart"
+                ", o display off/on, f turn the display's picture round, d display brightness");
 #if MESHY_DEVICE_ALLOW_TX
     std::printf(", v send the vector frames, b send the built frames");
 #endif
@@ -1467,6 +1641,12 @@ extern "C" void app_main(void) {
         } else if (ch == 'h') {
             require_header_crc = !require_header_crc;
             std::printf("# HEADER_CRC %s\n", require_header_crc ? "required_on_meshcore" : "recorded_only");
+        } else if (ch == 'o') {
+            screenLit(!g_screen_lit);
+        } else if (ch == 'f') {
+            screenTurn();
+        } else if (ch == 'd') {
+            screenDim();
         } else if (ch == 'x') {
             // Every restart with its time, for setting them beside something else's clock.
             g_log_every_restart = !g_log_every_restart;
@@ -1501,6 +1681,7 @@ extern "C" void app_main(void) {
                 if (ch != g_tunings[i].key) continue;
                 if (radioListen(g_tunings[i])) {
                     tuning = &g_tunings[i];
+                    screenTuning(*tuning);
                     if (tuning->protocol == meshy::Protocol::Meshtastic) startMeshtasticSession(*tuning, node);
                 } else {
                     radioListen(*tuning);
@@ -1530,6 +1711,7 @@ extern "C" void app_main(void) {
             }
             clearIrq(irq);
             uint32_t t_ms = nowMs();
+            g_screen_rx_ms = t_ms ? t_ms : 1;           // the display's reception mark
             const meshy_device::RxVerdict verdict = meshy_device::rxVerdict(
                 irq, hdr_crc, require_header_crc && tuning->protocol == meshy::Protocol::MeshCore);
             if (spi_ok && !hdr_bad && !crc_bad && !hdr_crc) ++no_crc;
@@ -1548,6 +1730,8 @@ extern "C" void app_main(void) {
                             meshy_device::rxVerdictName(verdict), len, (double)rssi, (double)snr);
             } else {
                 ++ok_frames;
+                g_screen.has_last      = true;
+                g_screen.last_rssi_dbm = static_cast<int>(rssi - 0.5f);
                 // Handed on although its header declared no CRC: the refusal is
                 // off, or this tuning's protocol has given us no such rule.
                 if (!hdr_crc) std::printf("# NOCRC n=%" PRIu32 " hdr_crc_reg=0x%02x\n", seq, hdr_crc_reg);
@@ -1698,6 +1882,10 @@ extern "C" void app_main(void) {
                         ks_ok, ks_bad, ks_beacon_ok, ks_beacon_bad, g_dcdc ? "dcdc" : "ldo",
                         require_header_crc ? "required_on_meshcore" : "recorded_only");
         }
+        g_screen.rx_ok  = ok_frames;
+        g_screen.rx_err = crc_err + hdr_err;
+        g_screen.no_crc = no_crc;
+        screenService();
         sleepMs(2);
     }
 }

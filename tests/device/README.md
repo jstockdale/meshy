@@ -172,19 +172,25 @@ idf.py set-target esp32s3
 idf.py -p PORT flash
 KEYS="6:m" python ../tools/capture.py PORT capture.log 240      # the Meshtastic channel
 KEYS="6:2" python ../tools/capture.py PORT capture.log 300      # a MeshCore setting
-KEYS="6:k" python ../tools/capture.py PORT capture.log 300      # the Kestrel profile
+KEYS="6:k" python ../tools/capture.py PORT capture.log 300      # the Kestrel bench profile
+KEYS="6:K" python ../tools/capture.py PORT capture.log 300      # the Kestrel US profile
 ```
 
 The console is the board's own USB port. Keys: `1` a MeshCore test
 frequency that is no network's (921.000 MHz, 62.5 kHz, SF7), `2` the US
 MeshCore setting from community listings, `3` the specification's default,
 `m` and `l` the US MediumFast and LongFast default channels of a Meshtastic
-network, `k` the Kestrel radio profile of RFC-0002 (906.875 MHz, 250 kHz,
-SF9; receive only, nothing here sends a Kestrel frame), `n` the noise
+network, `k` the Kestrel radio profile as the Kestrel side's `radio.h` has
+it (906.875 MHz, 250 kHz, SF9, preamble 8), which is the specification's
+narrow bench profile, `K` the US profile of RFC-0004 section 4.1 (channel
+29 of its 500 kHz grid, 917.250 MHz, SF9, with the 16-symbol preamble of
+RFC-0002 section 1.1), which is what a Kestrel node sends on over the air
+(both receive only, nothing here sends a Kestrel frame), `n` the noise
 floor and the radio's interrupt flags, `w` the receiver watchdog off and
 on, `r` start reception again, `g` the radio's regulator between DC-DC
 and LDO, `x` whether every restart of the receiver is logged or only the
-first five, `h` whether a frame whose LoRa header declared no CRC is
+first five, `o` the board's display off and on, `f` its picture turned
+round, `d` its brightness (three levels in turn), `h` whether a frame whose LoRa header declared no CRC is
 refused on a MeshCore tuning (the start-up choice) or only recorded. On
 the Meshtastic and Kestrel tunings such a frame is always only recorded:
 a `# NOCRC` line before it, and `no_crc` in the `# STAT` line.
@@ -342,8 +348,11 @@ acknowledges it, sends one and recognises the acknowledgement, exchanges
 messages on one channel, and logs in to a repeater or a room server. It is
 for the bench, with a real MeshCore device set to the same radio setting;
 [docs/meshcore/DEVICE-VALIDATION.md](../../docs/meshcore/DEVICE-VALIDATION.md)
-is the test it was written for. **It has been compiled and has not yet run
-on a board.**
+is the test it was written for. **It has run on a board with an SDR as
+the only listener** (2026-12-19, [docs/VALIDATION.md](../../docs/VALIDATION.md)):
+its ADVERT, a channel message, direct messages and logins went out as
+built. It has not yet met a real device, so nothing it receives and
+answers has been exercised on the air.
 
 The rules, which are in the code:
 
@@ -417,6 +426,25 @@ compared with the pack's byte for byte where the pack has the same frame,
 and two nodes hold a conversation through a relay played by the library's
 forwarding functions.
 
+`common/status_screen.h` is what the T3-S3 firmware shows on the board's
+display, so that a board running it does not look dead to someone who did
+not flash it: the build on the first line (`MESHY RX ONLY`, or `MESHY TEST
+TX`, `MESHY CONVERSE`, `MESHY NET ADVERT` drawn dark on a lit bar, since
+those can transmit), the tuning, its frequency, bandwidth and spreading
+factor, the count of good frames and of failed receptions, and the count
+of frames with no CRC or, in a build that can transmit, of frames sent,
+with the level of the last good frame beside it. A mark at the bottom
+right changes every second while the loop runs and one at the bottom left
+lights for each reception. During the start-up checks it says so, and if
+the radio does not start it says that and stays. The file has the font,
+drawn for it, the drawing, and the display controller's start-up commands
+from its data sheet; the firmware adds the I2C calls and sends at most one
+changed page, about 4 ms, each time round its receive loop.
+`common/test_status_screen.cpp` checks the words of each state and reads
+the drawing back, under `make device-node`. The display answered and took
+its commands on a T3-S3 on 2026-12-19; key `o` turns it off for a run
+where it is to be ruled out as a source of noise.
+
 `common/rx_header_crc.h` is what the three receive loops make of a
 reception: a header error, a CRC error, a frame whose LoRa header declared
 no CRC, or a frame to hand on. An SX1262 in explicit-header mode goes by
@@ -429,10 +457,11 @@ header's CRC setting in a register its data sheet does not list; the
 address and the bit are the ones the radio vendor's own driver reads, as
 the file says. `common/test_rx_header_crc.cpp` runs every combination of
 flags, header and switch on the desktop, also under `make device-node`.
-**It has been compiled and has not yet run on a board.** On its first run,
-frames from a device known to send a CRC must come through with `no_crc`
-staying at 0; if they do not, key `h` puts the receiver back as it was and
-the register is the thing to look at.
+On its first run on a board (T3-S3, 2026-12-19) 151 frames from devices
+that send a CRC came through with `no_crc` staying at 0. A frame that
+declares none has not been seen on a board, since nothing on the bench
+sends one; if a radio ever reports good frames as `no_crc`, key `h` puts
+the receiver back as it was and the register is the thing to look at.
 
 ## `tools/`
 
